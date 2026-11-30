@@ -423,6 +423,8 @@ function popupActions(items: MenuItem[]): Promise<string | null> {
       items.map((item) => ({
         label: mac ? item.text : item.text.replace(/&/g, '&&'),
         enabled: item.enabled,
+        // Подсказка пункта есть только на macOS; на Linux сочетание и жест видны в окне «Кнопки».
+        ...(mac && item.hint ? { toolTip: item.hint } : {}),
         click: () => finish(item.label),
       })),
     );
@@ -597,6 +599,14 @@ ipcMain.handle('path:open', async (_event, file: unknown) => {
   const target = openablePath(file, os.homedir());
   if ('error' in target) await tell({ type: 'warning', message: target.error });
   else await showInSystemApp(target.path);
+});
+ipcMain.handle('path:trash', async (_event, file: unknown): Promise<string | null> => {
+  try {
+    await shell.trashItem(allowedPaths.trashTarget(file));
+    return null;
+  } catch (error) {
+    return (error as Error).message || 'не удалось удалить';
+  }
 });
 ipcMain.handle('url:open', async (_event, url: unknown) => {
   const target = webUrl(url);

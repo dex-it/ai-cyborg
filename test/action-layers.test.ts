@@ -53,7 +53,7 @@ describe('Слои действий: маска и встроенные при �
     const view = resolveActions({ ...empty, workspaceActions: file(edit) }, false);
     assert.deepEqual(
       view.tree.map((r) => r.record.label),
-      [BUILTIN_LABELS.open, BUILTIN_LABELS.copyPath, BUILTIN_LABELS.copyRel, BUILTIN_LABELS.paste, BUILTIN_LABELS.run],
+      [BUILTIN_LABELS.open, BUILTIN_LABELS.copyPath, BUILTIN_LABELS.copyRel, BUILTIN_LABELS.paste, BUILTIN_LABELS.run, BUILTIN_LABELS.trash],
       'порядок слоя',
     );
     const open = findRecord(view, 'tree', BUILTIN_LABELS.open);

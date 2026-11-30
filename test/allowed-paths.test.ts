@@ -119,6 +119,31 @@ describe('AllowedPaths.allows', () => {
   });
 });
 
+describe('AllowedPaths.trashTarget', () => {
+  it('файл и каталог в репозитории - путь для корзины; сам корень, вне корней, .git и несуществующий - отказ', () => {
+    const repo = mkdir('repo');
+    mkdir('repo', 'src');
+    mkdir('repo', '.git');
+    fs.writeFileSync(path.join(repo, 'src', 'a.ts'), '');
+    const allowed = new AllowedPaths(() => [repo]);
+    assert.equal(allowed.trashTarget(path.join(repo, 'src', 'a.ts')), path.join(repo, 'src', 'a.ts'));
+    assert.equal(allowed.trashTarget(path.join(repo, 'src')), path.join(repo, 'src'));
+    assert.throws(() => allowed.trashTarget(repo), /Корень проекта или сессии не удаляется/);
+    assert.throws(() => allowed.trashTarget(mkdir('other')), OUTSIDE);
+    assert.throws(() => allowed.trashTarget(path.join(repo, '.git')), /\.git/);
+    assert.throws(() => allowed.trashTarget(path.join(repo, 'nope.ts')), /Файл не найден/);
+  });
+  it('ссылка внутри репозитория уходит в корзину сама, а путь через ссылку на каталог снаружи - отказ', () => {
+    const repo = mkdir('repo');
+    const outside = mkdir('outside');
+    fs.writeFileSync(path.join(outside, 'f'), '');
+    fs.symlinkSync(outside, path.join(repo, 'link'));
+    const allowed = new AllowedPaths(() => [repo]);
+    assert.equal(allowed.trashTarget(path.join(repo, 'link')), path.join(repo, 'link'));
+    assert.throws(() => allowed.trashTarget(path.join(repo, 'link', 'f')), OUTSIDE);
+  });
+});
+
 describe('обработчики каналов fs:* и git:*', () => {
   const setup = (repo: string, live: string[] = []) => {
     const calls: string[] = [];

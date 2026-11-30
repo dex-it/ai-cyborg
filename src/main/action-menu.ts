@@ -9,11 +9,12 @@ export interface MenuRequest {
   projectId: string;
 }
 
-/** Пункт системного меню; label null - пункт «Нет действий». */
+/** Пункт системного меню; label null - пункт «Нет действий»; hint - сочетание и жест, подсказка пункта на macOS. */
 export interface MenuItem {
   label: string | null;
   text: string;
   enabled: boolean;
+  hint?: string;
 }
 
 export interface MenuDeps {
@@ -25,11 +26,15 @@ export interface MenuDeps {
   mac: boolean;
 }
 
-/** «<подпись>  <сочетание> · <жест> - <причина>»; сочетание показывается как записано, жест - подписью платформы. */
-export function menuText(rec: ActionRecord, reason: string | null, mac: boolean): string {
+/** «<подпись> - <причина>»: сочетание и жест в текст не входят, системное меню Linux не умеет их приглушить. */
+export function menuText(rec: ActionRecord, reason: string | null): string {
+  return reason ? `${rec.label} - ${reason}` : rec.label;
+}
+
+/** «<сочетание> · <жест>»; сочетание - как записано, жест - подписью платформы; ни того ни другого - undefined. */
+export function menuHint(rec: ActionRecord, mac: boolean): string | undefined {
   const keys = [rec.hotkey, rec.gesture ? gestureLabel(rec.gesture, mac) : undefined].filter((k): k is string => !!k);
-  const head = keys.length ? `${rec.label}  ${keys.join(' · ')}` : rec.label;
-  return reason ? `${head} - ${reason}` : head;
+  return keys.length ? keys.join(' · ') : undefined;
 }
 
 /** Пункты меню строки в порядке набора; runnable - показать ли «Запустить в терминале». */
@@ -40,7 +45,8 @@ export function menuItems(records: ActionRecord[], row: RowRef, reasons: Readonl
     if (rec.place !== 'tree' || !applicable(rec, { kind: row.kind, name })) continue;
     if (rec.kind === 'builtin' && rec.label === BUILTIN_LABELS.run && !runnable) continue;
     const reason = reasons.get(rec.label) ?? null;
-    items.push({ label: rec.label, text: menuText(rec, reason, mac), enabled: reason === null });
+    const hint = menuHint(rec, mac);
+    items.push({ label: rec.label, text: menuText(rec, reason), enabled: reason === null, ...(hint ? { hint } : {}) });
   }
   return items.length ? items : [{ label: null, text: 'Нет действий', enabled: false }];
 }

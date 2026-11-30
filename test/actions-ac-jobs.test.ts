@@ -168,6 +168,7 @@ function stand(entries: Entry[], opts: StandOpts = {}) {
       openPath: async () => {},
       runFile: async () => {},
       runnable: async () => true,
+      trashPath: async () => null,
     },
     send: (text, submit) => s.toSession.push('send ' + text + ' ' + submit),
     paste: (paths) => s.toSession.push('paste ' + paths.join(' ')),
@@ -175,6 +176,7 @@ function stand(entries: Entry[], opts: StandOpts = {}) {
     say: (text) => s.said.push(text),
     reveal: (job) => s.notices.reveal(job),
     rowAlive: () => true,
+    refresh: () => {},
   });
   const row = (rel: string): El => {
     let r = s.rows.get(rel);

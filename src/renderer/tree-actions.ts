@@ -97,6 +97,8 @@ export interface TreeActionsApi {
   openPath(file: string): Promise<void>;
   runFile(file: string): Promise<void>;
   runnable(file: string): Promise<boolean>;
+  /** В корзину; строка - причина отказа, null - удалено. */
+  trashPath(file: string): Promise<string | null>;
 }
 
 export interface TreeActionsDeps {
@@ -111,6 +113,8 @@ export interface TreeActionsDeps {
   say(text: string): void;
   reveal(job: number): void;
   rowAlive(key: string): boolean;
+  /** Перечитать дерево после изменения на диске. */
+  refresh(): void;
 }
 
 const ITEM = '[role="treeitem"]';
@@ -141,7 +145,7 @@ export function builtinReason(label: string, row: RowInfo, ctx: ReturnType<TreeA
     if (ctx.sessionId === undefined) return 'нет открытой сессии';
     return ctx.exited ? 'сессия завершена' : null;
   }
-  if (label === BUILTIN_LABELS.open || label === BUILTIN_LABELS.run) {
+  if (label === BUILTIN_LABELS.open || label === BUILTIN_LABELS.run || label === BUILTIN_LABELS.trash) {
     if (ctx.remote) return 'в удалённой сессии недоступно';
     if (row.deleted) return 'файла нет на диске';
   }
@@ -176,6 +180,11 @@ export function bindTreeActions(container: HTMLElement, deps: TreeActionsDeps): 
     else if (label === BUILTIN_LABELS.paste) deps.paste([info.path]);
     else if (label === BUILTIN_LABELS.open) await deps.api.openPath(info.path);
     else if (label === BUILTIN_LABELS.run) await deps.api.runFile(info.path);
+    else if (label === BUILTIN_LABELS.trash) {
+      const error = await deps.api.trashPath(info.path);
+      if (error) return deps.say(`${label}: ${error}`);
+      deps.refresh();
+    }
   }
 
   async function execute(label: string, info: RowInfo): Promise<void> {
