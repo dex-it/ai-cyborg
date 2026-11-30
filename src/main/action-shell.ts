@@ -3,8 +3,9 @@ import { shQuote } from '../shared/shell-quote';
 export type ShellRefusal = { refuse: string };
 
 // Контексты, где разбор не берётся судить подстановку: отказ, а не догадка (NFR-22001, цель п.7.20).
+type Code = { t: 'top' | 'cmd' | 'test' | 'index'; depth: number; word: boolean; let: boolean; arith: boolean };
 type Frame =
-  | { t: 'top' | 'cmd'; depth: number; word: boolean }
+  | Code
   | { t: 'param'; depth: number }
   | { t: 'arith'; depth: number; close: ')' | ']' }
   | { t: 'sq' | 'dq' | 'bq' | 'ansi' | 'comment' };
@@ -17,39 +18,60 @@ const WHERE = {
   arith: '$((...))',
   comment: 'комментария',
 } as const;
+const INSIDE = 'подстановка внутри ';
+const ARITH_TEST = INSIDE + 'арифметики [[ ... ]]';
+const ARITH_LET = INSIDE + 'арифметики let';
+const ARITH_INDEX = INSIDE + 'арифметики индекса массива';
+const ARITH_DECLARE = INSIDE + 'арифметики declare -i';
+const AFTER_CASE = 'подстановка после case в $(...)';
 
 type Piece = { text: string } | { name: string; quote: 'top' | 'dq' | null; issue: string | null; glued: boolean };
 
 const SEPARATOR = /[\s;&|()<>]/;
 const NAME = /^\{([A-Za-z_][A-Za-z0-9_]*)\}/;
+const WORD = /^(?:[A-Za-z_][A-Za-z0-9_]*|\[\[|\]\])/;
+const IDENT_END = /[A-Za-z_][A-Za-z0-9_]*$/;
+// Значение переменной с атрибутом целого bash вычисляет как арифметику при каждом присваивании.
+const DECLARE_INT = /(?:^|[^A-Za-z0-9_])(?:declare|typeset|local)(?=\s).*?\s[-+][A-Za-z]*i/s;
+const ARITH_OP = /(?:^|\s)-(?:eq|ne|lt|le|gt|ge)(?=\s|$)/;
 const BT = '`';
+
+const code = (t: Code['t']): Code => ({ t, depth: 0, word: true, let: false, arith: false });
 
 /** Разбор шаблона на куски текста и подстановки с контекстом кавычек каждой. */
 function scan(template: string, names: readonly string[]): Piece[] {
   const pieces: Piece[] = [];
-  const stack: Frame[] = [{ t: 'top', depth: 0, word: true }];
+  const stack: Frame[] = [code('top')];
   let text = '';
   let bqDoubt = false;
+  let caseDoubt = false;
+  const intDecl = DECLARE_INT.test(template);
   const flush = () => { if (text) pieces.push({ text }); text = ''; };
   const push = (f: Frame) => stack.push(f);
   const issueOf = (): string | null => {
     for (let k = stack.length - 1; k >= 0; k--) {
-      const t = stack[k].t;
-      if (t in WHERE) return 'подстановка внутри ' + WHERE[t as keyof typeof WHERE];
+      const f = stack[k];
+      if (f.t in WHERE) return INSIDE + WHERE[f.t as keyof typeof WHERE];
+      if (f.t === 'index') return ARITH_INDEX;
+      if (f.t === 'test' && f.arith) return ARITH_TEST;
+      if ('let' in f && f.let) return ARITH_LET;
     }
-    return bqDoubt ? 'подстановка внутри ' + WHERE.bq : null;
+    if (bqDoubt) return INSIDE + WHERE.bq;
+    if (caseDoubt) return AFTER_CASE;
+    return intDecl ? ARITH_DECLARE : null;
   };
   // $-конструкции: в коде и внутри "..." (там нет $'...' и $"...").
-  const dollar = (i: number, code: boolean): number => {
+  const dollar = (i: number, inCode: boolean): number => {
     const a = template[i + 1], b = template[i + 2];
     if (a === '(' && b === '(') { push({ t: 'arith', depth: 0, close: ')' }); return 3; }
-    if (a === '(') { push({ t: 'cmd', depth: 0, word: true }); return 2; }
+    if (a === '(') { push(code('cmd')); return 2; }
     if (a === '{') { push({ t: 'param', depth: 0 }); return 2; }
     if (a === '[') { push({ t: 'arith', depth: 0, close: ']' }); return 2; }
-    if (code && a === "'") { push({ t: 'ansi' }); return 2; }
-    if (code && a === '"') { push({ t: 'dq' }); return 2; }
+    if (inCode && a === "'") { push({ t: 'ansi' }); return 2; }
+    if (inCode && a === '"') { push({ t: 'dq' }); return 2; }
     return 1;
   };
+  const indexAt = (i: number) => template[i] === '[' && IDENT_END.test(template.slice(0, i));
 
   let i = 0;
   while (i < template.length) {
@@ -86,19 +108,28 @@ function scan(template: string, names: readonly string[]): Piece[] {
         else if (c === '"') stack.pop();
         else if (c === BT) push({ t: 'bq' });
         else if (c === '$') n = dollar(i, false);
+        else if (indexAt(i)) push(code('index'));
         break;
       default: {
-        // код: верх, тело $(...), <(...), ${...}, $((...)), ((...)), $[...]
-        const code = f.t === 'top' || f.t === 'cmd';
+        // код: верх, тело $(...), <(...), [[ ... ]], индекс name[...], ${...}, $((...)), ((...)), $[...]
+        const cmdLevel = f.t === 'top' || f.t === 'cmd' || f.t === 'test';
         const wordStart = 'word' in f && f.word;
-        if (c === '\\') n = 2;
+        const w = cmdLevel && wordStart ? WORD.exec(template.slice(i)) : null;
+        const word = w && (i + w[0].length === template.length || SEPARATOR.test(template[i + w[0].length])) ? w[0] : null;
+        if (word === '[[' && f.t !== 'test') { const t = code('test'); t.arith = ARITH_OP.test(template.slice(i)); push(t); n = 2; }
+        else if (word === ']]' && f.t === 'test') { stack.pop(); n = 2; }
+        else if (word === 'let' && 'let' in f) { f.let = true; n = 3; }
+        // case в теле $(...): «)» шаблона ветки неотличима от конца $(...) без разбора грамматики
+        else if (word === 'case' && f.t === 'cmd') { caseDoubt = true; n = 4; }
+        else if (c === '\\') n = 2;
         else if (c === "'") push({ t: 'sq' });
         else if (c === '"') push({ t: 'dq' });
         else if (c === BT) push({ t: 'bq' });
         else if (c === '$') n = dollar(i, true);
-        else if (code && wordStart && c === '#') push({ t: 'comment' });
-        else if (code && wordStart && c === '(' && template[i + 1] === '(') { push({ t: 'arith', depth: 0, close: ')' }); n = 2; }
-        else if (code && (c === '<' || c === '>') && template[i + 1] === '(') { push({ t: 'cmd', depth: 0, word: true }); n = 2; }
+        else if (cmdLevel && wordStart && c === '#') push({ t: 'comment' });
+        else if (cmdLevel && wordStart && c === '(' && template[i + 1] === '(') { push({ t: 'arith', depth: 0, close: ')' }); n = 2; }
+        else if (cmdLevel && (c === '<' || c === '>') && template[i + 1] === '(') { push(code('cmd')); n = 2; }
+        else if (f.t !== 'param' && f.t !== 'arith' && indexAt(i)) { if (f.t === 'index') f.depth++; else push(code('index')); }
         else if (f.t === 'param') {
           if (c === '{') f.depth++;
           else if (c === '}') { if (f.depth === 0) stack.pop(); else f.depth--; }
@@ -109,11 +140,15 @@ function scan(template: string, names: readonly string[]): Piece[] {
           else if (c === f.close && f.depth > 0) f.depth--;
           else if (f.close === ']' && c === ']') stack.pop();
           else if (c === ')' && template[i + 1] === ')') { stack.pop(); n = 2; }
+        } else if (f.t === 'index') {
+          if (c === '[') f.depth++;
+          else if (c === ']') { if (f.depth === 0) stack.pop(); else f.depth--; }
         } else if (f.t === 'cmd') {
           if (c === '(') f.depth++;
           else if (c === ')') { if (f.depth === 0) stack.pop(); else f.depth--; }
         }
-        if ('word' in f) f.word = SEPARATOR.test(c);
+        if ('let' in f && (c === ';' || c === '&' || c === '|' || c === '\n')) f.let = false;
+        if ('word' in f) f.word = c !== '\\' && SEPARATOR.test(template[i + n - 1]);
       }
     }
     text += template.slice(i, i + n);

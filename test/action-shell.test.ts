@@ -138,3 +138,64 @@ describe('Шаблон консольной команды: значения д�
     assert.deepEqual(toShellScript('diff <(cat {path}) {rel}', { path: '/p', rel: 'q' }, TREE), { script: 'diff <(cat "$1") "$2"', args: ['/p', 'q'] });
   });
 });
+
+describe('Шаблон консольной команды: арифметика bash и case в $(...)', () => {
+  const BASH = ['/bin/bash', '/bin/sh'].filter((s) => existsSync(s));
+  const evil = 'a[$(touch M)]';
+  // Запись либо получает отказ, либо её исполнение не создаёт маркер.
+  const refusedOrHarmless = (template: string, issue: string) => {
+    const r = toShellScript(template, { name: evil, path: evil }, TREE);
+    if ('refuse' in r) { assert.equal(r.refuse, issue, template); assert.ok(shellTemplateIssues(template, TREE).includes(issue), template); return; }
+    for (const shell of BASH) {
+      const cwd = tmp();
+      spawnSync(shell, ['-c', r.script, 'cyborg-action', ...r.args], { cwd, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: cwd } });
+      assert.equal(existsSync(join(cwd, 'M')), false, shell + ': ' + template);
+    }
+    assert.fail('нет отказа: ' + template);
+  };
+
+  it('цель п.7.20 операнды -eq/-ne/-lt/-le/-gt/-ge в [[ ... ]] - отказ', () => {
+    refusedOrHarmless('[[ {name} -eq 1 ]] && echo y', 'подстановка внутри арифметики [[ ... ]]');
+    refusedOrHarmless('[[ -n x && "{name}" -gt 0 ]]', 'подстановка внутри арифметики [[ ... ]]');
+    refusedOrHarmless('[[ 1 -le $(echo {name}) ]]', 'подстановка внутри арифметики [[ ... ]]');
+  });
+
+  it('цель п.7.20 аргументы let - отказ', () => {
+    refusedOrHarmless('let n={name}', 'подстановка внутри арифметики let');
+    refusedOrHarmless('x=1 let "n={name}"', 'подстановка внутри арифметики let');
+  });
+
+  it('цель п.7.20 declare/typeset/local с -i, в том числе -ri - отказ', () => {
+    refusedOrHarmless('declare -i n={name}', 'подстановка внутри арифметики declare -i');
+    refusedOrHarmless('declare -ri n={name}', 'подстановка внутри арифметики declare -i');
+    refusedOrHarmless('typeset -i n; n={name}', 'подстановка внутри арифметики declare -i');
+    refusedOrHarmless('f() { local -i n="{name}"; }; f', 'подстановка внутри арифметики declare -i');
+  });
+
+  it('цель п.7.20 индекс массива name[...] в присваивании и аргументе - отказ', () => {
+    refusedOrHarmless('a[{name}]=1', 'подстановка внутри арифметики индекса массива');
+    refusedOrHarmless('a=(1); printf -v "a[{name}]" x', 'подстановка внутри арифметики индекса массива');
+    refusedOrHarmless('a=(1); echo "${a[{name}]}"', 'подстановка внутри ${...}');
+  });
+
+  it('цель п.7.20 case ... esac в теле $(...): подстановка после case - отказ', () => {
+    const t = 'echo "$(case a in a) printf %s, {name};; esac)"';
+    const r = toShellScript(t, { name: 'x y' }, TREE);
+    if (!('refuse' in r)) {
+      const out = spawnSync('/bin/sh', ['-c', r.script, 'cyborg-action', ...r.args], { encoding: 'utf8' }).stdout;
+      assert.equal(out, 'x y,\n', 'значение без кавычек распалось на слова: ' + r.script);
+    }
+    assert.deepEqual(r, { refuse: 'подстановка после case в $(...)' });
+    assert.deepEqual(toShellScript('echo "$(case a in a) echo;; esac) {name}"', { name: '*' }, TREE), { refuse: 'подстановка после case в $(...)' });
+    assert.deepEqual(toShellScript('case {name} in a) echo {name};; esac', { name: 'x' }, TREE), { script: 'case "$1" in a) echo "$1";; esac', args: ['x'] }, 'case вне $(...) не мешает');
+  });
+
+  for (const shell of ['/bin/bash'].filter((s) => existsSync(s))) {
+    it(`NFR-22001 [[ -f ]], let до «;» и ссылки без арифметики исполняются (${shell})`, () => {
+      const cwd = tmp();
+      writeFileSync(join(cwd, 'a b'), '');
+      const r = run(shell, '[[ -f {path} && {name} == x* ]] && let n=2; echo $n {name}', { path: join(cwd, 'a b'), name: 'x[1]' }, cwd);
+      assert.equal(r.out, '2 x[1]\n', r.err);
+    });
+  }
+});

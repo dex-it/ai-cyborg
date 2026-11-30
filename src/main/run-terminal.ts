@@ -27,7 +27,7 @@ export const RUN_SCRIPT = [
   'read -r _',
 ].join('\n');
 
-const MAC_SCRIPT = [
+export const MAC_SCRIPT = [
   'on run argv',
   'set cmd to "exec"',
   'repeat with a in argv',
