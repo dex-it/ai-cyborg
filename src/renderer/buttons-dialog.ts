@@ -1,6 +1,9 @@
 // Окно «Кнопки»: одна форма на встроенные, общие и свои кнопки воркспейса (фича 12). Правки копятся в черновике, главный процесс проверяет и пишет слой целиком.
 
 import {
+  actionCtx,
+  addAction,
+  approvalTexts,
   buttonsView,
   addLaunchButton,
   composeBar,
@@ -8,8 +11,13 @@ import {
   layerCtx,
   moveButton,
   patchAt,
+  removeAction,
   removeAt,
   removeButton,
+  renameAction,
+  resetActionField,
+  setActionDisabled,
+  setActionFields,
   removeLaunchButton,
   renameButton,
   resetField,
@@ -17,17 +25,186 @@ import {
   setDisabled,
   setFields,
   updateLaunchButton,
+  LAUNCH_ONLY,
   LAYER_NAMES,
+  type ActionCtx,
+  type ActionOp,
+  type ActionPatch,
   type ButtonRow,
   type ButtonsState,
   type OpResult,
   type RowField,
 } from '../shared/buttons';
-import { BAR_PLACEHOLDERS, sameLabel, type ButtonIssue, type FileLayer } from '../main/commands';
+import { BAR_PLACEHOLDERS, canonicalJson, sameHotkey, sameLabel, type ActionsConfig, type ButtonIssue, type ButtonPlace, type CommandsConfig, type FileLayer } from '../main/commands';
+import { splitLayer } from '../main/action-layers';
+import type { LayerSnapshot } from '../main/action-store';
+import type { ButtonsSaveReply, ButtonsSaveRequest } from '../main/buttons-service';
+import type { CyborgApi } from '../main/preload';
+import { GESTURES, TREE_PLACEHOLDERS, gestureLabel, type ActionEntry, type ActionKind, type ActionPlace, type Applies, type Gesture, type RunMode } from '../shared/actions';
 import { PLACE_PLACEHOLDERS, type LaunchPlace } from '../main/prompts';
 import { byId, el } from './dom';
 
-const api = window.cyborg;
+// ---------- фича 22: чистые части окна (FR-22018) ----------
+
+export const BUILTIN_MARK = 'встроенное';
+export const NOT_APPROVED_MARK = 'не одобрена: спросит при первом запуске или одобрится сохранением';
+export const APPROVALS_NOT_SAVED = 'Кнопки сохранены, а одобрение команд не записано: пометка «не одобрена» осталась, первый запуск спросит согласия';
+export const BAR_FIX_FIRST = 'Сначала поправьте или удалите негодные записи полосы: иначе они пропадут из файла';
+export const KIND_LABELS: Record<'agent' | 'console', string> = { agent: 'Текст агенту', console: 'Консольная команда' };
+export const MODE_LABELS: Record<RunMode, string> = { terminal: 'В окне терминала', background: 'В фоне' };
+export const APPLIES_LABELS: Record<Applies, string> = { file: 'файл', dir: 'каталог', root: 'корень', any: 'любая строка' };
+
+/** Ответ commands:load с полями фичи 22; snapshots - тексты обоих файлов слоя, прочитанные тем же вызовом. */
+export type LoadedCommands = CommandsConfig & Partial<ActionsConfig> & { snapshots?: Partial<Record<FileLayer, LayerSnapshot>> };
+
+export type ActionFormField = 'label' | 'kind' | 'text' | 'mode' | 'submit' | 'applies' | 'mask' | 'gesture' | 'hotkey' | 'description';
+
+/** Состав формы записи действия по месту и виду: режим только у консольной, Enter только у текста агенту, применимость, маска и жест только у дерева; встроенный пункт - только сочетание и жест. */
+export function actionFormFields(place: ActionPlace, kind: ActionKind): ActionFormField[] {
+  if (kind === 'builtin') return ['label', 'hotkey', 'gesture'];
+  return [
+    'label',
+    'kind',
+    'text',
+    ...(kind === 'console' ? (['mode'] as const) : (['submit'] as const)),
+    ...(place === 'tree' ? (['applies', 'mask', 'gesture'] as const) : []),
+    'hotkey',
+    'description',
+  ];
+}
+
+/** Подстановки, которые вставляют кнопки под полем текста: у дерева восемь, у полосы три, у кнопок запуска - свои. */
+export function chipNames(place: ButtonPlace): readonly string[] {
+  if (place === 'tree') return TREE_PLACEHOLDERS;
+  if (place === 'bar') return BAR_PLACEHOLDERS;
+  return PLACE_PLACEHOLDERS[place];
+}
+
+/** Смена вида полной записи: у консольной режим обязателен, у текста агенту режима нет. */
+export function kindPatch(kind: 'agent' | 'console', mode?: RunMode): ActionPatch {
+  return kind === 'console' ? { kind: 'console', mode: mode ?? 'terminal', submit: undefined } : { kind: undefined, mode: undefined };
+}
+
+/** Перечень жестов для выбора: занятый другой действующей записью дерева подписан «занят: <подпись>». */
+export function gestureChoices(tree: readonly ButtonRow[], self: string | null, mac: boolean): { value: Gesture; text: string; takenBy?: string }[] {
+  return GESTURES.map((g) => {
+    const holder = tree.find((r) => !r.disabled && r.action?.gesture === g && !r.action.gestureLostTo && !(self !== null && sameLabel(r.label, self)));
+    return { value: g, text: holder ? `${gestureLabel(g, mac)} - занят: ${holder.label}` : gestureLabel(g, mac), ...(holder ? { takenBy: holder.label } : {}) };
+  });
+}
+
+const isConsoleRow = (row: ButtonRow): boolean => row.action?.kind === 'console';
+
+/** Жест нижней записи, отданный записи верхнего слоя (ST-22002 AC-6); «занят: <подпись>» - только у второй записи одного слоя (gestureChoices). */
+export const gestureLostText = (owner: string): string => `жест отдан «${owner}»`;
+
+const PLACE_NAMES: Record<ActionPlace, string> = { bar: 'полоса', tree: 'дерево' };
+
+/** Сочетание, отданное записи верхнего слоя: у записи другого места владелец назван с местом - «сочетание отдано «X» (полоса)» (ST-22002 AC-12, AC-13). */
+export function hotkeyLostText(row: ButtonRow, rows: readonly ButtonRow[], mac: boolean): string {
+  if (!row.hotkeyLostTo) return '';
+  const owner = rows.find((r) => r !== row && !r.disabled && !r.hotkeyLostTo && sameLabel(r.label, row.hotkeyLostTo as string) && r.hotkey !== undefined && row.hotkey !== undefined && sameHotkey(r.hotkey, row.hotkey, mac));
+  const place = owner && owner.place !== row.place && (owner.place === 'bar' || owner.place === 'tree') ? ` (${PLACE_NAMES[owner.place]})` : '';
+  return `сочетание отдано «${row.hotkeyLostTo}»${place}`;
+}
+
+/** Подпись слоя поля под ним: «из: <слой>» либо «не задано» (ST-22006 AC-10). */
+export function sourceText(row: ButtonRow, field: RowField): string {
+  const from = row.from[field];
+  return from ? `из: ${LAYER_NAMES[from]}` : 'не задано';
+}
+
+/** Пометки строки фичи 22: встроенный пункт, вид и режим, жест, занятый жест, неодобренная команда. approved null - признак одобрения не известен (канала нет). */
+export function actionMarks(row: ButtonRow, approved: ReadonlyMap<string, boolean> | null, mac: boolean): string[] {
+  const a = row.action;
+  if (!a) return [];
+  return [
+    a.kind === 'builtin' ? BUILTIN_MARK : '',
+    a.kind === 'console' ? `консольная, ${MODE_LABELS[a.mode ?? 'terminal'].toLowerCase()}` : '',
+    a.gesture ? (a.gestureLostTo ? `${gestureLabel(a.gesture, mac)} - ${gestureLostText(a.gestureLostTo)}` : gestureLabel(a.gesture, mac)) : '',
+    approved !== null && isConsoleRow(row) && row.text && approved.get(row.text) !== true ? NOT_APPROVED_MARK : '',
+  ].filter(Boolean);
+}
+
+/** Неодобренные тексты, которые одобрит «Сохранить» слоя: действующие тексты консольных записей слоя, включая выключенные и частичные над общими (цель п.7.24). */
+export function unapprovedToSave(state: ButtonsState, layer: FileLayer, approved: ReadonlyMap<string, boolean>): string[] {
+  if (!state.actions) return [];
+  return approvalTexts(state, layer).filter((t) => approved.get(t) !== true);
+}
+
+export const approveCountText = (count: number): string => (count > 0 ? `Сохранение одобрит неодобренных команд: ${count}` : '');
+
+/** Исход успешного «Сохранить»: окно закрывается, только если нечего сказать; сбой одобрения - сообщение в окне (цель п.7.15). */
+export function saveOutcome(reply: ButtonsSaveReply): { close: boolean; message: string } {
+  const lines = [
+    ...(reply.approvalsFailed ? [APPROVALS_NOT_SAVED] : []),
+    ...(reply.warnings?.length ? [`Сохранено с предупреждениями:\n${reply.warnings.map((w) => w.message).join('\n')}`] : []),
+  ];
+  return { close: lines.length === 0, message: lines.join('\n') };
+}
+
+/** Записи слоя обоих мест после операции - обратно в два файла; commands переписывается, только если правка его касается: негодные записи полосы не теряются молча. */
+export function writeActionEntries(state: ButtonsState, layer: FileLayer, entries: ActionEntry[]): { commands: unknown; actions: unknown } | { error: string } {
+  const ctx = actionCtx(state, layer);
+  const next = splitLayer(entries, ctx.below);
+  const now = splitLayer(ctx.entries, ctx.below);
+  const raw = state.actions?.[layer];
+  const actions = next.actions.entries.length || raw !== undefined ? next.actions : undefined;
+  if (canonicalJson(next.commands) === canonicalJson(now.commands)) return { commands: state.commands[layer], actions };
+  if (ctx.issues.some((i) => i.place === 'bar')) return { error: BAR_FIX_FIRST };
+  return { commands: next.commands, actions };
+}
+
+/** Порядок места в слое: каждая нижняя запись, чьё место сменилось, получает запись слоя. */
+export function moveActionRow(ctx: ActionCtx, place: ActionPlace, from: number, to: number): ActionOp {
+  const labels = ctx.rows.filter((r) => r.place === place).map((r) => r.label);
+  if (from === to || from < 0 || to < 0 || from >= labels.length || to >= labels.length) return { ok: true, entries: ctx.entries };
+  const order = [...labels];
+  const [item] = order.splice(from, 1);
+  order.splice(to, 0, item);
+  const own = (label: string): ActionEntry | undefined => ctx.entries.find((e) => e.place === place && sameLabel(e.label, label));
+  const moved = order.map((label): ActionEntry => own(label) ?? { place, label });
+  const rest = ctx.entries.filter((e) => e.place === place && !order.some((l) => sameLabel(l, e.label)));
+  const bar = ctx.entries.filter((e) => e.place === 'bar');
+  const tree = ctx.entries.filter((e) => e.place === 'tree');
+  return { ok: true, entries: place === 'bar' ? [...moved, ...rest, ...tree] : [...bar, ...moved, ...rest] };
+}
+
+/** Запрос «Сохранить»: при своих файлах слоя - их записи и снимок обоих файлов, без них - прежний запрос. */
+export function saveRequest(state: ButtonsState, layer: FileLayer, base: { commands: unknown; prompts?: unknown; actions?: LayerSnapshot }): ButtonsSaveRequest {
+  const entries = state.commands[layer];
+  const own = state.actions?.[layer] as { entries?: unknown } | undefined;
+  const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+  return {
+    scope: layer,
+    commands: Array.isArray(entries) ? entries : [],
+    ...(state.actions && base.actions ? { actions: (Array.isArray(own?.entries) ? own.entries : []) as ButtonsSaveRequest['actions'] } : {}),
+    ...(layer === 'global' && isObj(state.prompts) ? { prompts: state.prompts } : layer === 'global' ? { prompts: {} } : {}),
+    base,
+  };
+}
+
+interface Compose {
+  place: ButtonRow['place'];
+  replace?: string;
+  label: string;
+  text: string;
+  submit: boolean;
+  description: string;
+  hotkey: string;
+  kind: 'agent' | 'console';
+  mode: RunMode;
+  applies: Applies;
+  mask: string;
+  gesture: Gesture | '';
+}
+
+/** Каналы окна: actionsApproved добавляет preload (P14); нет его - пометки одобрения не показываются. */
+type DialogApi = Omit<CyborgApi, 'loadCommands' | 'saveButtons'> & {
+  loadCommands(): Promise<LoadedCommands>;
+  saveButtons(request: ButtonsSaveRequest): Promise<ButtonsSaveReply>;
+  actionsApproved?(texts: string[]): Promise<boolean[]>;
+};
 
 export interface ButtonsDialogDeps {
   mac: boolean;
@@ -56,30 +233,36 @@ export interface ButtonsDialog {
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
+  const api = window.cyborg as unknown as DialogApi;
   const dialog = byId<HTMLDialogElement>('buttons-dialog');
   const listEl = byId('buttons-list');
   const formEl = byId('buttons-form');
   const problemsEl = byId('buttons-problems');
   const errorEl = byId('buttons-error');
   const saveButton = byId<HTMLButtonElement>('buttons-save');
+  const countEl = byId('buttons-approve-count');
   const tabs: Record<FileLayer, HTMLElement> = { global: byId('buttons-layer-global'), workspace: byId('buttons-layer-workspace') };
   const state: ButtonsState = { commands: { global: undefined, workspace: undefined }, prompts: undefined, hasWorkspace: false, mac: deps.mac };
   let layer: FileLayer = 'workspace';
   let selected: string | null = null;
   let initial = '';
-  let base: { commands: unknown; prompts?: unknown } = { commands: undefined };
+  let base: { commands: unknown; prompts?: unknown; actions?: LayerSnapshot } = { commands: undefined };
   let loadProblem = '';
-  let compose: { place: ButtonRow['place']; replace?: string; label: string; text: string; submit: boolean; description: string; hotkey: string } | null = null;
+  /** Одобрены ли тексты консольных записей: один запрос при чтении с диска (FR-22018); null - канала нет. */
+  let approved: Map<string, boolean> | null = null;
+  let compose: Compose | null = null;
   /** Отказы главного процесса при последнем сохранении: показываются у кнопки и поля, пока человек не правит. */
   let saveIssues: ButtonIssue[] = [];
   /** Строка, перетаскиваемая сейчас. */
   let dragFrom: number | null = null;
+  let dragPlace: ButtonPlace | null = null;
   /** Состояние файлов, от перечитывания которого человек уже отказался: заново об одном и том же не спрашиваем. */
   let declined = '';
   /** Всё, что окно прочитало с диска в последний раз: файлы обоих слоёв, prompts.json и наличие воркспейса. */
   let seenDisk = '';
 
-  const draftText = (): string => JSON.stringify([state.commands[layer] ?? null, layer === 'global' ? (state.prompts ?? null) : null]);
+  const draftText = (): string => JSON.stringify([state.commands[layer] ?? null, state.actions?.[layer] ?? null, layer === 'global' ? (state.prompts ?? null) : null]);
+  const actionsMode = (): boolean => state.actions !== undefined;
   const dirty = (): boolean => dialog.open && draftText() !== initial;
   const discardable = (): boolean => !dirty() || confirm('Закрыть без сохранения?');
   const showError = (text: string): void => {
@@ -96,13 +279,18 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
     const [config, prompts, info] = await Promise.all([api.loadCommands(), api.loadPrompts(), api.workspaceInfo()]);
     return { config, prompts, file: info.file };
   };
-  const baseOf = (disk: Disk, which: FileLayer): { commands: unknown; prompts?: unknown } => ({ commands: which === 'global' ? disk.config.global : disk.config.workspace, ...(which === 'global' ? { prompts: disk.prompts.raw } : {}) });
+  const baseOf = (disk: Disk, which: FileLayer): typeof base => {
+    const snap = disk.config.snapshots?.[which];
+    return { commands: which === 'global' ? disk.config.global : disk.config.workspace, ...(which === 'global' ? { prompts: disk.prompts.raw } : {}), ...(snap ? { actions: snap } : {}) };
+  };
 
   function apply(disk: Disk): void {
     state.commands = { global: disk.config.global, workspace: disk.config.workspace };
     state.prompts = disk.prompts.raw;
     state.hasWorkspace = disk.file !== null;
-    loadProblem = [disk.config.globalProblem, disk.prompts.problem].filter(Boolean).join('\n');
+    if (disk.config.snapshots) state.actions = { global: disk.config.globalActions, workspace: disk.config.workspaceActions };
+    else delete state.actions;
+    loadProblem = [disk.config.globalProblem, disk.config.globalActionsProblem, disk.config.workspaceActionsProblem, disk.prompts.problem].filter(Boolean).join('\n');
     if (!state.hasWorkspace && layer === 'workspace') layer = 'global';
     base = baseOf(disk, layer);
     seenDisk = JSON.stringify(disk);
@@ -112,7 +300,25 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
     showError('');
   }
 
-  const load = async (): Promise<void> => apply(await readDisk());
+  /** Тексты консольных записей, видимых в окне: признак одобрения спрашивается одним запросом. */
+  async function queryApprovals(): Promise<void> {
+    const texts = [...new Set(view().groups.flatMap((g) => g.rows).filter((r) => isConsoleRow(r) && r.text).map((r) => r.text))].slice(0, 200);
+    if (!api.actionsApproved || !actionsMode()) {
+      approved = null;
+      return;
+    }
+    try {
+      const flags = texts.length ? await api.actionsApproved(texts) : [];
+      approved = new Map(texts.map((t, i) => [t, flags[i] === true]));
+    } catch {
+      approved = null;
+    }
+  }
+
+  const load = async (): Promise<void> => {
+    apply(await readDisk());
+    await queryApprovals();
+  };
 
   const ctx = () => layerCtx(state, layer);
   const view = () => buttonsView(state, layer);
@@ -139,6 +345,26 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
     return true;
   }
 
+  function applyActionOp(result: ActionOp): boolean {
+    if (!result.ok) {
+      showError(result.error);
+      return false;
+    }
+    const next = writeActionEntries(state, layer, result.entries);
+    if ('error' in next) {
+      showError(next.error);
+      return false;
+    }
+    showError('');
+    saveIssues = [];
+    state.commands = { ...state.commands, [layer]: next.commands };
+    state.actions = { ...(state.actions ?? { global: undefined, workspace: undefined }), [layer]: next.actions };
+    render();
+    return true;
+  }
+
+  const actx = (): ActionCtx => actionCtx(state, layer);
+
   function setPrompts(next: Record<string, unknown> | null): void {
     if (!next) {
       showError('Кнопка не найдена');
@@ -157,7 +383,12 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
       if (key === 'workspace') tabs[key].title = state.hasWorkspace ? '' : 'Воркспейс не открыт';
     }
     const current = view();
-    const problems = [...(loadProblem ? [loadProblem] : []), ...current.issues];
+    const treeRows = current.groups.find((g) => g.place === 'tree')?.rows ?? [];
+    const loose = actionsMode() ? actx().issues.filter((i) => i.place === 'tree' && !(i.label !== undefined && treeRows.some((r) => sameLabel(r.label, i.label as string)))).map((i) => i.message) : [];
+    const problems = [...(loadProblem ? [loadProblem] : []), ...current.issues, ...loose];
+    const count = approved && actionsMode() ? unapprovedToSave(state, layer, approved).length : 0;
+    countEl.textContent = approveCountText(count);
+    countEl.hidden = count === 0;
     problemsEl.textContent = problems.length ? `Замечания:\n${problems.join('\n')}` : '';
     problemsEl.hidden = !problems.length;
     listEl.replaceChildren();
@@ -167,12 +398,13 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
       const head = el('h3', 'buttons-group', group.title);
       const add = el('button', 'buttons-add', '+ Кнопка') as HTMLButtonElement;
       add.type = 'button';
-      add.disabled = group.place !== 'bar' && layer === 'workspace';
+      add.disabled = LAUNCH_ONLY.includes(group.place) && layer === 'workspace';
       add.addEventListener('click', () => addNew(group.place));
       head.append(add);
       head.dataset.place = group.place;
       listEl.append(head);
-      group.rows.forEach((row, index) => listEl.append(rowNode(row, group.place === 'bar' && row.rawIndex === undefined ? index : -1)));
+      const movable = group.place === 'bar' || (group.place === 'tree' && actionsMode());
+      group.rows.forEach((row, index) => listEl.append(rowNode(row, movable && row.rawIndex === undefined ? index : -1)));
     }
     renderForm(rowOf(selected));
   }
@@ -182,11 +414,12 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
     const here = layer === 'global' ? 'в общих' : 'здесь';
     const fromGlobal = row.kind === 'launch' && row.builtinId !== undefined && row.from.text === 'global';
     return [
-      LAYER_NAMES[row.origin],
+      row.action?.kind === 'builtin' ? '' : LAYER_NAMES[row.origin],
+      ...actionMarks(row, approved, deps.mac),
       row.hotkey ? row.hotkey : '',
       row.changed && row.origin !== layer && row.rawIndex === undefined ? `изменена ${here}` : fromGlobal && layer !== 'global' ? 'изменена в общих' : '',
       row.disabled ? (row.disabledIn ? `выключена ${row.disabledIn === layer ? here : 'в общих'}` : 'выключена') : '',
-      row.hotkeyLostTo ? `сочетание отдано «${row.hotkeyLostTo}»` : '',
+      hotkeyLostText(row, view().groups.flatMap((g) => g.rows), deps.mac),
       row.replacedBy ? `заменена «${row.replacedBy}»` : '',
       row.replaces ? `вместо «${row.replaces}»` : '',
       row.readOnly ?? '',
@@ -194,6 +427,12 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
       row.issue ?? '',
       ...issuesOf(row).map((i) => i.message),
     ].filter(Boolean);
+  }
+
+  /** Порядок места: при своих файлах слоя - по записям обоих мест, консольные кнопки полосы стоят среди прочих. */
+  function move(place: ButtonPlace, from: number, to: number): void {
+    if (actionsMode() && (place === 'bar' || place === 'tree')) applyActionOp(moveActionRow(actx(), place, from, to));
+    else applyOp(moveButton(ctx(), from, to));
   }
 
   function rowNode(row: ButtonRow, index: number): HTMLElement {
@@ -209,6 +448,7 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
       node.draggable = true;
       node.addEventListener('dragstart', (event) => {
         dragFrom = index;
+        dragPlace = row.place;
         event.dataTransfer?.setData('text/plain', String(index));
         if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
       });
@@ -219,9 +459,9 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
         event.preventDefault();
         const from = dragFrom;
         dragFrom = null;
-        if (from !== null && from !== index) {
+        if (from !== null && from !== index && dragPlace === row.place) {
           select(row.key);
-          applyOp(moveButton(ctx(), from, index));
+          move(row.place, from, index);
         }
       });
       node.addEventListener('dragend', () => void (dragFrom = null));
@@ -230,15 +470,15 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
     node.append(el('span', 'buttons-marks', marksOf(row).join(' · ')));
     if (index >= 0) {
       for (const [text, delta] of [['↑', -1], ['↓', 1]] as const) {
-        const move = el('button', 'buttons-move', text) as HTMLButtonElement;
-        move.type = 'button';
-        move.title = delta < 0 ? 'Выше' : 'Ниже';
-        move.addEventListener('click', (event) => {
+        const shift = el('button', 'buttons-move', text) as HTMLButtonElement;
+        shift.type = 'button';
+        shift.title = delta < 0 ? 'Выше' : 'Ниже';
+        shift.addEventListener('click', (event) => {
           event.stopPropagation();
           select(row.key);
-          applyOp(moveButton(ctx(), index, index + delta));
+          move(row.place, index, index + delta);
         });
-        node.append(move);
+        node.append(shift);
       }
     }
     const pick = (): void => {
@@ -254,7 +494,7 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
 
   function sourceNote(row: ButtonRow, field: RowField, reset: () => void): HTMLElement {
     const from = row.from[field];
-    const note = el('span', 'buttons-from', from ? `из: ${LAYER_NAMES[from]}` : 'не задано');
+    const note = el('span', 'buttons-from', sourceText(row, field));
     if (from === layer && row.origin !== layer && !row.readOnly) {
       const button = el('button', 'buttons-reset', 'сбросить') as HTMLButtonElement;
       button.type = 'button';
@@ -286,7 +526,7 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
   /** Поле промпта: строка и под ней подстановки своего места, щелчок вставляет подстановку в позицию курсора. */
   function promptInput(value: string, readOnly: boolean, place: ButtonRow['place'], commit: (value: string) => void): HTMLElement {
     const input = textInput(value, readOnly, commit);
-    const names = place === 'bar' ? BAR_PLACEHOLDERS : PLACE_PLACEHOLDERS[place as LaunchPlace];
+    const names = chipNames(place);
     const box = el('div', 'buttons-prompt');
     box.append(input);
     if (!readOnly) {
@@ -323,6 +563,7 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
       return;
     }
     if (row.rawIndex !== undefined) renderRawForm(row);
+    else if (row.kind === 'tree' || (row.kind === 'bar' && isConsoleRow(row))) renderActionForm(row);
     else if (row.kind === 'bar') renderBarForm(row, !!row.readOnly);
     else renderLaunchForm(row, !!row.readOnly);
   }
@@ -365,6 +606,7 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
       }
     });
     formEl.append(field('Подпись', label, el('span', 'buttons-from', `${LAYER_NAMES[row.origin]}${own ? '' : ': подпись унаследованной кнопки не меняется'}`), ...fieldIssue(row, 'label')));
+    if (actionsMode() && own && !locked) formEl.append(kindField(row));
     formEl.append(field('Текст', promptInput(row.text, locked, 'bar', (value) => patch({ text: value, submit: row.submit })), sourceNote(row, 'text', () => reset('text')), ...fieldIssue(row, 'text')));
     const submit = el('input') as HTMLInputElement;
     submit.type = 'checkbox';
@@ -391,12 +633,97 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
     act(row.disabled ? 'Включить' : 'Выключить', () => void applyOp(setDisabled(ctx(), row.label, !row.disabled)));
     if (!own) {
       act('Заменить другой кнопкой…', () => {
-        compose = { place: 'bar', replace: row.label, label: '', text: row.text, submit: row.submit, description: '', hotkey: '' };
+        compose = blank('bar', { replace: row.label, text: row.text, submit: row.submit });
         render();
       });
     } else {
       act('Удалить', () => void applyOp(removeButton(ctx(), row.label)));
     }
+    formEl.append(actions);
+  }
+
+  function selectInput<T extends string>(options: readonly { value: T; text: string }[], value: T | '', disabled: boolean, commit: (value: T | '') => void, empty?: string): HTMLSelectElement {
+    const select = el('select') as HTMLSelectElement;
+    const all = empty === undefined ? options : [{ value: '' as T, text: empty }, ...options];
+    for (const option of all) {
+      const node = el('option', '', option.text) as HTMLOptionElement;
+      node.value = option.value;
+      node.selected = option.value === value;
+      select.append(node);
+    }
+    select.disabled = disabled;
+    select.addEventListener('change', () => commit(select.value as T | ''));
+    return select;
+  }
+
+  const kindOptions = (['agent', 'console'] as const).map((value) => ({ value, text: KIND_LABELS[value] }));
+  const modeOptions = (['terminal', 'background'] as const).map((value) => ({ value, text: MODE_LABELS[value] }));
+  const appliesOptions = (['file', 'dir', 'root', 'any'] as const).map((value) => ({ value, text: APPLIES_LABELS[value] }));
+
+  /** Вид меняется только у своей полной записи (цель п.6.8): у унаследованной поле показано, но закрыто. */
+  function kindField(row: ButtonRow): HTMLElement {
+    const kind = row.action?.kind === 'console' ? 'console' : 'agent';
+    const own = row.origin === layer;
+    const input = selectInput(kindOptions, kind, !own, (value) => {
+      if (value) applyActionOp(setActionFields(actx(), row.place as ActionPlace, row.label, kindPatch(value, row.action?.mode)));
+    });
+    return field('Вид', input, own ? undefined : el('span', 'buttons-from', 'вид меняется только полной записью: у унаследованной - заменой'), ...fieldIssue(row, 'kind'));
+  }
+
+  /** Форма записи действия: строка дерева либо консольная кнопка полосы. */
+  function renderActionForm(row: ButtonRow): void {
+    const place = row.place as ActionPlace;
+    const a = row.action ?? { kind: 'agent' as ActionKind, applies: 'any' as Applies };
+    const own = row.origin === layer;
+    const builtin = a.kind === 'builtin';
+    const fields = actionFormFields(place, a.kind);
+    const patch = (p: ActionPatch): void => void applyActionOp(setActionFields(actx(), place, row.label, p));
+    const label = textInput(row.label, !own || builtin, (value) => {
+      const next = value.trim();
+      if (applyActionOp(renameAction(actx(), place, row.label, next))) {
+        select(`${place}:${next.toLowerCase()}`);
+        render();
+      }
+    });
+    formEl.append(field('Подпись', label, el('span', 'buttons-from', builtin ? `${BUILTIN_MARK}: правятся выключение, порядок, сочетание и жест` : `${LAYER_NAMES[row.origin]}${own ? '' : ': подпись унаследованной записи не меняется'}`), ...fieldIssue(row, 'label')));
+    if (fields.includes('kind')) formEl.append(kindField(row));
+    if (fields.includes('text')) {
+      // Текст без вида сделал бы полную запись текстом агенту: вид и режим идут вместе с текстом.
+      const withText = (text: string): ActionPatch => (a.kind === 'console' ? { text, kind: 'console', mode: a.mode ?? 'terminal' } : { text, submit: row.submit });
+      formEl.append(field(a.kind === 'console' ? 'Команда' : 'Текст', promptInput(row.text, false, place, (value) => patch(withText(value))), sourceNote(row, 'text', () => void applyActionOp(resetActionField(actx(), place, row.label, 'text'))), ...fieldIssue(row, 'text')));
+    }
+    if (fields.includes('mode')) formEl.append(field('Режим', selectInput(modeOptions, a.mode ?? 'terminal', false, (value) => value && patch({ mode: value })), ...fieldIssue(row, 'mode')));
+    if (fields.includes('submit')) {
+      const submit = el('input') as HTMLInputElement;
+      submit.type = 'checkbox';
+      submit.checked = row.submit;
+      submit.addEventListener('change', () => patch({ submit: submit.checked }));
+      formEl.append(field('Отправлять с Enter', submit, ...fieldIssue(row, 'submit')));
+    }
+    if (fields.includes('applies')) formEl.append(field('Применимость', selectInput(appliesOptions, a.applies ?? 'any', false, (value) => value && patch({ applies: value })), ...fieldIssue(row, 'applies')));
+    if (fields.includes('mask')) {
+      const mask = textInput(a.mask ?? '', false, (value) => patch({ mask: value.trim() || (a.mask && !own ? '' : undefined) }));
+      mask.placeholder = '*.ts, Makefile';
+      formEl.append(field('Маска имени', mask, el('span', 'buttons-from', 'шаблоны через запятую, * и ?, без /; пусто - любое имя'), ...fieldIssue(row, 'mask')));
+    }
+    if (fields.includes('gesture')) {
+      const tree = view().groups.find((g) => g.place === 'tree')?.rows ?? [];
+      const gesture = selectInput(gestureChoices(tree, row.label, deps.mac), a.gesture ?? '', false, (value) => patch({ gesture: value || (a.gesture ? null : undefined) }), 'нет');
+      formEl.append(field('Жест', gesture, a.gestureLostTo ? el('span', 'buttons-from', gestureLostText(a.gestureLostTo)) : undefined, ...fieldIssue(row, 'gesture')));
+    }
+    if (fields.includes('hotkey')) formEl.append(field('Сочетание', textInput(row.hotkey ?? '', false, (value) => patch({ hotkey: value.trim() || (row.hotkey ? null : undefined) })), row.hotkeyLostTo ? el('span', 'buttons-from', hotkeyLostText(row, view().groups.flatMap((g) => g.rows), deps.mac)) : undefined, ...fieldIssue(row, 'hotkey')));
+    if (fields.includes('description')) formEl.append(field('Описание', textInput(row.description ?? '', false, (value) => patch({ description: value.trim() || undefined })), ...fieldIssue(row, 'description')));
+    if (isConsoleRow(row) && approved && row.text && approved.get(row.text) !== true) formEl.append(el('p', 'hint buttons-unapproved', NOT_APPROVED_MARK));
+    const actions = el('div', 'buttons-actions');
+    const act = (text: string, run: () => void): void => {
+      const button = el('button', '', text) as HTMLButtonElement;
+      button.type = 'button';
+      button.addEventListener('click', run);
+      actions.append(button);
+    };
+    act(row.disabled ? 'Включить' : 'Выключить', () => void applyActionOp(setActionDisabled(actx(), place, row.label, !row.disabled)));
+    if (own && !builtin) act('Удалить', () => void applyActionOp(removeAction(actx(), place, row.label)));
+    else if (row.changed) act('Убрать правку этого слоя', () => void applyActionOp(removeAction(actx(), place, row.label)));
     formEl.append(actions);
   }
 
@@ -434,24 +761,64 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
     setPrompts(updateLaunchButton(state.prompts, row.place as LaunchPlace, row.label, patch));
   }
 
+  const blank = (place: ButtonRow['place'], over: Partial<Compose> = {}): Compose => ({ place, label: '', text: '', submit: false, description: '', hotkey: '', kind: 'agent', mode: 'terminal', applies: 'any', mask: '', gesture: '', ...over });
+
   function addNew(place: ButtonRow['place'], draft?: { label: string; text: string; submit: boolean; description?: string }): void {
-    compose = { place, label: draft?.label ?? '', text: draft?.text ?? '', submit: draft?.submit ?? false, description: draft?.description ?? '', hotkey: '' };
+    compose = blank(place, draft ? { label: draft.label, text: draft.text, submit: draft.submit, description: draft.description ?? '' } : {});
     select(null);
     render();
   }
 
-  function renderCompose(form: NonNullable<typeof compose>): void {
-    formEl.append(el('h3', '', form.replace ? `Заменить «${form.replace}»` : 'Новая кнопка'));
+  /** Новая запись действия: консольная кнопка полосы, пункт дерева, а при своих файлах слоя и кнопка полосы текстом агенту. */
+  function composedEntry(form: Compose): ActionEntry {
+    const place = form.place as ActionPlace;
+    const console = form.kind === 'console';
+    return {
+      place,
+      label: form.label,
+      text: form.text,
+      ...(console ? { kind: 'console' as const, mode: form.mode } : form.submit ? { submit: true } : {}),
+      ...(place === 'tree' && form.applies !== 'any' ? { applies: form.applies } : {}),
+      ...(place === 'tree' && form.mask ? { mask: form.mask } : {}),
+      ...(place === 'tree' && form.gesture ? { gesture: form.gesture } : {}),
+      ...(form.hotkey ? { hotkey: form.hotkey } : {}),
+      ...(form.description ? { description: form.description } : {}),
+    };
+  }
+
+  function renderCompose(form: Compose): void {
+    const action = form.place === 'tree' || (form.place === 'bar' && actionsMode() && !form.replace);
+    const fields = action ? actionFormFields(form.place as ActionPlace, form.kind) : [];
+    const again = (): void => renderForm(undefined);
+    formEl.append(el('h3', '', form.replace ? `Заменить «${form.replace}»` : form.place === 'tree' ? 'Новый пункт дерева' : 'Новая кнопка'));
     formEl.append(field('Подпись', textInput(form.label, false, (value) => void (form.label = value.trim()))));
-    formEl.append(field(form.place === 'bar' ? 'Текст' : 'Промпт', promptInput(form.text, false, form.place, (value) => void (form.text = value))));
-    if (form.place === 'bar') {
+    if (fields.includes('kind'))
+      formEl.append(
+        field(
+          'Вид',
+          selectInput(kindOptions, form.kind, false, (value) => {
+            if (!value) return;
+            form.kind = value;
+            again();
+          }),
+        ),
+      );
+    formEl.append(field(form.place === 'bar' || form.place === 'tree' ? (form.kind === 'console' ? 'Команда' : 'Текст') : 'Промпт', promptInput(form.text, false, form.place, (value) => void (form.text = value))));
+    if (fields.includes('mode')) formEl.append(field('Режим', selectInput(modeOptions, form.mode, false, (value) => void (value && (form.mode = value)))));
+    if (form.place === 'bar' ? form.kind === 'agent' : fields.includes('submit')) {
       const submit = el('input') as HTMLInputElement;
       submit.type = 'checkbox';
       submit.checked = form.submit;
       submit.addEventListener('change', () => void (form.submit = submit.checked));
       formEl.append(field('Отправлять с Enter', submit));
-      formEl.append(field('Сочетание', textInput(form.hotkey, false, (value) => void (form.hotkey = value.trim())), el('span', 'buttons-from', form.replace ? 'пусто - сочетание заменяемой кнопки' : 'можно не задавать')));
     }
+    if (fields.includes('applies')) formEl.append(field('Применимость', selectInput(appliesOptions, form.applies, false, (value) => void (value && (form.applies = value)))));
+    if (fields.includes('mask')) formEl.append(field('Маска имени', textInput(form.mask, false, (value) => void (form.mask = value.trim())), el('span', 'buttons-from', 'шаблоны через запятую, * и ?, без /; пусто - любое имя')));
+    if (fields.includes('gesture')) {
+      const tree = view().groups.find((g) => g.place === 'tree')?.rows ?? [];
+      formEl.append(field('Жест', selectInput(gestureChoices(tree, null, deps.mac), form.gesture, false, (value) => void (form.gesture = value), 'нет')));
+    }
+    if (form.place === 'bar' || form.place === 'tree') formEl.append(field('Сочетание', textInput(form.hotkey, false, (value) => void (form.hotkey = value.trim())), el('span', 'buttons-from', form.replace ? 'пусто - сочетание заменяемой кнопки' : 'можно не задавать')));
     formEl.append(field('Описание', textInput(form.description, false, (value) => void (form.description = value.trim()))));
     const create = el('button', 'primary', form.replace ? 'Заменить' : 'Создать') as HTMLButtonElement;
     create.id = 'buttons-compose-create';
@@ -463,11 +830,14 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
         return;
       }
       compose = null;
-      if (place === 'bar') {
+      if (action) {
+        if (!applyActionOp(addAction(actx(), composedEntry(form)))) compose = form;
+        else select(`${place}:${label.toLowerCase()}`);
+      } else if (place === 'bar') {
         const done = applyOp(composeBar(ctx(), { label, text, submit, ...(description ? { description } : {}), ...(hotkey ? { hotkey } : {}), ...(replace ? { replace } : {}) }));
         if (!done) compose = form;
         else select(`bar:${label.toLowerCase()}`);
-      } else {
+      } else if (place !== 'tree') {
         setPrompts(addLaunchButton(state.prompts, { place, label, text, ...(description ? { description } : {}) }));
         select(`${place}:${label.toLowerCase()}`);
       }
@@ -489,13 +859,7 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
     showError('');
     saveButton.disabled = true;
     try {
-      const entries = state.commands[layer];
-      const reply = await api.saveButtons({
-        scope: layer,
-        commands: Array.isArray(entries) ? entries : [],
-        ...(layer === 'global' && isRecord(state.prompts) ? { prompts: state.prompts } : layer === 'global' ? { prompts: {} } : {}),
-        base,
-      });
+      const reply = await api.saveButtons(saveRequest(state, layer, base));
       if (reply.error) {
         saveIssues = reply.issues ?? [];
         const first = saveIssues.length ? view().groups.flatMap((g) => g.rows).find((r) => issuesOf(r).length > 0) : undefined;
@@ -505,9 +869,17 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
         showError(reply.error);
         return;
       }
+      const outcome = saveOutcome(reply);
       initial = draftText();
-      dialog.close();
       deps.saved();
+      if (outcome.close) {
+        dialog.close();
+        return;
+      }
+      // Слой записан: окно перечитывает диск и одобрения, пометка остаётся, если одобрение не записано.
+      await load();
+      render();
+      showError(outcome.message);
     } catch (error) {
       showError((error as Error).message);
     } finally {
@@ -563,6 +935,7 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
         }
       }
       apply(disk);
+      await queryApprovals();
       render();
     },
   };

@@ -1,6 +1,8 @@
 // Кнопки-команды активной сессии (фича 12): форма кнопки, проверка файла, подстановки, сочетания клавиш.
 // Чистый файл без Node: его читают и главный процесс (проверка при сохранении), и интерфейс (полоса кнопок).
 
+import type { RunMode } from '../shared/actions';
+
 export interface CommandButton {
   label: string;
   text: string;
@@ -86,7 +88,7 @@ export function parseHotkey(text: string, mac: boolean): Hotkey | { error: strin
   if (/^[A-Za-z]$/.test(key)) hotkey.code = `Key${key.toUpperCase()}`;
   else if (/^[0-9]$/.test(key)) hotkey.code = `Digit${key}`;
   else if (/^F([1-9]|1[0-2])$/i.test(key)) hotkey.code = key.toUpperCase();
-  else return { error: `«${key}» - допустимы буква, цифра и F1-F12` };
+  else return { error: `недопустимая форма: «${key}» - допустимы буква, цифра и F1-F12` };
   // Ctrl с буквой без других модификаторов - управляющие символы терминала (Ctrl+C, Ctrl+D): кнопка отняла бы их у сессии.
   if (!/^F/.test(hotkey.code) && !hotkey.alt && !hotkey.meta && !(hotkey.ctrl && hotkey.shift)) return { error: 'нужен Alt или Cmd, либо Ctrl с Shift, либо F-клавиша: остальное занято терминалом' };
   if ((mac ? RESERVED_MAC : RESERVED_OTHER).includes(canonical(hotkey))) return { error: 'сочетание занято приложением' };
@@ -162,7 +164,7 @@ export const sameEntry = (a: unknown, b: unknown): boolean => canonicalJson(a) =
 
 export type Layer = 'builtin' | 'global' | 'workspace';
 export type FileLayer = 'global' | 'workspace';
-export type ButtonPlace = 'bar' | 'mr' | 'task' | 'jira';
+export type ButtonPlace = 'bar' | 'mr' | 'task' | 'jira' | 'tree';
 export const LAYER_RANK: Record<Layer, number> = { builtin: 0, global: 1, workspace: 2 };
 
 /** Запись слоя: полная кнопка либо правка кнопки нижнего слоя по полям (названо - заменяет нижнее значение). */
@@ -176,7 +178,7 @@ export interface CommandEntry {
   disabled?: boolean;
 }
 
-export type EntryField = 'label' | 'text' | 'submit' | 'hotkey' | 'description' | 'disabled' | 'place';
+export type EntryField = 'label' | 'text' | 'submit' | 'hotkey' | 'description' | 'disabled' | 'place' | 'kind' | 'mode' | 'applies' | 'mask' | 'gesture';
 
 /** Адрес отказа: кнопка и поле, чтобы окно и инструмент показали причину там, где она. message - целая фраза с номером кнопки. */
 export interface ButtonIssue {
@@ -254,7 +256,7 @@ export function parseLayer(raw: unknown, mac: boolean, layer: FileLayer = 'globa
 }
 
 const isRefEntry = (e: CommandEntry): boolean => Object.keys(e).length === 1;
-const hotkeyKey = (text: string | null | undefined, mac: boolean): string | null => {
+export const hotkeyKey = (text: string | null | undefined, mac: boolean): string | null => {
   if (!text) return null;
   const parsed = parseHotkey(text, mac);
   return 'error' in parsed ? null : canonical(parsed);
@@ -265,7 +267,7 @@ export const sameHotkey = (a: string | null | undefined, b: string | null | unde
 };
 
 /** Копия встроенной кнопки: до общего набора редактор записывал встроенные кнопки в файл воркспейса целиком. Такая запись ничего не меняет, поэтому не заслоняет правку общего набора. */
-const isBuiltinCopy = (entry: CommandEntry): boolean => {
+export const isBuiltinCopy = (entry: CommandEntry): boolean => {
   const builtin = DEFAULT_COMMANDS.find((d) => sameLabel(d.label, entry.label));
   return (
     builtin !== undefined &&
@@ -277,7 +279,7 @@ const isBuiltinCopy = (entry: CommandEntry): boolean => {
   );
 };
 
-type RowField = 'text' | 'submit' | 'hotkey' | 'description' | 'disabled';
+type RowField = 'text' | 'submit' | 'hotkey' | 'description' | 'disabled' | 'kind' | 'mode';
 
 /** Строка набора после наложения слоёв: действующие значения, слой каждого поля и слой, где кнопка появилась. */
 export interface BarRow {
@@ -296,6 +298,9 @@ export interface BarRow {
   hotkeyTakenFrom?: string[];
   /** Для выключенной строки: у кого сейчас её сочетание. */
   hotkeyHolder?: string;
+  /** Только у консольной команды (фича 22): строка без поля - текст агенту, как до фичи. */
+  kind?: 'console';
+  mode?: RunMode;
 }
 
 interface Placed<B, L> {
@@ -304,7 +309,7 @@ interface Placed<B, L> {
 }
 
 /** Записи слоя идут в своём порядке, неупомянутая кнопка нижнего слоя - сразу за упомянутой перед ней: слой называет только то, что двигает. */
-function placeLayer<B, L>(base: readonly B[], layer: readonly L[], same: (below: B, own: L) => boolean): Placed<B, L>[] {
+export function placeLayer<B, L>(base: readonly B[], layer: readonly L[], same: (below: B, own: L) => boolean): Placed<B, L>[] {
   const out: Placed<B, L>[] = [];
   const firstOf = (below: B): number => layer.findIndex((own) => same(below, own));
   const emit = (index: number): void => {
@@ -502,6 +507,14 @@ export interface CommandsConfig {
   /** Общий файл есть, но не прочитан или не JSON. */
   globalProblem?: string;
   workspace: unknown;
+}
+
+/** Набор с файлами действий фичи 22: сырые тексты «<воркспейс>.actions.json» и userData/actions.json. */
+export interface ActionsConfig extends CommandsConfig {
+  globalActions: unknown;
+  globalActionsProblem?: string;
+  workspaceActions: unknown;
+  workspaceActionsProblem?: string;
 }
 
 export type CommandsScope = FileLayer;

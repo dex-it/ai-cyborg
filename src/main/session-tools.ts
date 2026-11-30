@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { GESTURES } from '../shared/actions';
 import type { McpBackend, McpTool } from './mcp.ts';
 import { branchNameProblem } from './branch-name.ts';
 import { cleanMessage } from './clean-text.ts';
@@ -64,21 +65,35 @@ export function sessionTools(dirs: string[], context: ToolContext = { kind: 'loc
 }
 
 const LAYER_SCHEMA = { type: 'string', enum: ['workspace', 'all'], description: 'workspace (по умолчанию) - кнопки этого воркспейса; all - все воркспейсы: только если человек сам сказал «во все воркспейсы».' };
-const PLACE_SCHEMA = { type: 'string', enum: ['bar', 'mr', 'task', 'jira'], description: 'bar (по умолчанию) - полоса сессии; mr, task, jira - кнопки запуска новой сессии у MR, задачи GitHub/GitLab, задачи Jira (только layer: "all").' };
+const PLACE_SCHEMA = {
+  type: 'string',
+  enum: ['bar', 'tree', 'mr', 'task', 'jira'],
+  description: 'bar (по умолчанию) - кнопка полосы сессии; tree - пункт меню строки дерева файлов (правый клик, жест, сочетание); mr, task, jira - кнопки запуска новой сессии у MR, задачи GitHub/GitLab, задачи Jira (только layer: "all").',
+};
+const ACTIONS_ABOUT =
+  ' Вид действия (только bar и tree): kind agent (по умолчанию) - text уходит репликой в сессию; kind console - text - команда оболочки, идёт в окне терминала (mode: terminal) или в фоне (mode: background), mode обязателен. ' +
+  'Подстановки: в дереве {path}, {rel}, {dir}, {name}, {root}, {branch}, {pr}, {task}; у полосы {branch}, {pr}, {task}. ' +
+  'Пункт дерева показывается у строк по applies (file, dir, root, any) и маске имени mask (шаблоны через запятую, например «*.ts, *.md»). ' +
+  'Запускает действие только человек: инструмента запуска нет. Консольная команда, заведённая или изменённая тобой, не одобрена: перед первым запуском человек подтвердит её текст либо одобрит, сохранив слой в окне «Кнопки».';
+const KIND_SCHEMA = { type: 'string', enum: ['agent', 'console'], description: 'agent - реплика сессии; console - команда оболочки. Встроенные пункты дерева не заводятся.' };
+const MODE_SCHEMA = { type: 'string', enum: ['terminal', 'background'], description: 'Только у console: terminal - в окне терминала, background - в фоне с итогом уведомлением.' };
+const APPLIES_SCHEMA = { type: 'string', enum: ['file', 'dir', 'root', 'any'], description: 'Только tree: у каких строк показывать пункт.' };
+const MASK_SCHEMA = { type: 'string', description: 'Только tree: маска имени строки, шаблоны через запятую; пусто - любое имя.' };
+const GESTURE = 'Только tree: жест мыши по строке. Передавай, только если человек сам назвал жест; сам не выбирай.';
 
 /** Инструменты кнопок: человек просит «добавь кнопку …», и она появляется без окна и правки файлов. */
 function buttonTools(): McpTool[] {
-  const text = 'Реплика, которую кнопка отправит сессии, одной строкой; не начинается с «!». Текст с «/» в начале только вставляется без Enter. У кнопок запуска - промпт новой сессии с подстановками места ({mr_url}; {task_url}, {status_command}; {jira_key}).';
-  const hotkey = 'Сочетание клавиш вида «Alt+M» или «F5». Передавай, только если человек сам назвал сочетание; сам не выбирай. Занятое сочетание кнопка верхнего слоя забирает у нижней.';
+  const text = 'У kind agent - реплика, которую кнопка отправит сессии, одной строкой; не начинается с «!». Текст с «/» в начале только вставляется без Enter. У kind console - команда оболочки как есть. У кнопок запуска - промпт новой сессии с подстановками места ({mr_url}; {task_url}, {status_command}; {jira_key}).';
+  const hotkey = 'Сочетание клавиш вида «Alt+M» или «F5». Передавай, только если человек сам назвал сочетание; сам не выбирай. Занятое сочетание запись верхнего слоя забирает у нижней.';
   return [
     {
       name: LIST_BUTTONS_TOOL,
-      description: 'Действующий набор кнопок этого воркспейса по местам (bar, mr, task, jira): подпись, текст, сочетание, происхождение, выключена ли и в каком слое изменена. Вызови перед add_button, update_button и disable_button, чтобы не завести дубль.',
+      description: 'Действующий набор кнопок и пунктов этого воркспейса по местам (bar, tree, mr, task, jira): подпись, вид, текст, режим, сочетание, жест, происхождение, выключена ли, в каком слое изменена; у консольных - одобрена ли. В tree видны и встроенные пункты (kind builtin). Вызови перед add_button, update_button и disable_button, чтобы не завести дубль.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     },
     {
       name: ADD_BUTTON_TOOL,
-      description: 'Добавляет кнопку по просьбе человека: полосы сессии (в слой воркспейса) либо запуска новой сессии у MR, задачи или Jira (только layer: "all"). Подпись, занятая в действующем наборе, - отказ: поменять кнопку - update_button. Вызов подтверждает человек; у полосы появится уведомление с «Отменить».',
+      description: 'Добавляет кнопку по просьбе человека: полосы сессии, пункт дерева файлов (в слой воркспейса) либо кнопку запуска новой сессии у MR, задачи или Jira (только layer: "all"). Подпись, занятая в действующем наборе или встроенным пунктом дерева, - отказ: поменять - update_button. Вызов подтверждает человек; у полосы появится уведомление с «Отменить».' + ACTIONS_ABOUT,
       inputSchema: {
         type: 'object',
         properties: {
@@ -89,6 +104,11 @@ function buttonTools(): McpTool[] {
           hotkey: { type: 'string', description: hotkey },
           description: { type: 'string', description: 'Подсказка кнопки.' },
           layer: LAYER_SCHEMA,
+          kind: KIND_SCHEMA,
+          mode: MODE_SCHEMA,
+          applies: APPLIES_SCHEMA,
+          mask: MASK_SCHEMA,
+          gesture: { type: 'string', enum: [...GESTURES], description: GESTURE },
         },
         required: ['label', 'text'],
         additionalProperties: false,
@@ -96,7 +116,7 @@ function buttonTools(): McpTool[] {
     },
     {
       name: UPDATE_BUTTON_TOOL,
-      description: 'Меняет названные поля кнопки: у встроенной и общей кнопки в воркспейсе - частичной записью, остальные поля берутся снизу. Подпись унаследованной кнопки не меняется. Вызов подтверждает человек.',
+      description: 'Меняет названные поля кнопки или пункта дерева: у встроенной и общей записи в воркспейсе - частичной записью, остальные поля берутся снизу. Подпись унаследованной записи не меняется. Вид (kind) меняется только вместе с text. Новый text консольной команды снова не одобрен; смена одного mode одобрение сохраняет. Вызов подтверждает человек.' + ACTIONS_ABOUT,
       inputSchema: {
         type: 'object',
         properties: {
@@ -108,7 +128,12 @@ function buttonTools(): McpTool[] {
           hotkey: { type: ['string', 'null'], description: hotkey + ' null снимает сочетание.' },
           description: { type: 'string' },
           new_label: { type: 'string', description: 'Новая подпись: только у своей кнопки слоя.' },
-          reset: { type: 'array', items: { type: 'string', enum: ['text', 'submit', 'hotkey', 'description'] }, description: 'Поля, которые вернуть к значению снизу.' },
+          kind: KIND_SCHEMA,
+          mode: MODE_SCHEMA,
+          applies: APPLIES_SCHEMA,
+          mask: MASK_SCHEMA,
+          gesture: { type: ['string', 'null'], enum: [...GESTURES, null], description: GESTURE + ' null снимает жест.' },
+          reset: { type: 'array', items: { type: 'string', enum: ['text', 'submit', 'hotkey', 'description', 'applies', 'mask', 'gesture'] }, description: 'Поля, которые вернуть к значению снизу (applies, mask, gesture - только tree).' },
         },
         required: ['label'],
         additionalProperties: false,
@@ -116,7 +141,7 @@ function buttonTools(): McpTool[] {
     },
     {
       name: DISABLE_BUTTON_TOOL,
-      description: 'Выключает кнопку в слое (она пропадает с полосы и освобождает сочетание) или включает её обратно: disabled: false. Встроенные кнопки запуска не выключаются. Вызов подтверждает человек.',
+      description: 'Выключает кнопку или пункт дерева в слое (запись пропадает с полосы или из меню и освобождает сочетание и жест) или включает обратно: disabled: false. Встроенные кнопки запуска не выключаются. Вызов подтверждает человек.',
       inputSchema: {
         type: 'object',
         properties: { place: PLACE_SCHEMA, label: { type: 'string', minLength: 1 }, layer: LAYER_SCHEMA, disabled: { type: 'boolean', description: 'true (по умолчанию) - выключить, false - включить.' } },

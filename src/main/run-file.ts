@@ -157,8 +157,8 @@ export interface RunDeps {
 
 const sameCommand = (a: string[], b: string[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
 
-const ENV_FILE_TTL_MS = 60_000;
-const ownEnvDirs = new Set<string>();
+export const ENV_FILE_TTL_MS = 60_000;
+export const ownEnvDirs = new Set<string>();
 
 /** Файл управляемого окружения для sh терминала: <каталог>/<pid>-<случайно>/env.sh, каталоги 0700, файл 0600. Читающий скрипт удаляет его сам; остаток убирают таймер, выход Cyborg и уборка при следующем старте. */
 export function writeEnvFile(overlay: Overlay, base: string): { file: string; remove: () => void } | null {

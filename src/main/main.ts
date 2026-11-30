@@ -4,15 +4,24 @@ import os from 'node:os';
 import path from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, session, shell } from 'electron';
 import { AllowedPaths, createPathHandlers } from './allowed-paths';
-import { type CommandsConfig } from './commands';
 import { ButtonsService } from './buttons-service';
+import { ActionApprovals } from './action-approvals';
+import { windowJobs } from './action-jobs';
+import { resolveActions } from './action-layers';
+import { openMenu, type MenuItem } from './action-menu';
+import { consentDialog, createActionRunner as createRunActions, type ConsentInfo, type RunRequest } from './action-run';
+import { ActionStore } from './action-store';
+import { actionTerminalPort } from './action-terminal';
+import { SessionRefs, type ValueCtx, type ValuePorts } from './action-values';
+import { bindJobsTeardown, confirmEnd } from './quit-confirm';
+import { registerActionChannels, sessionRowRoots, startSession } from './action-ipc';
 import { CommandStore } from './command-store';
 import { ClaudeMdStore } from './claude-md';
 import { PromptStore } from './prompt-store';
 import { RunApprovals } from './run-approvals';
 import { createRunHandlers, registerRunChannels, removeOrphanedEnvFiles, removeOwnEnvFiles, runChannel, runConfirm } from './run-file';
 import { launcherFor } from './run-terminal';
-import { childEnvNow, envReady, loginShell, useManagedEnv } from './child-env';
+import { childEnvNow, currentOverlay, envReady, loginShell, useManagedEnv, withLoginShell } from './child-env';
 import { loginPath } from './env-eval';
 import { ManagedEnv } from './managed-env';
 import { openTarget } from './open-external';
@@ -40,7 +49,7 @@ import { MrsService } from './mrs-service';
 import { mrUrl, validateMrDetailsArgs, validateMrListArgs, validateSessionStart } from './mrs';
 import { PassportService, systemClaudeAvailable } from './passport';
 import { ProjectStore } from './projects';
-import { SessionManager } from './sessions';
+import { SessionManager, sessionEnv } from './sessions';
 import { resumeSession } from './session-resume';
 import { McpServer } from './mcp';
 import { SideQuestions } from './side-questions';
@@ -94,8 +103,11 @@ import {
 
 let win: BrowserWindow | null = null;
 let onSessionExit: ((id: number) => void) | null = null;
+// Последний cwd сессии по хукам: полоса завершённой сессии работает в нём (цель п.7.9).
+const lastCwd = new Map<number, string>();
 const sessions = new SessionManager(app.getPath('userData'), (channel, payload) => {
   if (channel === 'session:exit') onSessionExit?.((payload as { id: number }).id);
+  if (channel === 'session:cwd') lastCwd.set((payload as { id: number }).id, (payload as { cwd: string }).cwd);
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 });
 const managedEnv = new ManagedEnv({
@@ -308,6 +320,131 @@ const mrs = new MrsService(trackers, runCli);
 const jira = new JiraService(runCli, () => projects.load());
 const taskHandlers = createTaskHandlers(trackers, new TaskDetailsService(runCli), openUrl);
 
+// ---------- действия (фича 22) ----------
+const actionStore = new ActionStore({
+  userData,
+  workspaceFile: () => current.file,
+  commands: globalCommands,
+  projects: { loadCommands: () => projects.loadCommands(), saveCommands: (v) => projects.saveCommands(v as Parameters<Projects['saveCommands']>[0]) },
+});
+const actionApprovals = new ActionApprovals(path.join(userData, 'action-approvals.json'));
+const jobs = windowJobs(sendToWindow);
+const sessionRefs = new SessionRefs();
+// Корни удалённой сессии - клоны на хосте: главный процесс узнаёт их из ответов remote:create, discover, wake и restart.
+const remoteRoots = new Map<number, string[]>();
+const noteRemote = <T extends { id: number; roots: string[] }>(info: T): T => {
+  if (info.roots.length) remoteRoots.set(info.id, info.roots);
+  return info;
+};
+const actionsView = () => resolveActions(actionStore.load(), process.platform === 'darwin');
+
+async function actionCtx(req: { sessionId?: number; projectId?: string }): Promise<ValueCtx> {
+  const id = req.sessionId;
+  const isRemote = id !== undefined && (remote.isRemote(id) || sessions.remoteOf(id) !== null);
+  const owner = id !== undefined ? sessions.projectOf(id) : null;
+  const projectId = owner ?? req.projectId ?? '';
+  const repos = projects.load().projects.find((p) => p.id === projectId)?.repos ?? [];
+  if (id === undefined || (owner === null && !isRemote)) return { projectId, place: 'tree', roots: repos };
+  const info = isRemote ? null : sessions.cwdInfo(id);
+  if (info) lastCwd.set(id, info.cwd);
+  const refs = sessionRefs.get(id);
+  const session = { id, remote: isRemote, exited: !isRemote && info === null, cwd: isRemote ? null : (info?.cwd ?? lastCwd.get(id) ?? null), task: refs.task, mr: refs.mr };
+  // Дерево сессии берёт корнем git rev-parse --show-toplevel от cwd: тот же путь знает и главный процесс (NFR-22002).
+  const top = info ? await gitRoot(info.cwd) : null;
+  const roots = isRemote ? (remoteRoots.get(id) ?? []) : sessionRowRoots(repos, sessions.dirsOf(id) ?? [], info?.cwd ?? null, top);
+  return { projectId, place: 'tree', roots, session };
+}
+
+const actionPorts: ValuePorts = {
+  branch: async (root, sessionId) => {
+    if (sessionId !== undefined && remote.isRemote(sessionId)) {
+      const value = await remote.fsOp(sessionId, 'branch', root).catch(() => null);
+      return typeof value === 'string' && value ? value : null;
+    }
+    return gitBranch(root);
+  },
+  prs: (projectId) => mrs.listMrs(projectId, 'all', [], false),
+  allows: async (p) => allowedPaths.allows(p),
+  exists: (p) => fs.promises.access(p).then(() => true, () => false),
+  realpath: (p) => fs.promises.realpath(p),
+};
+
+// Открытые окна согласия: выход из Cyborg закрывает их как «Отмена».
+const consents = new Set<AbortController>();
+app.on('before-quit', () => {
+  for (const c of consents) c.abort();
+});
+async function confirmConsent(info: ConsentInfo): Promise<boolean> {
+  if (quitting) return false;
+  const controller = new AbortController();
+  consents.add(controller);
+  try {
+    const options: Electron.MessageBoxOptions = { type: 'warning', ...consentDialog(info), signal: controller.signal };
+    const { response } = win && !win.isDestroyed() ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+    return !controller.signal.aborted && response === 1;
+  } finally {
+    consents.delete(controller);
+  }
+}
+
+const terminalLauncher = launcherFor(process.platform, (cmd, args, options) => launchInstance(spawn as unknown as SpawnFn, cmd, args, options));
+const actionTerminal = actionTerminalPort({ processEnv: process.env, platform: process.platform, managed: { overlay: currentOverlay, ready: envReady }, runEnvDir, launch: terminalLauncher });
+
+const actionRunner = createRunActions({
+  view: actionsView,
+  ctx: (req: RunRequest) => actionCtx(req),
+  ports: actionPorts,
+  approvals: actionApprovals,
+  confirm: confirmConsent,
+  focusConsent: () => {
+    if (win && !win.isDestroyed()) win.focus();
+  },
+  platform: process.platform,
+  env: () => withLoginShell(childEnvNow()),
+  dirExists: (dir) => fs.promises.stat(dir).then((s) => s.isDirectory(), () => false),
+  terminal: actionTerminal,
+  jobs,
+  jobEnv: () => sessionEnv({}),
+  notify: (text) => void tell({ type: 'warning', message: text }),
+});
+
+/** Системное меню строки дерева: выбранная подпись либо null. Щелчок приходит после закрытия меню, поэтому null - с задержкой. */
+function popupActions(items: MenuItem[]): Promise<string | null> {
+  return new Promise((resolve) => {
+    if (!win || win.isDestroyed()) return resolve(null);
+    let done = false;
+    const finish = (value: string | null): void => {
+      if (done) return;
+      done = true;
+      resolve(value);
+    };
+    const mac = process.platform === 'darwin';
+    const menu = Menu.buildFromTemplate(
+      items.map((item) => ({
+        label: mac ? item.text : item.text.replace(/&/g, '&&'),
+        enabled: item.enabled,
+        click: () => finish(item.label),
+      })),
+    );
+    menu.popup({ window: win, callback: () => setTimeout(() => finish(null), 100) });
+  });
+}
+
+registerActionChannels(ipcMain, {
+  approved: (text) => actionApprovals.has(text),
+  menu: (req) =>
+    openMenu(req, {
+      view: actionsView,
+      ctx: (r) => actionCtx(r),
+      ports: actionPorts,
+      runnable: (p) => runs.runnable(p),
+      popup: popupActions,
+      mac: process.platform === 'darwin',
+    }),
+  run: (req) => actionRunner.run(req),
+  jobs,
+});
+
 let quitting = false;
 app.on('before-quit', () => {
   quitting = true;
@@ -322,29 +459,17 @@ function inheritedClaudePaths(): ReturnType<typeof claudePaths> {
   return claudePaths(os.homedir(), process.env, process.platform);
 }
 
-function confirmEndSessions(button = 'Закрыть', detail = 'При закрытии окна они будут завершены.'): boolean {
-  if (unsavedEdits) {
-    const discard = dialog.showMessageBoxSync(win!, {
-      type: 'warning',
-      buttons: [button, 'Отмена'],
-      defaultId: 1,
-      cancelId: 1,
-      message: `Файлов с несохранённой правкой: ${unsavedEdits}`,
-      detail: 'Правка будет потеряна.',
-    });
-    if (discard !== 0) return false;
-  }
-  const running = sessions.count();
-  if (!running) return true;
-  const choice = dialog.showMessageBoxSync(win!, {
-    type: 'warning',
-    buttons: [button, 'Отмена'],
-    defaultId: 1,
-    cancelId: 1,
-    message: `Работающих сессий Claude Code: ${running}`,
+function confirmEndSessions(button?: string, detail?: string): boolean {
+  return confirmEnd(
+    {
+      unsavedEdits: () => unsavedEdits,
+      sessions: () => sessions.count(),
+      jobs: () => jobs.count(),
+      ask: (question) => dialog.showMessageBoxSync(win!, { type: 'warning', ...question }),
+    },
+    button,
     detail,
-  });
-  return choice === 0;
+  );
 }
 
 const windowBackground = () => (nativeTheme.shouldUseDarkColors ? '#1e1e1e' : '#ffffff');
@@ -443,10 +568,10 @@ ipcMain.handle('projects:save', async (_event, state: unknown) => {
   remote.refreshVoice();
   return result;
 });
-ipcMain.handle('commands:load', (): CommandsConfig => {
-  const { raw, problem } = globalCommands.read();
-  return { global: raw, ...(problem ? { globalProblem: problem } : {}), workspace: projects.loadCommands() };
-});
+ipcMain.handle('commands:load', () => ({
+  ...actionStore.load(),
+  snapshots: { global: actionStore.snapshot('global'), ...(current.file ? { workspace: actionStore.snapshot('workspace') } : {}) },
+}));
 const buttons = new ButtonsService({
   commands: globalCommands,
   prompts,
@@ -458,6 +583,8 @@ const buttons = new ButtonsService({
   }),
   mac: process.platform === 'darwin',
   announce: (caller, notice) => win?.webContents.send('buttons:changed', caller, notice),
+  actions: actionStore,
+  approvals: actionApprovals,
 });
 ipcMain.handle('commands:save', (_event, text: unknown, scope: unknown) => buttons.saveText(text, scope));
 ipcMain.handle('buttons:save', (_event, request: unknown) => buttons.save(request));
@@ -511,9 +638,17 @@ ipcMain.handle('session:create', async (_event, projectId: unknown, cwd: unknown
       throw error;
     }
   }
-  const prompt = validateSessionStart(start, prompts.load());
-  if (!prompt) throw new Error('Некорректный старт сессии');
-  return sessions.create(project, cwd as string, addDirs as string[], prompt);
+  if (typeof start !== 'object' || start === null) throw new Error('Некорректный старт сессии');
+  // Текст первого сообщения строит главный процесс: из окна идут подпись и строка либо ссылка на задачу или MR.
+  return startSession(
+    {
+      firstMessage: (action) => actionRunner.firstMessage(project, action as { label: string; row: never }),
+      prompt: (s) => validateSessionStart(s, prompts.load()),
+      create: (prompt) => sessions.create(project, cwd as string, addDirs as string[], prompt),
+      refs: sessionRefs,
+    },
+    start,
+  );
 });
 // Удалённая сессия: аргументы из интерфейса проверяются против проекта; запись в клоны и смена ветки каналов не имеют (ADR-0020).
 ipcMain.handle('remote:create', async (_event, arg: unknown) => {
@@ -526,7 +661,7 @@ ipcMain.handle('remote:create', async (_event, arg: unknown) => {
     try {
       const args = validateRemoteCreate({ host: handoff.remote.host, repo: input.repo, branch: handoff.remote.branch, prompt: handoff.prompt }, project);
       if (typeof args === 'string') throw new Error(args);
-      const info = await remote.create(project, args, { origin: 'tool', keep: handoff.remote.keep, spawnedBy: handoff.from, limits: handoff.remote.limits, choice: handoff.choice });
+      const info = noteRemote(await remote.create(project, args, { origin: 'tool', keep: handoff.remote.keep, spawnedBy: handoff.from, limits: handoff.remote.limits, choice: handoff.choice }));
       handoff.resolve(info.id);
       return info;
     } catch (error) {
@@ -536,11 +671,11 @@ ipcMain.handle('remote:create', async (_event, arg: unknown) => {
   }
   const args = validateHumanRemoteCreate(input, project);
   if (typeof args === 'string') throw new Error(args);
-  return remote.create(project, args, { origin: 'human' });
+  return noteRemote(await remote.create(project, args, { origin: 'human' }));
 });
 ipcMain.handle('remote:discover', (_event, projectId: unknown) => {
   const project = projects.load().projects.find((p) => p.id === projectId);
-  return project?.hosts?.length ? remote.discover(project) : [];
+  return project?.hosts?.length ? remote.discover(project).then((infos) => infos.map(noteRemote)) : [];
 });
 ipcMain.handle('remote:fs', (_event, id: unknown, op: unknown, target: unknown) => {
   const args = validateRemoteFs(id, op);
@@ -573,7 +708,7 @@ ipcMain.handle('history:favorite', (_event, projectId: unknown, id: unknown, on:
 ipcMain.handle('remote:wake', (_event, projectId: unknown, host: unknown, sid: unknown) => {
   const project = projects.load().projects.find((p) => p.id === projectId);
   if (!project || typeof host !== 'string' || typeof sid !== 'string') throw new Error('Некорректное пробуждение сессии');
-  return remote.wake(project, host, sid);
+  return remote.wake(project, host, sid).then(noteRemote);
 });
 ipcMain.handle('remote:remove-asleep', async (_event, projectId: unknown, host: unknown, sid: unknown) => {
   const project = projects.load().projects.find((p) => p.id === projectId);
@@ -610,7 +745,7 @@ ipcMain.handle('session:restart', async (_event, projectId: unknown, id: unknown
   if (remote.hostOf(id)) {
     const project = projects.load().projects.find((p) => p.id === projectId);
     if (!project) throw new Error('Проект не найден');
-    return { remote: await remote.restart(project, id) };
+    return { remote: noteRemote(await remote.restart(project, id)) };
   }
   return sessions.restart(id);
 });
@@ -701,7 +836,14 @@ ipcMain.handle('side:ask', (_event, id: unknown, prompt: unknown) =>
 );
 ipcMain.on('session:resize', (_event, id: unknown, cols: unknown, rows: unknown) => sessions.resize(id, cols, rows));
 ipcMain.on('session:kill', (_event, id: unknown) => sessions.kill(id));
-ipcMain.on('session:release', (_event, id: unknown) => sessions.release(id));
+ipcMain.on('session:release', (_event, id: unknown) => {
+  sessions.release(id);
+  if (typeof id === 'number') {
+    sessionRefs.drop(id);
+    remoteRoots.delete(id);
+    lastCwd.delete(id);
+  }
+});
 ipcMain.on('session:handoffFailed', (_event, hid: unknown, reason: unknown) => handoffs.fail(hid, reason));
 
 // Без ссылки уведомление собирает GC, и клик по нему уже некому обработать.
@@ -955,6 +1097,7 @@ async function replaceFromMenu(): Promise<void> {
     confirm: () => confirmEndSessions('Открыть', 'При смене воркспейса они будут завершены.'),
     endSessions: () => {
       sessions.killAll();
+      jobs.killAll();
       remote.closeLinks();
     },
     openHere,
@@ -1014,7 +1157,13 @@ const releaseHeldLock = (): void => {
 };
 app.on('will-quit', releaseHeldLock);
 app.on('will-quit', removeOwnEnvFiles);
+// Фоновые команды не переживают Cyborg: группы снимаются при выходе, в том числе по SIGINT/SIGTERM (Electron ведёт их в will-quit).
 process.on('exit', releaseHeldLock);
+bindJobsTeardown(
+  (listener) => app.on('will-quit', listener),
+  (listener) => process.on('exit', listener),
+  jobs,
+);
 
 app.whenReady().then(() => {
   // icon у BrowserWindow на macOS не действует: в Dock остался бы значок Electron.

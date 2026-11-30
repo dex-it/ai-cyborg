@@ -48,6 +48,7 @@
       </main>
     </div>
 
+    <div id="action-jobs" class="action-jobs" aria-label="Фоновые команды"></div>
     <div id="status-popover" class="popover" role="dialog" aria-label="Статус проекта" tabindex="-1" hidden></div>
     <div id="repo-menu" class="menu" hidden></div>
 
@@ -240,7 +241,8 @@
         <p class="hint">
           Встроенные кнопки, общие для всех воркспейсов (файлы <code>commands.json</code> и <code>prompts.json</code>) и кнопки этого воркспейса. Слой воркспейса
           меняет у нижней кнопки только отдельные поля: остальные берутся снизу, и правка снизу доходит сюда. Сочетание клавиш у верхней кнопки забирается у
-          нижней без ошибки. Кнопки запуска сессий (MR, задачи, Jira) правятся только во всех воркспейсах.
+          нижней без ошибки. Кнопки запуска сессий (MR, задачи, Jira) правятся только во всех воркспейсах. Пункты дерева и консольные команды лежат в своём файле
+          слоя (<code>actions.json</code>); консольная команда запускается без вопроса, только когда её текст одобрен.
         </p>
         <div class="buttons-body">
           <div id="buttons-list"></div>
@@ -249,6 +251,7 @@
         <div id="buttons-problems" class="dialog-note" hidden></div>
         <div id="buttons-error" class="dialog-error" role="alert" hidden></div>
         <footer>
+          <span id="buttons-approve-count" class="buttons-approve-count" role="status" hidden></span>
           <span class="spacer"></span>
           <button type="button" id="buttons-cancel">Закрыть</button>
           <button type="button" id="buttons-save" class="primary">Сохранить</button>

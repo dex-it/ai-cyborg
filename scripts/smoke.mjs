@@ -702,7 +702,8 @@ async function main() {
   assert.ok(await winOpen(), 'окно закрылось при ошибке');
   await winField('Промпт', 'Смоук-промпт {jira_key}');
   await winField('Описание', 'для проверки');
-  await winAdd(3, 'Объясни', 'Объясни {jira_key}', false);
+  // Группа «Дерево» (фича 22) стоит второй, за полосой: Jira - пятая группа, а не четвёртая.
+  await winAdd(4, 'Объясни', 'Объясни {jira_key}', false);
   await ev('document.querySelector("#buttons-save").click()');
   await waitFor('окно закрыто сохранением промптов', async () => !(await winOpen()));
   const promptsFile = join(userData, 'prompts.json');
@@ -721,6 +722,86 @@ async function main() {
   assert.ok(!readFileSync(fakeArgsLog, 'utf8').includes('SMK-4'), 'сессия с негодным промптом стартовала');
   writeFileSync(promptsFile, JSON.stringify(afterSave));
   log('промпты кнопок: окно «Кнопки», проверка, правка доходит до сессии, негодный промпт не стартует молча');
+
+  // Фича 22: меню строки дерева (Shift+F10 и канал), фоновая консольная команда с согласием, итог в уведомлении, группа «Дерево» в окне «Кнопки», число фоновых команд в вопросе выхода.
+  const actionsFile = join(userData, 'actions.json');
+  writeFileSync(
+    actionsFile,
+    JSON.stringify({
+      version: 1,
+      entries: [
+        { place: 'tree', label: 'Смоук-фон', kind: 'console', mode: 'background', text: 'echo smoke-{name}', applies: 'file' },
+        { place: 'tree', label: 'Смоук-сон', kind: 'console', mode: 'background', text: 'sleep 30; echo {name}', applies: 'any' },
+      ],
+    }),
+  );
+  await ev('window.dispatchEvent(new Event("focus")); 1');
+  // Системное меню и окно согласия в xvfb не кликнуть: popup и showMessageBox подменены, их содержимое записывается.
+  await mainEv(`(() => {
+    const { Menu, dialog } = process.mainModule.require('electron');
+    globalThis.__smoke = { menus: [], consents: [], pick: 'Смоук-фон', popup: Menu.prototype.popup, box: dialog.showMessageBox, boxSync: dialog.showMessageBoxSync };
+    Menu.prototype.popup = function (opts) {
+      globalThis.__smoke.menus.push(this.items.map((i) => ({ label: i.label, enabled: i.enabled })));
+      const pick = this.items.find((i) => i.label.startsWith(globalThis.__smoke.pick));
+      setTimeout(() => { if (pick) pick.click(); opts?.callback?.(); }, 10);
+    };
+    dialog.showMessageBox = async (w, o) => { const opts = o ?? w; globalThis.__smoke.consents.push({ message: opts.message, detail: opts.detail, buttons: opts.buttons, cancelId: opts.cancelId }); return { response: 1, checkboxChecked: false }; };
+    return 1;
+  })()`);
+  const rowSelector = '#tree [role="treeitem"][data-key$="\\1 a.txt"]';
+  const treeKeys = () => ev('[...document.querySelectorAll("#tree [role=treeitem]")].map((r) => r.dataset.key)');
+  await waitFor('строка a.txt в дереве', async () => ev(`!!document.querySelector(${JSON.stringify(rowSelector)})`)).catch(async (error) => {
+    throw new Error(`${error.message}; строки: ${JSON.stringify(await treeKeys())}`);
+  });
+  await ev(`document.querySelector(${JSON.stringify(rowSelector)}).focus(); 1`);
+  await combo(SHIFT, 'F10', 'F10', 121);
+  await waitFor('меню строки открыто по Shift+F10', async () => (await mainEv('globalThis.__smoke.menus.length')) > 0);
+  const menuLabels = await mainEv('globalThis.__smoke.menus[0].map((i) => i.label)');
+  assert.ok(menuLabels.some((l) => l.startsWith('Смоук-фон')), `в меню строки нет действия: ${menuLabels.join(' | ')}`);
+  await waitFor('окно согласия на неодобренную команду', async () => (await mainEv('globalThis.__smoke.consents.length')) > 0);
+  const consent = await mainEv('globalThis.__smoke.consents[0]');
+  assert.equal(consent.message, 'Выполнить команду?');
+  assert.deepEqual(consent.buttons, ['Отмена', 'Выполнить']);
+  assert.match(consent.detail, /Будет выполнено: echo smoke-/);
+  const jobsText = () => text('#action-jobs');
+  await waitFor('уведомление фоновой команды с итогом', async () => /Смоук-фон: код выхода 0/.test(await jobsText()) && /smoke-a\.txt/.test(await jobsText()));
+  assert.ok(existsSync(join(userData, 'action-approvals.json')), 'одобрение не записано в action-approvals.json');
+  // Канал без клавиатуры: actions:menu отдаёт выбранную подпись, повтор одобренной команды идёт без окна согласия.
+  const row = { root: repo, rel: 'a.txt', kind: 'file' };
+  assert.equal(await ev(`window.cyborg.actionMenu({ row: ${JSON.stringify(row)}, projectId: 'p1' })`), 'Смоук-фон');
+  for (const id of await ev('window.cyborg.actionJobs().then((l) => l.filter((j) => j.state === "done").map((j) => j.id))')) await ev(`window.cyborg.closeAction(${id})`);
+  const rerun = await ev(`window.cyborg.runAction({ place: 'tree', label: 'Смоук-фон', row: ${JSON.stringify(row)}, projectId: 'p1' })`);
+  assert.equal(rerun.started, 'job', `повтор одобренной команды не запущен: ${JSON.stringify(rerun)}`);
+  assert.equal(await mainEv('globalThis.__smoke.consents.length'), 1, 'одобренная команда снова спросила согласие');
+  await waitFor('повтор завершился', async () => (await ev('window.cyborg.actionJobs().then((l) => l.filter((j) => j.state === "running").length)')) === 0);
+  // ST-22005 AC-8: две идущие фоновые команды названы числом в вопросе выхода; «Отмена» оставляет Cyborg работать.
+  const sleepRun = (r) => ev(`window.cyborg.runAction({ place: 'tree', label: 'Смоук-сон', row: ${JSON.stringify(r)}, projectId: 'p1' })`);
+  assert.equal((await sleepRun(row)).started, 'job');
+  assert.equal((await sleepRun({ root: repo, rel: '.', kind: 'root' })).started, 'job');
+  await waitFor('две фоновые команды идут', async () => (await ev('window.cyborg.actionJobs().then((l) => l.filter((j) => j.state === "running").length)')) === 2);
+  const quitAsked = await mainEv(`(() => {
+    const { Menu, dialog } = process.mainModule.require('electron');
+    let asked = null;
+    dialog.showMessageBoxSync = (w, o) => { asked = (o ?? w).message; return 1; };
+    const quit = Menu.getApplicationMenu().items.flatMap((i) => i.submenu?.items ?? []).find((i) => i.label === 'Выход' || i.label === 'Завершить Cyborg');
+    quit.click();
+    dialog.showMessageBoxSync = globalThis.__smoke.boxSync;
+    return asked;
+  })()`);
+  assert.match(quitAsked ?? '', /Фоновых команд: 2/, `вопрос выхода не назвал число фоновых команд: ${quitAsked}`);
+  for (const id of await ev('window.cyborg.actionJobs().then((l) => l.filter((j) => j.state === "running").map((j) => j.id))')) await ev(`window.cyborg.stopAction(${id})`);
+  await waitFor('фоновые команды остановлены', async () => (await ev('window.cyborg.actionJobs().then((l) => l.filter((j) => j.state === "running").length)')) === 0);
+  await waitFor('уведомление «остановлено»', async () => /Смоук-сон: остановлено/.test(await jobsText()));
+  for (const id of await ev('window.cyborg.actionJobs().then((l) => l.map((j) => j.id))')) await ev(`window.cyborg.closeAction(${id})`);
+  // Окно «Кнопки»: группа «Дерево» со встроенными пунктами и записями слоя.
+  await clickMenu(mainEv, 'Кнопки…');
+  await waitFor('окно «Кнопки» открыто', winOpen);
+  await ev('document.querySelector("#buttons-layer-global").click()');
+  await waitFor('группа «Дерево» в окне «Кнопки»', async () => /Дерево/.test(await text('#buttons-list')) && (await winRows()).some((l) => l.startsWith('Смоук-фон')));
+  await ev('document.querySelector("#buttons-cancel").click()');
+  await waitFor('окно «Кнопки» закрыто', async () => !(await winOpen()));
+  await mainEv(`(() => { const { Menu, dialog } = process.mainModule.require('electron'); Menu.prototype.popup = globalThis.__smoke.popup; dialog.showMessageBox = globalThis.__smoke.box; return 1; })()`);
+  log('действия дерева: меню строки по Shift+F10 и каналу, согласие и одобрение, фоновая команда с итогом, число фоновых команд в вопросе выхода, группа «Дерево» в окне «Кнопки»');
 
   // Глобальный CLAUDE.md правится из меню: текст файла в Monaco, сохранение пишет его в каталог настроек Claude, чужая правка не затирается.
   const claudeMdFile = join(claudeHome, 'CLAUDE.md');
