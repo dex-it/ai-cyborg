@@ -193,6 +193,7 @@ function stand(opts: StandOpts = {}) {
       openPath: async (p) => void log.push('open ' + p),
       runFile: async () => {},
       runnable: async () => false,
+      trashPath: async () => null,
     },
     send: (text, submit) => log.push('send ' + text + ' ' + submit),
     paste: () => {},
@@ -202,6 +203,7 @@ function stand(opts: StandOpts = {}) {
     say: (text) => log.push('say ' + text),
     reveal: () => {},
     rowAlive: () => true,
+    refresh: () => {},
   };
   bindTreeActions(container as unknown as HTMLElement, treeDeps);
   /** Alt и левый клик по строке дерева. */

@@ -191,7 +191,7 @@ export async function staticReason(rec: ActionRecord, ctx: ValueCtx, ports: Valu
   const remote = ctx.session?.remote === true;
   if (rec.kind === 'console' && remote) return 'в удалённой сессии консольных команд нет';
   if (rec.kind === 'builtin') {
-    if (rec.label === BUILTIN_LABELS.open || rec.label === BUILTIN_LABELS.run) {
+    if (rec.label === BUILTIN_LABELS.open || rec.label === BUILTIN_LABELS.run || rec.label === BUILTIN_LABELS.trash) {
       if (remote) return 'в удалённой сессии недоступно';
       if (ctx.row && !(await ports.exists(treeValues(ctx.row).path))) return 'файла нет на диске';
       return null;

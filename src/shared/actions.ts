@@ -61,6 +61,7 @@ export const BUILTIN_LABELS = {
   paste: 'Вставить путь в сессию',
   open: 'Открыть в системе',
   run: 'Запустить в терминале',
+  trash: 'Удалить',
 } as const;
 
 const builtin = (label: string, extra: Partial<ActionRecord> = {}): ActionRecord => ({ place: 'tree', label, kind: 'builtin', text: '', submit: false, applies: 'any', from: 'builtin', disabled: false, ...extra });
@@ -72,6 +73,7 @@ export const BUILTIN_TREE: ActionRecord[] = [
   builtin(BUILTIN_LABELS.paste),
   builtin(BUILTIN_LABELS.open),
   builtin(BUILTIN_LABELS.run, { applies: 'file' }),
+  builtin(BUILTIN_LABELS.trash),
 ];
 
 export const isGesture = (v: unknown): v is Gesture => typeof v === 'string' && (GESTURES as readonly string[]).includes(v);
@@ -128,6 +130,8 @@ export function maskMatches(patterns: readonly string[], name: string): boolean 
 /** Применимость и маска; «Запустить в терминале» ещё требует запускаемый файл - это решает вызывающий. */
 export function applicable(rec: ActionRecord, row: { kind: RowRef['kind']; name: string }): boolean {
   if (rec.applies !== 'any' && rec.applies !== row.kind) return false;
+  // Корень дерева - каталог проекта или сессии: удалять его из дерева нельзя.
+  if (rec.kind === 'builtin' && rec.label === BUILTIN_LABELS.trash && row.kind === 'root') return false;
   if (!rec.mask) return true;
   const parsed = parseMask(rec.mask);
   return 'patterns' in parsed && maskMatches(parsed.patterns, row.name);

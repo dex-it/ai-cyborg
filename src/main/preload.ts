@@ -95,6 +95,8 @@ const api = {
   runnable: (file: string): Promise<boolean> => ipcRenderer.invoke('file:runnable', file),
   /** Запуск файла в системном терминале; предупреждение, одобрение и сообщения об ошибках - в главном процессе. */
   runFile: (file: string): Promise<void> => ipcRenderer.invoke('file:run', file),
+  /** Файл или каталог дерева - в корзину; строка - причина отказа, null - удалено. */
+  trashPath: (file: string): Promise<string | null> => ipcRenderer.invoke('path:trash', file),
   /** http(s)-ссылка - в браузере системы; иные схемы главный процесс отбрасывает. */
   openUrl: (url: string): Promise<void> => ipcRenderer.invoke('url:open', url),
   /** Глобальный CLAUDE.md в приложении системы по умолчанию; о неудаче сообщает главный процесс. */

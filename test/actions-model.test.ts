@@ -68,11 +68,13 @@ describe('Действия: применимость', () => {
 });
 
 describe('Действия: встроенные пункты и жесты', () => {
-  it('пять встроенных, Shift и правый клик у «Копировать путь», «Запустить в терминале» - только файл', () => {
+  it('шесть встроенных, Shift и правый клик у «Копировать путь», «Запустить в терминале» - только файл, «Удалить» - не у корня', () => {
     assert.deepEqual(BUILTIN_TREE.map((b) => b.label), Object.values(BUILTIN_LABELS));
     assert.ok(BUILTIN_TREE.every((b) => b.kind === 'builtin' && b.from === 'builtin' && b.place === 'tree'));
     assert.equal(BUILTIN_TREE[0].gesture, 'shift+right');
     assert.equal(BUILTIN_TREE.find((b) => b.label === BUILTIN_LABELS.run)?.applies, 'file');
+    const trash = BUILTIN_TREE.find((b) => b.label === BUILTIN_LABELS.trash)!;
+    assert.deepEqual([applicable(trash, { kind: 'file', name: 'a' }), applicable(trash, { kind: 'dir', name: 'a' }), applicable(trash, { kind: 'root', name: 'a' })], [true, true, false]);
   });
 
   it('цель п.7.25: жест хранится одним значением, «Ctrl» в подписи на macOS - «Cmd»', () => {

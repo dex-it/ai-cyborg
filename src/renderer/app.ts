@@ -2251,6 +2251,7 @@ bindTreeActions(treeEl, {
   say: sayTree,
   reveal: (job) => jobNotices.reveal(job),
   rowAlive: (key) => [...treeEl.querySelectorAll<HTMLElement>('[role="treeitem"]')].some((row) => row.dataset.key === key),
+  refresh: () => void (active ? renderTree(active, false) : renderProjectTree(false)),
 });
 window.addEventListener('focus', () => {
   void reloadCommands();

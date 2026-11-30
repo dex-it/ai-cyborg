@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { MrListResult } from '../src/main/mrs';
 import { treeValues, type SessionInfo, type ValueCtx, type ValuePorts } from '../src/main/action-values';
-import { menuItems, menuText, openMenu, type MenuItem, type MenuRequest } from '../src/main/action-menu';
+import { menuHint, menuItems, menuText, openMenu, type MenuItem, type MenuRequest } from '../src/main/action-menu';
 import type { ActionsView } from '../src/main/action-layers';
 import { BUILTIN_LABELS, BUILTIN_TREE, gestureLabel, type ActionRecord, type RowRef } from '../src/shared/actions';
 
@@ -51,11 +51,11 @@ describe('action-menu', () => {
     assert.deepEqual(no.items, [{ label: null, text: 'Нет действий', enabled: false }]);
   });
 
-  it('ST-22001 AC-6: у скрипта с битом исполнения пять пунктов, у текстового файла четыре', async () => {
+  it('ST-22001 AC-6: у скрипта с битом исполнения шесть пунктов, у текстового файла пять', async () => {
     const script = await open({ row: file('run.sh'), projectId: 'p' }, { session: session(), runnable: true });
     const text = await open({ row: file('a.md'), projectId: 'p' }, { session: session(), runnable: false });
-    assert.equal(script.items.length, 5);
-    assert.equal(text.items.length, 4);
+    assert.equal(script.items.length, 6);
+    assert.equal(text.items.length, 5);
     assert.equal(byLabel(text.items, BUILTIN_LABELS.run), undefined);
   });
 
@@ -131,18 +131,32 @@ describe('action-menu', () => {
     }
   });
 
-  it('цель п.7.4: текст пункта - подпись, сочетание и жест, затем причина после тире', () => {
+  it('текст пункта - подпись и причина после тире; сочетание и жест - в подсказке, не в тексте', () => {
     const rec = consoleRec({ hotkey: 'Ctrl+B', gesture: 'ctrl+right' });
-    assert.equal(menuText(rec, null, false), `Сборка  Ctrl+B · ${gestureLabel('ctrl+right', false)}`);
-    assert.equal(menuText(rec, 'файла нет на диске', false), `Сборка  Ctrl+B · ${gestureLabel('ctrl+right', false)} - файла нет на диске`);
-    assert.equal(menuText(consoleRec({ gesture: 'middle' }), null, false), `Сборка  ${gestureLabel('middle', false)}`);
-    assert.equal(menuText(consoleRec(), 'причина', false), 'Сборка - причина');
+    assert.equal(menuText(rec, null), 'Сборка');
+    assert.equal(menuText(rec, 'файла нет на диске'), 'Сборка - файла нет на диске');
+    assert.equal(menuHint(rec, false), `Ctrl+B · ${gestureLabel('ctrl+right', false)}`);
+    assert.equal(menuHint(consoleRec({ gesture: 'middle' }), false), gestureLabel('middle', false));
+    assert.equal(menuHint(consoleRec(), false), undefined);
+    const [item] = menuItems([rec], file('a.ts'), new Map([['Сборка', null]]), false, false);
+    assert.deepEqual(item, { label: 'Сборка', text: 'Сборка', enabled: true, hint: `Ctrl+B · ${gestureLabel('ctrl+right', false)}` });
   });
 
-  it('цель п.7.4: на macOS жест «ctrl+…» подписан как Cmd', () => {
+  it('на macOS жест «ctrl+…» в подсказке подписан как Cmd', () => {
     const rec = consoleRec({ gesture: 'ctrl+left' });
-    assert.match(menuText(rec, null, true), /Cmd/);
-    assert.match(menuText(rec, null, false), /Ctrl/);
+    assert.match(menuHint(rec, true) ?? '', /Cmd/);
+    assert.match(menuHint(rec, false) ?? '', /Ctrl/);
+  });
+
+  it('«Удалить»: у файла и каталога есть, у корня нет; в удалённой сессии и у файла не на диске выключено с причиной', async () => {
+    const f = await open({ row: file('a.ts'), projectId: 'p' }, { session: session() });
+    const d = await open({ row: dir('src'), projectId: 'p' }, { session: session() });
+    const r = await open({ row: rootRow, projectId: 'p' }, { session: session() });
+    assert.equal(byLabel(f.items, BUILTIN_LABELS.trash)?.enabled, true);
+    assert.ok(byLabel(d.items, BUILTIN_LABELS.trash));
+    assert.equal(byLabel(r.items, BUILTIN_LABELS.trash), undefined);
+    const remote = await open({ row: file('a.ts'), projectId: 'p' }, { session: session({ remote: true }) });
+    assert.equal(byLabel(remote.items, BUILTIN_LABELS.trash)?.text, 'Удалить - в удалённой сессии недоступно');
   });
 
   it('цель п.7.4: порядок пунктов - порядок набора', () => {

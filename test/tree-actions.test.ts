@@ -66,7 +66,7 @@ const empty: ActionsConfig = { global: undefined, workspace: undefined, globalAc
 const file = (entries: unknown[]) => ({ version: 1, entries });
 const viewOf = (config: Partial<ActionsConfig>, mac = false): ActionsView => resolveActions({ ...empty, ...config }, mac);
 
-function harness(view: ActionsView, opts: { mac?: boolean; ctx?: ReturnType<TreeActionsDeps['ctx']>; outcome?: RunOutcome; menu?: string | null; alive?: boolean; runnable?: boolean; newSession?: () => Promise<void> } = {}) {
+function harness(view: ActionsView, opts: { mac?: boolean; ctx?: ReturnType<TreeActionsDeps['ctx']>; outcome?: RunOutcome; menu?: string | null; alive?: boolean; runnable?: boolean; trash?: string | null; newSession?: () => Promise<void> } = {}) {
   container = new Node0();
   clipboard = [];
   const log: string[] = [];
@@ -80,6 +80,7 @@ function harness(view: ActionsView, opts: { mac?: boolean; ctx?: ReturnType<Tree
       openPath: async (p) => void log.push(`open ${p}`),
       runFile: async (p) => void log.push(`runFile ${p}`),
       runnable: async () => opts.runnable ?? true,
+      trashPath: async (p) => (log.push(`trash ${p}`), opts.trash ?? null),
     },
     send: (text, submit) => log.push(`send ${text} ${submit}`),
     paste: (paths) => log.push(`paste ${paths.join(' ')}`),
@@ -90,6 +91,7 @@ function harness(view: ActionsView, opts: { mac?: boolean; ctx?: ReturnType<Tree
     say: (text) => log.push(`say ${text}`),
     reveal: (job) => log.push(`reveal ${job}`),
     rowAlive: () => opts.alive ?? true,
+    refresh: () => log.push('refresh'),
   };
   bindTreeActions(container as unknown as HTMLElement, deps);
   return { log, row: (rel: string, kind: 'file' | 'dir' | 'root' = 'file', extra: Record<string, string> = {}) => makeRow(rel, kind, log, extra) };
@@ -365,6 +367,23 @@ describe('bindTreeActions: клик, меню, сочетания на стро�
     await tick();
     assert.ok(open.log.includes(`say ${BUILTIN_LABELS.open}: в удалённой сессии недоступно`));
     assert.equal(open.log.some((l) => l.startsWith('open ')), false);
+  });
+
+  it('«Удалить» из меню: путь строки - в корзину и дерево перечитано; отказ главного процесса и удалённая сессия - сообщение без удаления', async () => {
+    const ok = harness(viewOf({}), { menu: BUILTIN_LABELS.trash });
+    fire(ok.row('src/a.ts'), 'contextmenu', { button: 2 });
+    await tick();
+    await tick();
+    assert.deepEqual(ok.log.filter((l) => !l.startsWith('menu')), ['trash /r/src/a.ts', 'refresh']);
+    const refused = harness(viewOf({}), { menu: BUILTIN_LABELS.trash, trash: 'Файл не найден' });
+    fire(refused.row('src/a.ts'), 'contextmenu', { button: 2 });
+    await tick();
+    await tick();
+    assert.deepEqual(refused.log.filter((l) => !l.startsWith('menu')), ['trash /r/src/a.ts', `say ${BUILTIN_LABELS.trash}: Файл не найден`]);
+    const remote = harness(viewOf({}), { ctx: { sessionId: 7, projectId: 'p', remote: true }, menu: BUILTIN_LABELS.trash });
+    fire(remote.row('src/a.ts'), 'contextmenu', { button: 2 });
+    await tick();
+    assert.deepEqual(remote.log.filter((l) => !l.startsWith('menu')), [`say ${BUILTIN_LABELS.trash}: в удалённой сессии недоступно`]);
   });
 
   it('ST-22003 AC-6: сессия завершилась - «Вставить путь в сессию» отказ «сессия завершена», в сессию ничего не ушло', async () => {
