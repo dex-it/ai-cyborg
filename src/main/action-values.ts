@@ -34,6 +34,8 @@ export interface ValuePorts {
   /** AllowedPaths.allows: строковая сверка с корнями, при промахе - по физическим путям (цель п.7.8). */
   allows(path: string): Promise<boolean>;
   exists(path: string): Promise<boolean>;
+  /** Физический путь (fs.realpath): корень-ссылка сверяется с корнем дерева (цель п.7.8); нет порта или сбой - совпадения нет. */
+  realpath?(path: string): Promise<string>;
 }
 
 /** Подстановки, которые сами берут путь строки: в тексте агенту они идут в кавычках по FR-3003. */
@@ -67,13 +69,33 @@ export function treeValues(row: RowRef): { path: string; rel: string; dir: strin
   };
 }
 
-/** Локально как AllowedPaths.allows - строкой, при промахе физически (п.7.8), для пути и корня строки (рабочий каталог); удалённо только строкой (п.7.36). */
-export async function checkRowPath(row: RowRef, roots: string[], remote: boolean, ports: ValuePorts): Promise<string | null> {
+/** Ближайший к cwd каталог с .git: так дерево сессии строит свой корень (git rev-parse --show-toplevel от cwd). */
+async function gitTop(cwd: string, ports: ValuePorts): Promise<string | null> {
+  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+    if (await ports.exists(path.join(dir, '.git'))) return dir;
+    if (path.dirname(dir) === dir) return null;
+  }
+}
+
+async function knownRoot(root: string, roots: string[], remote: boolean, ports: ValuePorts, cwd?: string | null): Promise<boolean> {
+  if (roots.includes(root)) return true;
+  if (remote) return false;
+  const top = cwd ? await gitTop(cwd, ports) : null;
+  if (top === root) return true;
+  const real = async (p: string): Promise<string | null> => (ports.realpath ? ports.realpath(p).catch(() => null) : null);
+  const target = await real(root);
+  if (target === null) return false;
+  for (const known of top ? [...roots, top] : roots) if ((await real(known)) === target) return true;
+  return false;
+}
+
+/** Корень строки - корень дерева, известный главному процессу (NFR-22002), а не любой каталог внутри; allows - только для пути внутри корня (п.7.8). */
+export async function checkRowPath(row: RowRef, roots: string[], remote: boolean, ports: ValuePorts, cwd?: string | null): Promise<string | null> {
   const { path: abs } = treeValues(row);
   if (CONTROL.test(abs) || CONTROL.test(row.root)) return CONTROL_REASON;
-  if (remote) return roots.includes(row.root) && isInside(abs, row.root) ? null : OUTSIDE_REASON;
-  const inside = async (p: string): Promise<boolean> => roots.some((root) => isInside(p, root)) || (await ports.allows(p));
-  return (await inside(row.root)) && (await inside(abs)) ? null : OUTSIDE_REASON;
+  if (!(await knownRoot(row.root, roots, remote, ports, cwd))) return OUTSIDE_REASON;
+  if (isInside(abs, row.root)) return null;
+  return !remote && (await ports.allows(abs)) ? null : OUTSIDE_REASON;
 }
 
 /** Корень, по которому ищется PR: корень строки, у полосы - самый глубокий корень, в котором лежит cwd сессии. */

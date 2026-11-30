@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, describe, it } from 'node:test';
 import type { Mr } from '../src/main/mrs';
 import type { MrListResult } from '../src/main/mrs';
 import { agentText, checkRowPath, resolveValues, SessionRefs, staticReason, treeValues, type SessionInfo, type ValueCtx, type ValuePorts } from '../src/main/action-values';
@@ -115,12 +118,35 @@ describe('Значения подстановок дерева', () => {
     assert.deepEqual(ports.calls, []);
   });
 
-  it('цель п.7.8: промах строковой сверки - физическая через allows и для пути, и для корня строки', async () => {
-    const link: RowRef = { root: '/link/r', rel: 'a.ts', kind: 'file' };
+  it('NFR-22002: корень строки не из корней дерева - отказ, allows для корня не спрашивается; вложенный каталог корня - не корень', async () => {
     const ports = fakePorts();
-    assert.equal(await checkRowPath(link, [ROOT], false, ports), null);
-    assert.deepEqual(ports.calls, ['allows:/link/r', 'allows:/link/r/a.ts']);
-    assert.equal(await checkRowPath(link, [ROOT], false, fakePorts({ allows: (p) => p !== '/link/r/a.ts' })), 'путь вне корней проекта');
+    assert.equal(await checkRowPath({ root: '/link/r', rel: 'a.ts', kind: 'file' }, [ROOT], false, ports), 'путь вне корней проекта');
+    assert.equal(await checkRowPath({ root: `${ROOT}/src`, rel: 'a.ts', kind: 'file' }, [ROOT], false, ports), 'путь вне корней проекта');
+    assert.equal(await checkRowPath({ root: '/r', rel: 'x', kind: 'file' }, ['/r/sub'], true, ports), 'путь вне корней проекта');
+    assert.deepEqual(ports.calls, []);
+  });
+
+  it('цель п.7.8: корень строки - ссылка на корень проекта - принят по realpath; вложенный каталог ссылки, удалённая сессия и нет порта - отказ', async () => {
+    const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-rowroot-')));
+    after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const real = path.join(tmp, 'proj');
+    fs.mkdirSync(path.join(real, 'sub'), { recursive: true });
+    const link = path.join(tmp, 'link');
+    fs.symlinkSync(real, link);
+    const ports = { ...fakePorts({ allows: () => true }), exists: async (p: string) => fs.existsSync(p), realpath: (p: string) => fs.promises.realpath(p) };
+    assert.equal(await checkRowPath({ root: link, rel: 'a.ts', kind: 'file' }, [real], false, ports), null);
+    assert.equal(await checkRowPath({ root: path.join(link, 'sub'), rel: 'a.ts', kind: 'file' }, [real], false, ports), 'путь вне корней проекта');
+    assert.equal(await checkRowPath({ root: link, rel: 'a.ts', kind: 'file' }, [real], true, ports), 'путь вне корней проекта');
+    const { realpath: _none, ...noPort } = ports;
+    assert.equal(await checkRowPath({ root: link, rel: 'a.ts', kind: 'file' }, [real], false, noPort), 'путь вне корней проекта');
+    const failing = { ...ports, realpath: async () => { throw new Error('ENOENT'); } };
+    assert.equal(await checkRowPath({ root: link, rel: 'a.ts', kind: 'file' }, [real], false, failing), 'путь вне корней проекта');
+  });
+
+  it('цель п.7.8: путь строки вне её корня строкой - физическая сверка allows только для пути', async () => {
+    const ports = fakePorts();
+    assert.equal(await checkRowPath(file('../x'), [ROOT], false, ports), null);
+    assert.deepEqual(ports.calls, ['allows:/w/x']);
     assert.equal(await checkRowPath(file('../x'), [ROOT], false, fakePorts({ allows: () => false })), 'путь вне корней проекта');
   });
 

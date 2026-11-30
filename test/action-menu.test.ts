@@ -112,7 +112,10 @@ describe('action-menu', () => {
   it('ST-22003 AC-6: сессия завершилась - текст агенту и вставка выключены «сессия завершена»; удалённая сессия - текст агенту работает', async () => {
     const paste = BUILTIN_TREE.find((r) => r.label === BUILTIN_LABELS.paste)!;
     const ended = await open({ row: file('a.ts'), projectId: 'p' }, { records: [agent(), paste], session: session({ exited: true }) });
-    for (const it of ended.items) assert.match(it.text, / - сессия завершена$/);
+    for (const it of ended.items) {
+      assert.equal(it.enabled, false);
+      assert.match(it.text, / - сессия завершена$/);
+    }
     assert.equal(ended.items.length, 2);
     const remote = await open({ row: file('a.ts'), projectId: 'p' }, { records: [agent()], session: session({ remote: true }) });
     assert.equal(remote.items[0].enabled, true);

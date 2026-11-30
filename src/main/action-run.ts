@@ -124,7 +124,7 @@ export function createActionRunner(deps: RunnerDeps): { run(req: unknown): Promi
     const ctx: ValueCtx = { ...(await deps.ctx(req)), place: req.place, row: req.row };
     if (req.row) {
       if (!applicable(rec, { kind: req.row.kind, name: treeValues(req.row).name })) return { refuse: 'пункт не подходит этой строке' };
-      const why = await checkRowPath(req.row, ctx.roots, ctx.session?.remote === true, deps.ports);
+      const why = await checkRowPath(req.row, ctx.roots, ctx.session?.remote === true, deps.ports, ctx.session?.cwd);
       if (why) return { refuse: why };
     }
     return { rec, ctx };

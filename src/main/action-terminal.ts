@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { shQuote } from '../shared/shell-quote';
-import { ENV_FILE_TTL_MS, ownEnvDirs } from './run-file';
-import { MAC_SCRIPT, RUN_SCRIPT, terminalLaunch, type IsExec, type TerminalLaunch } from './run-terminal';
+import { composeEnv, type Overlay } from './child-env';
+import { ENV_FILE_TTL_MS, ownEnvDirs, writeEnvFile } from './run-file';
+import { MAC_SCRIPT, RUN_SCRIPT, terminalLaunch, type IsExec, type RunLaunch, type TerminalLaunch } from './run-terminal';
+import { INHERITED_SESSION_VARS } from './sessions';
 
 /** Файл запуска macOS убирает себя и свой каталог до RUN_SCRIPT: в нём лежат значения подстановок. */
 export function macLaunchText(envFile: string, dir: string, argv: readonly string[]): string {
@@ -40,5 +42,39 @@ export function launchFileWriter(base: string): (text: string) => string {
     }
     setTimeout(remove, ENV_FILE_TTL_MS).unref();
     return file;
+  };
+}
+
+/** Окружение эмулятора: унаследованное от процесса без маркеров сессии Cyborg, поверх него управляемое (как sessionEnv({})). */
+export function emulatorEnv(processEnv: NodeJS.ProcessEnv, overlay: Overlay): Record<string, string> {
+  return composeEnv(processEnv, overlay, { unset: INHERITED_SESSION_VARS });
+}
+
+export interface ActionTerminalDeps {
+  processEnv: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform;
+  managed: { overlay(): Overlay; ready(): Promise<void> };
+  runEnvDir: string;
+  launch: RunLaunch;
+  isExec?: IsExec;
+}
+
+/** Порт terminal раннера: окно терминала с argv в каталоге dir. */
+export function actionTerminalPort(deps: ActionTerminalDeps): (argv: string[], dir: string) => Promise<{ error?: string }> {
+  return async (argv, dir) => {
+    await deps.managed.ready();
+    const overlay = deps.managed.overlay();
+    // SHELL выбирает унаследованное окружение, а не «Окружение» (withLoginShell).
+    const { SHELL: _managed, ...rest } = composeEnv(deps.processEnv, overlay);
+    const env = deps.processEnv.SHELL ? { ...rest, SHELL: deps.processEnv.SHELL } : rest;
+    const envFile = writeEnvFile(overlay, deps.runEnvDir);
+    const launch = actionTerminalLaunch(deps.platform, env, dir, argv, deps.isExec, envFile?.file ?? '', launchFileWriter(deps.runEnvDir));
+    if ('error' in launch) {
+      envFile?.remove();
+      return launch;
+    }
+    const result = await deps.launch(launch.cmd, launch.args, { cwd: dir, env: emulatorEnv(deps.processEnv, overlay) });
+    if (result.error) envFile?.remove();
+    return result;
   };
 }

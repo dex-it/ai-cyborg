@@ -353,6 +353,27 @@ describe('bindTreeActions: клик, меню, сочетания на стро�
     assert.deepEqual(h.log, ['paste /r/src/a.ts', 'open /r/src/a.ts', `say ${BUILTIN_LABELS.open}: файла нет на диске`]);
   });
 
+  it('ST-22001 AC-10: в удалённой сессии «Копировать путь» из меню кладёт в буфер путь на хосте; «Открыть в системе» - отказ «в удалённой сессии недоступно»', async () => {
+    const ctx = { sessionId: 7, projectId: 'p', remote: true };
+    const copy = harness(viewOf({}), { ctx, menu: BUILTIN_LABELS.copyPath });
+    fire(copy.row('src/a.ts'), 'contextmenu', { button: 2 });
+    await tick();
+    assert.deepEqual(clipboard, ['/r/src/a.ts']);
+    assert.equal(copy.log.some((l) => l.startsWith('say')), false);
+    const open = harness(viewOf({}), { ctx, menu: BUILTIN_LABELS.open });
+    fire(open.row('src/a.ts'), 'contextmenu', { button: 2 });
+    await tick();
+    assert.ok(open.log.includes(`say ${BUILTIN_LABELS.open}: в удалённой сессии недоступно`));
+    assert.equal(open.log.some((l) => l.startsWith('open ')), false);
+  });
+
+  it('ST-22003 AC-6: сессия завершилась - «Вставить путь в сессию» отказ «сессия завершена», в сессию ничего не ушло', async () => {
+    const h = harness(viewOf({ globalActions: file([{ place: 'tree', label: BUILTIN_LABELS.paste, gesture: 'alt+left' }]) }), { ctx: { sessionId: 7, projectId: 'p', exited: true } });
+    fire(h.row('a.ts'), 'click', { altKey: true });
+    await tick();
+    assert.deepEqual(h.log, [`say ${BUILTIN_LABELS.paste}: сессия завершена`]);
+  });
+
   it('ST-22003 AC-10: дерево проекта без сессии - двойной жест открывает одну сессию', async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));

@@ -84,7 +84,6 @@ const api = {
   closeAction: (id: number): Promise<void> => ipcRenderer.invoke('actions:close', id),
   onActionJobs: (listener: (list: JobView[]) => void): void => void ipcRenderer.on('actions:jobs-changed', (_event, list: JobView[]) => listener(list)),
   /** Ссылки сессии на задачу и MR для {task} и {pr}: сессии, чьё начало главный процесс не видел. */
-  setSessionRef: (ref: { id: number; task?: TaskRef; mr?: MrRef; jira?: { key: string } }): Promise<void> => ipcRenderer.invoke('actions:session-ref', ref),
   applyButtons: (request: unknown): Promise<{ error?: string }> => ipcRenderer.invoke('buttons:apply', request),
   undoButtons: (id: number): Promise<{ error?: string }> => ipcRenderer.invoke('buttons:undo', id),
   onButtonsChanged: (listener: (caller: number, notice: ButtonsNotice) => void): void => void ipcRenderer.on('buttons:changed', (_event, caller: number, notice: ButtonsNotice) => listener(caller, notice)),

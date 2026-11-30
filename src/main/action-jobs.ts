@@ -42,6 +42,13 @@ export function systemJobsDeps(emit: (list: JobView[]) => void): JobsDeps {
   return { spawn: nodeSpawnPort, emit, setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: (t) => clearTimeout(t as NodeJS.Timeout) };
 }
 
+export const JOBS_CHANNEL = 'actions:jobs-changed';
+
+/** Реестр фоновых команд главного процесса: перемены уходят только в окно, каналом JOBS_CHANNEL, а не в сессию (ST-22005 AC-9). */
+export function windowJobs(sendToWindow: (channel: string, payload: unknown) => void, port: SpawnPort = nodeSpawnPort): ActionJobs {
+  return new ActionJobs({ ...systemJobsDeps((list) => sendToWindow(JOBS_CHANNEL, list)), spawn: port });
+}
+
 interface Job {
   id: number;
   key: string;

@@ -35,7 +35,7 @@ import {
   type OpResult,
   type RowField,
 } from '../shared/buttons';
-import { BAR_PLACEHOLDERS, canonicalJson, sameLabel, type ActionsConfig, type ButtonIssue, type ButtonPlace, type CommandsConfig, type FileLayer } from '../main/commands';
+import { BAR_PLACEHOLDERS, canonicalJson, sameHotkey, sameLabel, type ActionsConfig, type ButtonIssue, type ButtonPlace, type CommandsConfig, type FileLayer } from '../main/commands';
 import { splitLayer } from '../main/action-layers';
 import type { LayerSnapshot } from '../main/action-store';
 import type { ButtonsSaveReply, ButtonsSaveRequest } from '../main/buttons-service';
@@ -95,6 +95,25 @@ export function gestureChoices(tree: readonly ButtonRow[], self: string | null, 
 
 const isConsoleRow = (row: ButtonRow): boolean => row.action?.kind === 'console';
 
+/** Жест нижней записи, отданный записи верхнего слоя (ST-22002 AC-6); «занят: <подпись>» - только у второй записи одного слоя (gestureChoices). */
+export const gestureLostText = (owner: string): string => `жест отдан «${owner}»`;
+
+const PLACE_NAMES: Record<ActionPlace, string> = { bar: 'полоса', tree: 'дерево' };
+
+/** Сочетание, отданное записи верхнего слоя: у записи другого места владелец назван с местом - «сочетание отдано «X» (полоса)» (ST-22002 AC-12, AC-13). */
+export function hotkeyLostText(row: ButtonRow, rows: readonly ButtonRow[], mac: boolean): string {
+  if (!row.hotkeyLostTo) return '';
+  const owner = rows.find((r) => r !== row && !r.disabled && !r.hotkeyLostTo && sameLabel(r.label, row.hotkeyLostTo as string) && r.hotkey !== undefined && row.hotkey !== undefined && sameHotkey(r.hotkey, row.hotkey, mac));
+  const place = owner && owner.place !== row.place && (owner.place === 'bar' || owner.place === 'tree') ? ` (${PLACE_NAMES[owner.place]})` : '';
+  return `сочетание отдано «${row.hotkeyLostTo}»${place}`;
+}
+
+/** Подпись слоя поля под ним: «из: <слой>» либо «не задано» (ST-22006 AC-10). */
+export function sourceText(row: ButtonRow, field: RowField): string {
+  const from = row.from[field];
+  return from ? `из: ${LAYER_NAMES[from]}` : 'не задано';
+}
+
 /** Пометки строки фичи 22: встроенный пункт, вид и режим, жест, занятый жест, неодобренная команда. approved null - признак одобрения не известен (канала нет). */
 export function actionMarks(row: ButtonRow, approved: ReadonlyMap<string, boolean> | null, mac: boolean): string[] {
   const a = row.action;
@@ -102,7 +121,7 @@ export function actionMarks(row: ButtonRow, approved: ReadonlyMap<string, boolea
   return [
     a.kind === 'builtin' ? BUILTIN_MARK : '',
     a.kind === 'console' ? `консольная, ${MODE_LABELS[a.mode ?? 'terminal'].toLowerCase()}` : '',
-    a.gesture ? (a.gestureLostTo ? `${gestureLabel(a.gesture, mac)} занят: ${a.gestureLostTo}` : gestureLabel(a.gesture, mac)) : '',
+    a.gesture ? (a.gestureLostTo ? `${gestureLabel(a.gesture, mac)} - ${gestureLostText(a.gestureLostTo)}` : gestureLabel(a.gesture, mac)) : '',
     approved !== null && isConsoleRow(row) && row.text && approved.get(row.text) !== true ? NOT_APPROVED_MARK : '',
   ].filter(Boolean);
 }
@@ -400,7 +419,7 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
       row.hotkey ? row.hotkey : '',
       row.changed && row.origin !== layer && row.rawIndex === undefined ? `изменена ${here}` : fromGlobal && layer !== 'global' ? 'изменена в общих' : '',
       row.disabled ? (row.disabledIn ? `выключена ${row.disabledIn === layer ? here : 'в общих'}` : 'выключена') : '',
-      row.hotkeyLostTo ? `сочетание отдано «${row.hotkeyLostTo}»` : '',
+      hotkeyLostText(row, view().groups.flatMap((g) => g.rows), deps.mac),
       row.replacedBy ? `заменена «${row.replacedBy}»` : '',
       row.replaces ? `вместо «${row.replaces}»` : '',
       row.readOnly ?? '',
@@ -475,7 +494,7 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
 
   function sourceNote(row: ButtonRow, field: RowField, reset: () => void): HTMLElement {
     const from = row.from[field];
-    const note = el('span', 'buttons-from', from ? `из: ${LAYER_NAMES[from]}` : 'не задано');
+    const note = el('span', 'buttons-from', sourceText(row, field));
     if (from === layer && row.origin !== layer && !row.readOnly) {
       const button = el('button', 'buttons-reset', 'сбросить') as HTMLButtonElement;
       button.type = 'button';
@@ -690,9 +709,9 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
     if (fields.includes('gesture')) {
       const tree = view().groups.find((g) => g.place === 'tree')?.rows ?? [];
       const gesture = selectInput(gestureChoices(tree, row.label, deps.mac), a.gesture ?? '', false, (value) => patch({ gesture: value || (a.gesture ? null : undefined) }), 'нет');
-      formEl.append(field('Жест', gesture, a.gestureLostTo ? el('span', 'buttons-field-error', `занят: ${a.gestureLostTo}`) : undefined, ...fieldIssue(row, 'gesture')));
+      formEl.append(field('Жест', gesture, a.gestureLostTo ? el('span', 'buttons-from', gestureLostText(a.gestureLostTo)) : undefined, ...fieldIssue(row, 'gesture')));
     }
-    if (fields.includes('hotkey')) formEl.append(field('Сочетание', textInput(row.hotkey ?? '', false, (value) => patch({ hotkey: value.trim() || (row.hotkey ? null : undefined) })), row.hotkeyLostTo ? el('span', 'buttons-from', `сочетание отдано «${row.hotkeyLostTo}»`) : undefined, ...fieldIssue(row, 'hotkey')));
+    if (fields.includes('hotkey')) formEl.append(field('Сочетание', textInput(row.hotkey ?? '', false, (value) => patch({ hotkey: value.trim() || (row.hotkey ? null : undefined) })), row.hotkeyLostTo ? el('span', 'buttons-from', hotkeyLostText(row, view().groups.flatMap((g) => g.rows), deps.mac)) : undefined, ...fieldIssue(row, 'hotkey')));
     if (fields.includes('description')) formEl.append(field('Описание', textInput(row.description ?? '', false, (value) => patch({ description: value.trim() || undefined })), ...fieldIssue(row, 'description')));
     if (isConsoleRow(row) && approved && row.text && approved.get(row.text) !== true) formEl.append(el('p', 'hint buttons-unapproved', NOT_APPROVED_MARK));
     const actions = el('div', 'buttons-actions');

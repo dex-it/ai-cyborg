@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import type { ChildProcess } from 'node:child_process';
-import { ActionJobs, EXIT_SETTLE_MS, JOB_PREFIX, STOP_GRACE_MS, jobArgv, nodeSpawnPort, systemJobsDeps, type JobView, type JobsDeps, type SpawnPort } from '../src/main/action-jobs';
+import { ActionJobs, EXIT_SETTLE_MS, JOBS_CHANNEL, JOB_PREFIX, windowJobs, STOP_GRACE_MS, jobArgv, nodeSpawnPort, systemJobsDeps, type JobView, type JobsDeps, type SpawnPort } from '../src/main/action-jobs';
 import { toShellScript } from '../src/main/action-shell';
 import { initJobNotices } from '../src/renderer/action-jobs';
 
@@ -176,7 +176,7 @@ describe('ActionJobs на подставном spawn', () => {
     assert.deepEqual(r.kills, []);
   });
 
-  it('ST-22005 AC-9: в сессию ничего не отправляется - модуль обращается только к spawn, emit и таймерам', () => {
+  it('ST-22005 AC-9: реестр обращается только к spawn, emit и таймерам, windowJobs шлёт перемены только в окно', () => {
     const touched = new Set<string>();
     const r = rig();
     const base = { spawn: { spawn: (...a: Parameters<SpawnPort['spawn']>) => { const c = new FakeChild(7); r.children.push(c); void a; return c as unknown as ChildProcess; }, kill() {} }, emit() {}, setTimer: () => 0, clearTimer() {} };
@@ -188,8 +188,14 @@ describe('ActionJobs на подставном spawn', () => {
     r.children[0].emit('close', 0, null);
     jobs.close(1);
     assert.deepEqual([...touched].sort(), ['clearTimer', 'emit', 'setTimer', 'spawn']);
-    const src = readFileSync(join(process.cwd(), 'src/main/action-jobs.ts'), 'utf8');
-    assert.doesNotMatch(src, /from '\.\/(sessions|session-tools|pty)/);
+    const sent: string[] = [];
+    const port = { spawn: () => { const c = new FakeChild(9); r.children.push(c); return c as unknown as ChildProcess; }, kill() {} } as SpawnPort;
+    const w = windowJobs((channel) => sent.push(channel), port);
+    w.start(req('b'));
+    r.children.at(-1)!.emit('exit', 0, null);
+    r.children.at(-1)!.emit('close', 0, null);
+    assert.deepEqual(sent, [JOBS_CHANNEL, JOBS_CHANNEL]);
+    assert.equal(JOBS_CHANNEL, 'actions:jobs-changed');
   });
 
   it('ST-22005 AC-10: десять команд с быстрым выводом - emit только на смене состояния, вывод по событиям data', () => {

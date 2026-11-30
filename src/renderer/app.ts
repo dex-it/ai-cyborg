@@ -1016,12 +1016,6 @@ async function createSessionView(owner: Project, repo: string, start?: StartFrom
       focus: () => session.term.focus(),
     },
   };
-  if (session.task || session.mr || session.jira) {
-    // {task} и {pr} действий: главный процесс знает начало только у сессий, открытых здесь же из задачи или MR.
-    void api
-      .setSessionRef({ id, ...(session.task ? { task: refOf(session.task) } : {}), ...(session.mr ? { mr: refOf(session.mr) } : {}), ...(session.jira ? { jira: { key: session.jira.key } } : {}) })
-      .catch(() => undefined);
-  }
   container.append(commandBars.attach(session.command));
   stripTab.addEventListener('click', () => activateSession(session));
   claudeTab.addEventListener('click', () => showInner(session, null));
