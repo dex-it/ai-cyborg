@@ -201,7 +201,7 @@ export class ButtonsService {
       const own = request.actions;
       const snap = base.actions;
       if (own !== undefined && (!Array.isArray(own) || !isSnapshot(snap))) return { error: 'Некорректный запрос кнопок' };
-      return this.saveActions(this.deps.actions, scope, commands, own as unknown[] | undefined, own !== undefined ? { actions: snap as LayerSnapshot } : { commands: base.commands }, prompts as Record<string, unknown> | undefined, base.prompts);
+      return this.saveActions(this.deps.actions, scope, commands, own as unknown[] | undefined, own !== undefined ? { actions: snap as LayerSnapshot } : { commands: base.commands }, prompts as Record<string, unknown> | undefined, base.prompts, true);
     }
     if (norm(this.rawLayer(scope)) !== norm(base.commands)) return { error: 'Кнопки изменились на диске после открытия окна' };
     const wantPrompts = prompts !== undefined ? compactPrompts(prompts) : undefined;
@@ -236,7 +236,8 @@ export class ButtonsService {
       return { error: `Не JSON: ${(error as Error).message}` };
     }
     if (this.deps.actions) {
-      const reply = this.saveActions(this.deps.actions, scope, raw, undefined, null, undefined, undefined);
+      // FR-22017 (D-59): одобряет только «Сохранить» окна «Кнопки», не commands:save.
+      const reply = this.saveActions(this.deps.actions, scope, raw, undefined, null, undefined, undefined, false);
       return reply.error ? { error: reply.error, ...(reply.issues ? { issues: reply.issues } : {}) } : {};
     }
     const prepared = this.prepare(scope, raw);
@@ -527,6 +528,7 @@ export class ButtonsService {
     base: { actions: LayerSnapshot } | { commands: unknown } | null,
     prompts: Record<string, unknown> | undefined,
     basePrompts: unknown,
+    approve: boolean,
   ): ButtonsSaveReply {
     if (JSON.stringify([commands ?? null, own ?? null]).length > MAX_COMMANDS_TEXT) return { error: 'Некорректный текст кнопок' };
     const loaded = this.loadActions(store, scope);
@@ -555,7 +557,7 @@ export class ButtonsService {
       if (promptsChanged) this.deps.prompts.savePrompts(wantPrompts as Record<string, unknown>);
     });
     if (failed && 'error' in failed) return failed;
-    const approved = this.approveLayer(store, scope);
+    const approved = approve ? this.approveLayer(store, scope) : true;
     return { ...(approved ? {} : { approvalsFailed: true as const }), ...(checked.warnings.length ? { warnings: checked.warnings } : {}) };
   }
 

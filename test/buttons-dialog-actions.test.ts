@@ -1,0 +1,223 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, describe, it } from 'node:test';
+import { ActionApprovals } from '../src/main/action-approvals';
+import { resolveActions } from '../src/main/action-layers';
+import { ActionStore, actionsFileOf, GLOBAL_ACTIONS_FILE } from '../src/main/action-store';
+import { ButtonsService } from '../src/main/buttons-service';
+import { CommandStore } from '../src/main/command-store';
+import type { FileLayer } from '../src/main/commands';
+import { ProjectStore } from '../src/main/projects';
+import { actionCtx, buttonsView, GROUP_TITLES, setActionFields, type ButtonRow, type ButtonsState } from '../src/shared/buttons';
+import {
+  actionFormFields,
+  actionMarks,
+  APPROVALS_NOT_SAVED,
+  approveCountText,
+  BUILTIN_MARK,
+  chipNames,
+  gestureChoices,
+  kindPatch,
+  moveActionRow,
+  NOT_APPROVED_MARK,
+  saveOutcome,
+  saveRequest,
+  unapprovedToSave,
+  writeActionEntries,
+} from '../src/renderer/buttons-dialog';
+
+const dirs: string[] = [];
+after(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
+
+function rig(opts: { approvalsFile?: (userData: string) => string } = {}) {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-buttons-dialog-'));
+  dirs.push(userData);
+  const ws = path.join(userData, 'team.cyborg.json');
+  const projects = new ProjectStore(ws);
+  const commands = new CommandStore(path.join(userData, 'commands.json'));
+  const store = new ActionStore({ userData, workspaceFile: () => ws, commands, projects });
+  const approvals = new ActionApprovals(opts.approvalsFile?.(userData) ?? path.join(userData, 'action-approvals.json'));
+  let prompts: unknown;
+  const service = new ButtonsService({
+    commands,
+    prompts: { read: () => ({ raw: prompts }), savePrompts: (p) => void (prompts = p) },
+    workspace: () => ({ open: true, name: 'WS', load: () => projects.loadCommands(), save: (c) => projects.saveCommands(c) }),
+    mac: false,
+    announce: () => undefined,
+    actions: store,
+    approvals,
+  });
+  const writeOwn = (layer: FileLayer, entries: unknown[]): void => fs.writeFileSync(layer === 'global' ? path.join(userData, GLOBAL_ACTIONS_FILE) : actionsFileOf(ws), JSON.stringify({ version: 1, entries }));
+  /** Окно открыто: состояние и снимок с диска тем же чтением, признак одобрения одним запросом. */
+  const open = (layer: FileLayer = 'workspace') => {
+    const cfg = store.load();
+    const state: ButtonsState = { commands: { global: cfg.global, workspace: cfg.workspace }, prompts, hasWorkspace: true, mac: false, actions: { global: cfg.globalActions, workspace: cfg.workspaceActions } };
+    const rows = buttonsView(state, layer).groups.flatMap((g) => g.rows);
+    const texts = rows.filter((r) => r.action?.kind === 'console').map((r) => r.text);
+    const approved = new Map(texts.map((t) => [t, approvals.has(t)]));
+    const base = { commands: layer === 'global' ? cfg.global : cfg.workspace, actions: store.snapshot(layer) };
+    return { state, approved, base, rows, view: buttonsView(state, layer) };
+  };
+  const record = (place: string, label: string) => resolveActions(store.load(), false).records.find((r) => r.place === place && r.label === label);
+  return { userData, store, approvals, service, writeOwn, open, record };
+}
+
+const rowOf = (rows: ButtonRow[], place: string, label: string): ButtonRow => {
+  const row = rows.find((r) => r.place === place && r.label === label);
+  assert.ok(row, `нет строки ${place}:${label}`);
+  return row;
+};
+
+const LINT = { place: 'tree', label: 'Линт', kind: 'console', mode: 'terminal', text: 'eslint {path}', applies: 'file' } as const;
+
+describe('окно «Кнопки»: одобрение консольных команд', () => {
+  it('ST-22006 AC-9: неодобренная команда от сессии помечена, перед «Сохранить» названо число; после сохранения пометка снята, команда одобрена', () => {
+    const r = rig();
+    assert.match(r.service.add(1, { ...LINT }), /не одобрена/);
+    const before = r.open();
+    const row = rowOf(before.rows, 'tree', 'Линт');
+    assert.ok(actionMarks(row, before.approved, false).includes(NOT_APPROVED_MARK));
+    assert.deepEqual(unapprovedToSave(before.state, 'workspace', before.approved), ['eslint {path}']);
+    assert.equal(approveCountText(1), 'Сохранение одобрит неодобренных команд: 1');
+    const reply = r.service.save(saveRequest(before.state, 'workspace', before.base));
+    assert.deepEqual(reply, {});
+    assert.equal(saveOutcome(reply).close, true);
+    const afterSave = r.open();
+    assert.equal(r.approvals.has('eslint {path}'), true);
+    assert.equal(actionMarks(rowOf(afterSave.rows, 'tree', 'Линт'), afterSave.approved, false).includes(NOT_APPROVED_MARK), false);
+    assert.equal(unapprovedToSave(afterSave.state, 'workspace', afterSave.approved).length, 0);
+    assert.equal(approveCountText(0), '');
+  });
+
+  it('ST-22006 AC-15: черновик, закрытый без сохранения, ничего не одобряет; новая запись черновика не попадает в набор', () => {
+    const r = rig();
+    r.writeOwn('workspace', [LINT]);
+    const opened = r.open();
+    assert.deepEqual(r.service.save(saveRequest(opened.state, 'workspace', opened.base)), {});
+    assert.equal(r.approvals.has('eslint {path}'), true);
+    // Черновик: текст A правлен на B, заведена новая запись C; окно закрыто без «Сохранить».
+    const draft = r.open();
+    const edited = setActionFields(actionCtx(draft.state, 'workspace'), 'tree', 'Линт', { text: 'eslint --fix {path}', kind: 'console', mode: 'terminal' });
+    assert.ok(edited.ok);
+    const files = writeActionEntries(draft.state, 'workspace', [...edited.entries, { place: 'tree', label: 'Сборка', kind: 'console', mode: 'background', text: 'make {name}' }]);
+    assert.ok(!('error' in files));
+    assert.equal(r.record('tree', 'Линт')?.text, 'eslint {path}');
+    assert.equal(r.approvals.has('eslint --fix {path}'), false);
+    assert.equal(r.record('tree', 'Сборка'), undefined);
+    // Сессия записывает B и C инструментами: обе не одобрены, запуск спросит согласия.
+    r.service.update(1, { place: 'tree', label: 'Линт', kind: 'console', mode: 'terminal', text: 'eslint --fix {path}' });
+    r.service.add(1, { place: 'tree', label: 'Сборка', kind: 'console', mode: 'background', text: 'make {name}' });
+    assert.equal(r.record('tree', 'Линт')?.text, 'eslint --fix {path}');
+    assert.equal(r.approvals.has('eslint --fix {path}'), false);
+    assert.equal(r.approvals.has('make {name}'), false);
+    // Одобряет только канал сохранения: окно спрашивает признак, но само ничего не одобряет.
+    const source = fs.readFileSync(path.join('src', 'renderer', 'buttons-dialog.ts'), 'utf8');
+    assert.deepEqual([...source.matchAll(/api\.(\w*[Aa]pprov\w*)/g)].map((m) => m[1]), ['actionsApproved', 'actionsApproved']);
+  });
+
+  it('цель п.7.24: число неодобренных перед «Сохранить» считает выключенные и частичные над общими («из: общая»), но не записи только общего слоя', () => {
+    const r = rig();
+    r.writeOwn('global', [LINT, { place: 'bar', label: 'Сборка', kind: 'console', mode: 'background', text: 'npm run build' }, { place: 'bar', label: 'Деплой', kind: 'console', mode: 'terminal', text: 'make deploy' }]);
+    r.writeOwn('workspace', [
+      { place: 'tree', label: 'Линт', gesture: 'alt+left' },
+      { place: 'bar', label: 'Сборка', disabled: true },
+      { place: 'tree', label: 'Тесты', kind: 'console', mode: 'background', text: 'npm test', disabled: true },
+    ]);
+    const o = r.open();
+    assert.equal(rowOf(o.rows, 'tree', 'Линт').from.text, 'global');
+    assert.deepEqual(unapprovedToSave(o.state, 'workspace', o.approved).sort(), ['eslint {path}', 'npm run build', 'npm test'].sort());
+    assert.equal(unapprovedToSave(o.state, 'workspace', new Map([['npm test', true]])).length, 2);
+    assert.equal(approveCountText(unapprovedToSave(o.state, 'workspace', o.approved).length), 'Сохранение одобрит неодобренных команд: 3');
+  });
+
+  it('цель п.7.15: «Сохранить» прошло, а одобрение не записалось - сообщение в окне, окно не закрывается, пометка «не одобрена» остаётся', () => {
+    const r = rig({ approvalsFile: (u) => (fs.writeFileSync(path.join(u, 'blocker'), ''), path.join(u, 'blocker', 'action-approvals.json')) });
+    r.writeOwn('workspace', [LINT]);
+    const o = r.open();
+    const reply = r.service.save(saveRequest(o.state, 'workspace', o.base));
+    assert.equal(reply.approvalsFailed, true);
+    const outcome = saveOutcome(reply);
+    assert.equal(outcome.close, false);
+    assert.equal(outcome.message, APPROVALS_NOT_SAVED);
+    const again = r.open();
+    assert.ok(actionMarks(rowOf(again.rows, 'tree', 'Линт'), again.approved, false).includes(NOT_APPROVED_MARK));
+    assert.deepEqual(saveOutcome({}), { close: true, message: '' });
+  });
+});
+
+describe('окно «Кнопки»: группа «Дерево» и форма действия', () => {
+  it('ST-22007 AC-2: запись, принятая от сессии, - в группе «Дерево», помечена «не одобрена», жест и сочетание пустые', () => {
+    const r = rig();
+    r.service.add(1, { place: 'tree', label: 'Проверка', kind: 'console', mode: 'background', text: 'make check {name}' });
+    const o = r.open();
+    const tree = o.view.groups.find((g) => g.place === 'tree');
+    assert.equal(tree?.title, GROUP_TITLES.tree);
+    const row = rowOf(tree?.rows ?? [], 'tree', 'Проверка');
+    assert.ok(actionMarks(row, o.approved, false).includes(NOT_APPROVED_MARK));
+    assert.equal(row.hotkey, undefined);
+    assert.equal(row.action?.gesture, undefined);
+    // Встроенные пункты рядом, помечены «встроенное».
+    assert.ok(actionMarks(rowOf(tree?.rows ?? [], 'tree', 'Копировать путь'), o.approved, false).includes(BUILTIN_MARK));
+    assert.deepEqual(actionFormFields('tree', 'builtin'), ['label', 'hotkey', 'gesture']);
+  });
+
+  it('ST-22007 AC-9: режим, применимость, маска и жест из перечня сохраняются; смена вида на «Текст агенту» убирает режим; занятый жест отмечен «занят»', () => {
+    assert.deepEqual(actionFormFields('tree', 'console'), ['label', 'kind', 'text', 'mode', 'applies', 'mask', 'gesture', 'hotkey', 'description']);
+    assert.deepEqual(actionFormFields('tree', 'agent'), ['label', 'kind', 'text', 'submit', 'applies', 'mask', 'gesture', 'hotkey', 'description']);
+    assert.deepEqual(actionFormFields('bar', 'console'), ['label', 'kind', 'text', 'mode', 'hotkey', 'description']);
+    assert.equal(chipNames('tree').length, 8);
+    assert.equal(chipNames('bar').length, 3);
+    const r = rig();
+    r.writeOwn('workspace', [{ place: 'tree', label: 'Объясни', text: 'объясни {rel}', gesture: 'alt+left' }, { place: 'tree', label: 'Сборка', kind: 'console', mode: 'terminal', text: 'make {name}' }]);
+    const o = r.open();
+    const set = setActionFields(actionCtx(o.state, 'workspace'), 'tree', 'Сборка', { mode: 'background', applies: 'file', mask: '*.mk, Makefile', gesture: 'ctrl+middle' });
+    assert.ok(set.ok);
+    const files = writeActionEntries(o.state, 'workspace', set.entries);
+    assert.ok(!('error' in files));
+    const state = { ...o.state, commands: { ...o.state.commands, workspace: files.commands }, actions: { global: o.state.actions?.global, workspace: files.actions } };
+    assert.deepEqual(r.service.save(saveRequest(state, 'workspace', o.base)), {});
+    const saved = r.record('tree', 'Сборка');
+    assert.equal(saved?.mode, 'background');
+    assert.equal(saved?.applies, 'file');
+    assert.equal(saved?.mask, '*.mk, Makefile');
+    assert.equal(saved?.gesture, 'ctrl+middle');
+    // Смена вида: режим уходит из записи и из формы.
+    const o2 = r.open();
+    const agent = setActionFields(actionCtx(o2.state, 'workspace'), 'tree', 'Сборка', kindPatch('agent'));
+    assert.ok(agent.ok);
+    const entry = agent.entries.find((e) => e.label === 'Сборка');
+    assert.equal(entry?.mode, undefined);
+    assert.equal(entry?.kind, undefined);
+    const files2 = writeActionEntries(o2.state, 'workspace', agent.entries);
+    assert.ok(!('error' in files2));
+    const state2 = { ...o2.state, actions: { global: undefined, workspace: files2.actions } };
+    const row2 = rowOf(buttonsView(state2, 'workspace').groups.flatMap((g) => g.rows), 'tree', 'Сборка');
+    assert.equal(row2.action?.kind, 'agent');
+    assert.equal(row2.action?.mode, undefined);
+    assert.equal(actionFormFields('tree', row2.action?.kind ?? 'agent').includes('mode'), false);
+    assert.deepEqual(kindPatch('console'), { kind: 'console', mode: 'terminal', submit: undefined });
+    // Жест «Объясни» занят: у другой записи он подписан, на macOS Ctrl читается Cmd.
+    const tree = o2.view.groups.find((g) => g.place === 'tree')?.rows ?? [];
+    const choices = gestureChoices(tree, 'Сборка', false);
+    assert.deepEqual(choices.find((c) => c.value === 'alt+left'), { value: 'alt+left', text: 'Alt+левый клик - занят: Объясни', takenBy: 'Объясни' });
+    assert.equal(choices.length, 10);
+    assert.equal(gestureChoices(tree, 'Объясни', false).find((c) => c.value === 'alt+left')?.takenBy, undefined);
+    assert.equal(gestureChoices(tree, null, true).find((c) => c.value === 'ctrl+left')?.text, 'Cmd+левый клик');
+  });
+
+  it('FR-22018: порядок встроенного пункта дерева меняется записью слоя без текста; commands не трогается', () => {
+    const r = rig();
+    const o = r.open();
+    const ctx = actionCtx(o.state, 'workspace');
+    const moved = moveActionRow(ctx, 'tree', 0, 2);
+    assert.ok(moved.ok);
+    const files = writeActionEntries(o.state, 'workspace', moved.entries);
+    assert.ok(!('error' in files));
+    assert.equal(files.commands, o.state.commands.workspace);
+    const state = { ...o.state, actions: { global: undefined, workspace: files.actions } };
+    const tree = buttonsView(state, 'workspace').groups.find((g) => g.place === 'tree')?.rows.map((x) => x.label);
+    assert.deepEqual(tree?.slice(0, 3), ['Копировать относительный путь', 'Вставить путь в сессию', 'Копировать путь']);
+  });
+});

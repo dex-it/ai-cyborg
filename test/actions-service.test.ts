@@ -101,6 +101,15 @@ describe('писатель слоёв: «Сохранить» одобряет �
     assert.equal(r.service.save({ scope: 'workspace', commands: [], actions: [LINT], base: { commands: undefined, actions: commandsChanged } }).error, 'Кнопки изменились на диске после открытия окна');
   });
 
+  it('FR-22017: commands:save не одобряет', () => {
+    const r = rig();
+    r.writeOwn('workspace', [TESTS]);
+    assert.deepEqual(r.service.saveText(JSON.stringify([{ label: 'Деплой', text: 'д' }]), 'workspace'), {});
+    assert.equal(r.record('bar', 'Деплой')?.text, 'д');
+    assert.equal(r.record('bar', 'Тесты')?.kind, 'console');
+    assert.equal(r.approvals.has('npm test'), false);
+  });
+
   it('запрос с actions без снимка файлов - некорректный, ничего не пишется', () => {
     const r = rig();
     assert.match(r.service.save({ scope: 'workspace', commands: [], actions: [TESTS], base: {} }).error ?? '', /Некорректный запрос/);
