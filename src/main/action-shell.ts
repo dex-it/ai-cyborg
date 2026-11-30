@@ -3,7 +3,7 @@ import { shQuote } from '../shared/shell-quote';
 export type ShellRefusal = { refuse: string };
 
 // Контексты, где разбор не берётся судить подстановку: отказ, а не догадка (NFR-22001, цель п.7.20).
-type Code = { t: 'top' | 'cmd' | 'test' | 'index'; depth: number; word: boolean; let: boolean; arith: boolean };
+type Code = { t: 'top' | 'cmd' | 'test' | 'index'; depth: number; word: boolean; let: boolean; arith: boolean; words: string[]; start: number };
 type Frame =
   | Code
   | { t: 'param'; depth: number }
@@ -36,7 +36,50 @@ const DECLARE_INT = /(?:^|[^A-Za-z0-9_])(?:declare|typeset|local)(?=\s).*?\s[-+]
 const ARITH_OP = /(?:^|\s)-(?:eq|ne|lt|le|gt|ge)(?=\s|$)/;
 const BT = '`';
 
-const code = (t: Code['t']): Code => ({ t, depth: 0, word: true, let: false, arith: false });
+const code = (t: Code['t']): Code => ({ t, depth: 0, word: true, let: false, arith: false, words: [], start: 0 });
+
+// Команды bash, которые читают аргумент как имя переменной: имя name[...] исполняет код индекса.
+const NAME_ARGS = new Set(['read', 'unset', 'mapfile', 'readarray', 'getopts']);
+// Значение после «=» - данные (индекс в нём закрыт проверкой значения), кроме nameref: его значение становится именем.
+const DECLARES = new Set(['declare', 'typeset', 'local', 'export', 'readonly']);
+const NAME_AFTER: Record<string, RegExp> = { printf: /^-[A-Za-z]*v/, wait: /^-[A-Za-z]*p/, test: /^-[vR]$/, '[': /^-[vR]$/ };
+const PREFIX = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', 'time', 'command', 'builtin']);
+const ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*(?:\[.*\])?\+?=/s;
+const LOOKS_LIKE_CODE = (v: string) => v.includes('[') && (v.includes('$') || v.includes('`'));
+
+/** Слово, как его увидит оболочка после снятия кавычек и обратной косой черты: 'le't и l\et - это let. */
+function unquotedWord(s: string, i: number): string {
+  let out = '';
+  let q: string | null = null;
+  for (; i < s.length; i++) {
+    const c = s[i];
+    if (q === "'") { if (c === "'") q = null; else out += c; continue; }
+    if (q === '"') { if (c === '"') q = null; else if (c === '\\' && i + 1 < s.length) out += s[++i]; else out += c; continue; }
+    if (c === '\\') { if (i + 1 < s.length) out += s[++i]; continue; }
+    if (c === '$' && s[i + 1] === "'") { out += "$'"; q = "'"; i++; continue; }
+    if (c === "'" || c === '"') { q = c; continue; }
+    if (SEPARATOR.test(c)) break;
+    out += c;
+  }
+  return out;
+}
+
+/** Подстановка там, где команда возьмёт значение именем переменной. */
+function nameIssue(f: Code, before: string): string | null {
+  const words = f.words;
+  const last = words.length - 1;
+  if (last < 0) return null;
+  if (f.t === 'test') return last > 0 && /^-[vR]$/.test(words[last - 1]) ? INSIDE + 'имени переменной [[ -v ]]' : null;
+  const at = words.findIndex((w) => !PREFIX.has(w) && !ASSIGN.test(w));
+  if (at < 0 || at === last) return null;
+  const cmd = words[at];
+  if (cmd.includes("$'")) return INSIDE + "аргументов команды с $'...'";
+  if (NAME_ARGS.has(cmd)) return INSIDE + 'имени переменной ' + cmd;
+  if (DECLARES.has(cmd) && (!before.includes('=') || words.slice(at + 1, last).some((w) => /^-[A-Za-z]*n/.test(w)))) return INSIDE + 'имени переменной ' + cmd;
+  const opt = NAME_AFTER[cmd];
+  if (opt && words.slice(at + 1, last + 1).some((w) => opt.test(w))) return INSIDE + 'имени переменной ' + cmd;
+  return null;
+}
 
 /** Разбор шаблона на куски текста и подстановки с контекстом кавычек каждой. */
 function scan(template: string, names: readonly string[]): Piece[] {
@@ -45,10 +88,12 @@ function scan(template: string, names: readonly string[]): Piece[] {
   let text = '';
   let bqDoubt = false;
   let caseDoubt = false;
-  const intDecl = DECLARE_INT.test(template);
+  const intDecl = DECLARE_INT.test(template.replace(/['"\\]/g, ''));
   const flush = () => { if (text) pieces.push({ text }); text = ''; };
   const push = (f: Frame) => stack.push(f);
   const issueOf = (): string | null => {
+    const near = [...stack].reverse().find((f): f is Code => f.t === 'top' || f.t === 'cmd' || f.t === 'test');
+    const named = near ? nameIssue(near, unquotedWord(template.slice(near.start, i), 0)) : null;
     for (let k = stack.length - 1; k >= 0; k--) {
       const f = stack[k];
       if (f.t in WHERE) return INSIDE + WHERE[f.t as keyof typeof WHERE];
@@ -56,9 +101,10 @@ function scan(template: string, names: readonly string[]): Piece[] {
       if (f.t === 'test' && f.arith) return ARITH_TEST;
       if ('let' in f && f.let) return ARITH_LET;
     }
+    if (intDecl) return ARITH_DECLARE;
+    if (named) return named;
     if (bqDoubt) return INSIDE + WHERE.bq;
-    if (caseDoubt) return AFTER_CASE;
-    return intDecl ? ARITH_DECLARE : null;
+    return caseDoubt ? AFTER_CASE : null;
   };
   // $-конструкции: в коде и внутри "..." (там нет $'...' и $"...").
   const dollar = (i: number, inCode: boolean): number => {
@@ -77,6 +123,15 @@ function scan(template: string, names: readonly string[]): Piece[] {
   while (i < template.length) {
     const f = stack[stack.length - 1];
     const c = template[i];
+    if ((f.t === 'top' || f.t === 'cmd' || f.t === 'test') && f.word && !SEPARATOR.test(c)) {
+      const w = unquotedWord(template, i);
+      f.words.push(w);
+      f.start = i;
+      const at = f.words.findIndex((x) => !PREFIX.has(x) && !ASSIGN.test(x));
+      if (at === f.words.length - 1 && w === 'let') f.let = true;
+      // case в теле $(...): «)» шаблона ветки неотличима от конца $(...) без разбора грамматики
+      if (f.t === 'cmd' && w === 'case') caseDoubt = true;
+    }
     const m = NAME.exec(template.slice(i));
     if (m && names.includes(m[1])) {
       const issue = issueOf();
@@ -118,9 +173,6 @@ function scan(template: string, names: readonly string[]): Piece[] {
         const word = w && (i + w[0].length === template.length || SEPARATOR.test(template[i + w[0].length])) ? w[0] : null;
         if (word === '[[' && f.t !== 'test') { const t = code('test'); t.arith = ARITH_OP.test(template.slice(i)); push(t); n = 2; }
         else if (word === ']]' && f.t === 'test') { stack.pop(); n = 2; }
-        else if (word === 'let' && 'let' in f) { f.let = true; n = 3; }
-        // case в теле $(...): «)» шаблона ветки неотличима от конца $(...) без разбора грамматики
-        else if (word === 'case' && f.t === 'cmd') { caseDoubt = true; n = 4; }
         else if (c === '\\') n = 2;
         else if (c === "'") push({ t: 'sq' });
         else if (c === '"') push({ t: 'dq' });
@@ -129,6 +181,7 @@ function scan(template: string, names: readonly string[]): Piece[] {
         else if (cmdLevel && wordStart && c === '#') push({ t: 'comment' });
         else if (cmdLevel && wordStart && c === '(' && template[i + 1] === '(') { push({ t: 'arith', depth: 0, close: ')' }); n = 2; }
         else if (cmdLevel && (c === '<' || c === '>') && template[i + 1] === '(') { push(code('cmd')); n = 2; }
+        else if (cmdLevel && wordStart && c === '[' && template[i + 1] !== '[' && !/\s/.test(template[i + 1] ?? ' ')) push(code('index'));
         else if (f.t !== 'param' && f.t !== 'arith' && indexAt(i)) { if (f.t === 'index') f.depth++; else push(code('index')); }
         else if (f.t === 'param') {
           if (c === '{') f.depth++;
@@ -147,7 +200,7 @@ function scan(template: string, names: readonly string[]): Piece[] {
           if (c === '(') f.depth++;
           else if (c === ')') { if (f.depth === 0) stack.pop(); else f.depth--; }
         }
-        if ('let' in f && (c === ';' || c === '&' || c === '|' || c === '\n')) f.let = false;
+        if ('let' in f && (c === ';' || c === '&' || c === '|' || c === '\n' || c === '(')) { f.let = false; f.words = []; }
         if ('word' in f) f.word = c !== '\\' && SEPARATOR.test(template[i + n - 1]);
       }
     }
@@ -172,6 +225,8 @@ export function toShellScript(template: string, values: Readonly<Record<string, 
   for (const p of pieces) {
     if ('text' in p) { script += p.text; continue; }
     if (typeof values[p.name] !== 'string') return { refuse: 'нет значения {' + p.name + '}' };
+    // индекс name[...] исполняет $(...) и `...` в любом месте, где bash читает значение именем или арифметикой
+    if (LOOKS_LIKE_CODE(values[p.name])) return { refuse: 'значение {' + p.name + '} похоже на код оболочки' };
     const n = order.includes(p.name) ? order.indexOf(p.name) + 1 : order.push(p.name);
     // в "..." за ссылкой буква, цифра или [ продолжили бы имя параметра (zsh: $11, $1[2])
     const ref = n > 9 || (p.quote === 'dq' && p.glued) ? '${' + n + '}' : '$' + n;

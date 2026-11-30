@@ -199,3 +199,83 @@ describe('Шаблон консольной команды: арифметика
     });
   }
 });
+
+describe('Шаблон консольной команды: значение именем переменной', () => {
+  const evil = 'a[$(touch M)]';
+  const runBash = (template: string, values: Record<string, string>, names: readonly string[] = TREE) => {
+    const r = toShellScript(template, values, names);
+    if ('refuse' in r) return r;
+    const cwd = tmp();
+    spawnSync('/bin/bash', ['-c', r.script, 'cyborg-action', ...r.args], { cwd, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: cwd } });
+    return { marker: existsSync(join(cwd, 'M')), script: r.script };
+  };
+  const refused = (template: string, issue: string) => {
+    assert.ok(shellTemplateIssues(template, TREE).includes(issue), template + ': ' + shellTemplateIssues(template, TREE).join(', '));
+    const r = runBash(template, { name: 'n', path: 'n' });
+    assert.deepEqual(r, { refuse: issue }, template);
+  };
+
+  it('NFR-22001 значение с «[» и $(...) либо обратной кавычкой - отказ при сборке скрипта, маркер не создан', () => {
+    const places = ['printf -v {name} x', 'read {name} < /dev/null', 'mapfile -t {name} < /dev/null', 'wait -p {name}', '[[ -v {name} ]]', 'test -v {name}', 'declare -n r={name}; echo $r', 'a=([{name}]=1)', 'echo {name}'];
+    for (const t of places) {
+      const r = runBash(t, { name: evil });
+      assert.deepEqual(r, 'refuse' in r ? { refuse: r.refuse } : r, t);
+      assert.ok('refuse' in r, t + ': ' + JSON.stringify(r));
+    }
+    assert.deepEqual(toShellScript('echo {name}', { name: 'a[`touch M`]' }, TREE), { refuse: 'значение {name} похоже на код оболочки' });
+    assert.deepEqual(toShellScript('printf -v {name} x', { name: evil }, ['name']), { refuse: 'подстановка внутри имени переменной printf' });
+    assert.deepEqual(toShellScript('echo {name}', { name: evil }, TREE), { refuse: 'значение {name} похоже на код оболочки' });
+    assert.deepEqual(toShellScript('echo {name}', { name: 'a[1] $HOME' }, TREE), { refuse: 'значение {name} похоже на код оболочки' });
+    assert.deepEqual(toShellScript('echo {name}', { name: 'a[1].ts' }, TREE), { script: 'echo "$1"', args: ['a[1].ts'] }, '«[» без $ и ` - данные');
+  });
+
+  it('NFR-22001 подстановка на месте имени переменной - отказ, маркер не создан', () => {
+    refused('printf -v {name} x', 'подстановка внутри имени переменной printf');
+    refused('printf -v "{name}" x', 'подстановка внутри имени переменной printf');
+    refused('read -r {name} < /dev/null', 'подстановка внутри имени переменной read');
+    refused('unset {name}', 'подстановка внутри имени переменной unset');
+    refused('export {name}', 'подстановка внутри имени переменной export');
+    refused('readonly {name}', 'подстановка внутри имени переменной readonly');
+    refused('mapfile {name} < /dev/null', 'подстановка внутри имени переменной mapfile');
+    refused('readarray {name} < /dev/null', 'подстановка внутри имени переменной readarray');
+    refused('getopts ab {name}', 'подстановка внутри имени переменной getopts');
+    refused('sleep 0 & wait -p {name}', 'подстановка внутри имени переменной wait');
+    refused('test -v {name}', 'подстановка внутри имени переменной test');
+    refused('[ -v {name} ]', 'подстановка внутри имени переменной [');
+    refused('[[ -v {name} ]] && echo y', 'подстановка внутри имени переменной [[ -v ]]');
+    refused('declare -n r={name}', 'подстановка внутри имени переменной declare');
+    refused('f() { local {name}; }; f', 'подстановка внутри имени переменной local');
+    refused('a=([{name}]=1)', 'подстановка внутри арифметики индекса массива');
+    refused('echo ok; command read {name} < /dev/null', 'подстановка внутри имени переменной read');
+    assert.deepEqual(shellTemplateIssues('printf "%s\\n" {path}; FOO={path} env; echo {name}', TREE), [], 'printf без -v и присваивание перед командой - данные');
+  });
+
+  it('NFR-22001 слово команды после снятия кавычек и обратной косой черты: \'le\'t, l\\et, \'decl\'are -i', () => {
+    refused("'le't n={name}", 'подстановка внутри арифметики let');
+    refused('l\\et n={name}', 'подстановка внутри арифметики let');
+    refused('"let" "n={name}"', 'подстановка внутри арифметики let');
+    refused("'decl'are -i n; n={name}", 'подстановка внутри арифметики declare -i');
+    refused('de\\clare -\\i n; n={name}', 'подстановка внутри арифметики declare -i');
+    refused("r\\ead {name} < /dev/null", 'подстановка внутри имени переменной read');
+    refused("$'\\x6cet' n={name}", "подстановка внутри аргументов команды с $'...'");
+  });
+});
+
+describe('Шаблон консольной команды: значение после «=» у export, declare, local', () => {
+  it('NFR-22001 export X={path} и local f={path} исполняются, значение доходит данными; declare -n r={x} - отказ', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'cyborg-action-shell-'));
+    try {
+      const path = join(cwd, "a b'$(touch M);*");
+      for (const t of ['export X={path}; printf "%s|" "$X"', 'f() { local f={path}; printf "%s|" "$f"; }; f "$@"', 'readonly R={dir}; printf "%s|" "$R"', 'declare -x Y="{path}"; printf "%s|" "$Y"']) {
+        const r = toShellScript(t, { path, dir: path }, TREE);
+        assert.ok(!('refuse' in r), t + ': ' + JSON.stringify(r));
+        const out = spawnSync('/bin/bash', ['-c', r.script, 'cyborg-action', ...r.args], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: cwd } });
+        assert.equal(out.stdout, path + '|', t + ': ' + out.stderr);
+        assert.equal(existsSync(join(cwd, 'M')), false, t);
+      }
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+    for (const [t, cmd] of [['declare -n r={name}', 'declare'], ['local -n r={name}', 'local'], ['declare -rn r={name}', 'declare'], ['export {name}', 'export'], ['export {name}=1', 'export'], ['readonly "{name}"=1', 'readonly']]) {
+      assert.deepEqual(toShellScript(t, { name: 'x' }, TREE), { refuse: 'подстановка внутри имени переменной ' + cmd }, t);
+    }
+  });
+});

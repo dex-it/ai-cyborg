@@ -1,6 +1,10 @@
 // Единственный писатель кнопок (фича 12): запись из окна, меню полосы и инструменты сессии идут через те же проверки и сжатие слоя.
 
-import { checkLayer, canonicalJson, MAX_COMMANDS_TEXT, resolveBar, sameEntry, sameLabel, type ButtonIssue, type FileLayer } from './commands';
+import { checkLayer, canonicalJson, compactLayer, layerOrder, MAX_COMMANDS_TEXT, resolveBar, sameEntry, sameLabel, type ActionsConfig, type BarRow, type ButtonIssue, type FileLayer } from './commands';
+import { checkActionsLayer, mergeLayer, resolveActions, splitLayer } from './action-layers';
+import type { ActionApprovals } from './action-approvals';
+import type { ActionStore, LayerSnapshot } from './action-store';
+import type { ActionEntry, ActionPlace } from '../shared/actions';
 import { BUILTIN_LAUNCH, compactPrompts, DEFAULT_PROMPTS, MAX_PROMPTS_TEXT, parseLaunchButtons, type LaunchPlace, type PromptId } from './prompts';
 import { modelText } from './suggestions';
 import {
@@ -16,6 +20,18 @@ import {
   setFields,
   updateLaunchButton,
   validateButtonCall,
+  CONSOLE_NO_MODE,
+  actionCtx,
+  actionRows,
+  addAction,
+  approvalTexts,
+  renameAction,
+  resetActionField,
+  setActionDisabled,
+  setActionFields,
+  type ActionCtx,
+  type ActionOp,
+  type ActionPatch,
   type BarPatch,
   type ButtonCall,
   type ButtonsState,
@@ -37,8 +53,20 @@ export interface ButtonsNotice {
 export interface ButtonsSaveRequest {
   scope: FileLayer;
   commands: unknown[];
+  /** Записи своего файла слоя (фича 22); нет - свой файл остаётся как на диске. */
+  actions?: (ActionEntry & { after?: string | null })[];
   prompts?: Record<string, unknown>;
-  base: { commands: unknown; prompts?: unknown };
+  /** actions - снимок обоих файлов слоя при открытии окна: расхождение любого из них - отказ. */
+  base: { commands: unknown; prompts?: unknown; actions?: LayerSnapshot };
+}
+
+export interface ButtonsSaveReply {
+  error?: string;
+  issues?: ButtonIssue[];
+  /** Слой записан, а одобрения - нет: консольные команды слоя остались неодобренными. */
+  approvalsFailed?: true;
+  /** Подстановки дерева у кнопки полосы: запись идёт, текст уйдёт как есть (D-32). */
+  warnings?: ButtonIssue[];
 }
 
 export interface ButtonsDeps {
@@ -48,10 +76,14 @@ export interface ButtonsDeps {
   workspace(): { open: boolean; name: string | null; load(): unknown; save(commands: unknown[]): void };
   mac: boolean;
   announce?(caller: number, notice: ButtonsNotice): void;
+  /** Фича 22: оба файла слоя (commands и свой файл действий); нет - прежняя запись только кнопок полосы. */
+  actions?: Pick<ActionStore, 'load' | 'snapshot' | 'saveLayer'>;
+  /** Одобрения консольных команд: «Сохранить» одобряет, list_buttons показывает. */
+  approvals?: Pick<ActionApprovals, 'has' | 'approve'>;
 }
 
 interface JournalEntry {
-  file: 'bar' | 'prompts';
+  file: 'bar' | 'prompts' | 'actions';
   layer: FileLayer;
   /** Ключ записи: подпись кнопки полосы, id встроенного промпта или «место:подпись» своей кнопки запуска. */
   key: string;
@@ -74,6 +106,37 @@ function toolText(text: string, submit: boolean): { refuse: string } | { submit:
   const filtered = modelText(text, submit);
   if ('refuse' in filtered || !text.trim().startsWith('#')) return filtered;
   return { submit: false, note: 'текст начинается с «#»: кнопка только вставляет, Enter нажмите сами' };
+}
+
+
+const CHANGED = 'Кнопки изменились на диске после открытия окна';
+export const NOT_APPROVED = 'команда не одобрена до согласия при первом запуске либо до сохранения слоя в окне «Кнопки»';
+const isSnapshot = (v: unknown): v is LayerSnapshot => isRecord(v) && typeof v.commands === 'string' && typeof v.actions === 'string';
+const keyOf = (place: ActionPlace, label: string): string => `${place}:${label}`;
+const splitKey = (key: string): { place: ActionPlace; label: string } => {
+  const [place, ...rest] = key.split(':');
+  return { place: place as ActionPlace, label: rest.join(':') };
+};
+const findAction = (entries: readonly ActionEntry[], place: ActionPlace, label: string): number => entries.findIndex((e) => e.place === place && sameLabel(e.label, label));
+
+/** Сжатие слоя как у прежней полосы: запись кнопки полосы вида agent - к полям, отличным от нижних; ссылка без полей уходит, если порядок места не меняется. Консольные и записи дерева не сжимаются. */
+function compactActions(entries: ActionEntry[], belowBar: readonly BarRow[], mac: boolean): ActionEntry[] {
+  const base = (label: string): BarRow | undefined => belowBar.find((b) => sameLabel(b.label, label));
+  let kept = entries.map((e): ActionEntry => {
+    const below = base(e.label);
+    if (e.place !== 'bar' || e.kind === 'console' || e.mode !== undefined || !below || below.kind === 'console') return e;
+    const plain = { label: e.label, ...(e.text !== undefined ? { text: e.text } : {}), ...(e.submit !== undefined ? { submit: e.submit } : {}), ...(e.hotkey !== undefined ? { hotkey: e.hotkey } : {}), ...(e.description !== undefined ? { description: e.description } : {}), ...(e.disabled !== undefined ? { disabled: e.disabled } : {}) };
+    const [compact] = compactLayer([plain], belowBar, mac);
+    return { place: 'bar', ...(compact ?? { label: e.label }) };
+  });
+  const order = (list: ActionEntry[]): string => layerOrder(list.filter((e) => e.place === 'bar'), belowBar).join('\n');
+  const wanted = order(kept);
+  for (const item of [...kept]) {
+    if (item.place !== 'bar' || Object.keys(item).length !== 2 || !base(item.label)) continue;
+    const without = kept.filter((other) => other !== item);
+    if (order(without) === wanted) kept = without;
+  }
+  return kept;
 }
 
 export class ButtonsService {
@@ -128,12 +191,18 @@ export class ButtonsService {
   // ---------- окно ----------
 
   /** Запись из окна: слой и, в общем слое, файл промптов. base - файлы, как их прочитало окно: расхождение - отказ. */
-  save(request: unknown): { error?: string; issues?: ButtonIssue[] } {
+  save(request: unknown): ButtonsSaveReply {
     if (!isRecord(request) || !Array.isArray(request.commands) || !isRecord(request.base)) return { error: 'Некорректный запрос кнопок' };
     const { scope, commands, prompts, base } = request;
     if (scope !== 'global' && scope !== 'workspace') return { error: 'Неизвестный набор кнопок' };
     if (scope === 'workspace' && prompts !== undefined) return { error: 'Кнопки запуска сессий правятся только во всех воркспейсах' };
     if (prompts !== undefined && !isRecord(prompts)) return { error: 'Некорректный текст промптов' };
+    if (this.deps.actions) {
+      const own = request.actions;
+      const snap = base.actions;
+      if (own !== undefined && (!Array.isArray(own) || !isSnapshot(snap))) return { error: 'Некорректный запрос кнопок' };
+      return this.saveActions(this.deps.actions, scope, commands, own as unknown[] | undefined, own !== undefined ? { actions: snap as LayerSnapshot } : { commands: base.commands }, prompts as Record<string, unknown> | undefined, base.prompts);
+    }
     if (norm(this.rawLayer(scope)) !== norm(base.commands)) return { error: 'Кнопки изменились на диске после открытия окна' };
     const wantPrompts = prompts !== undefined ? compactPrompts(prompts) : undefined;
     const current = this.deps.prompts.read();
@@ -166,6 +235,10 @@ export class ButtonsService {
     } catch (error) {
       return { error: `Не JSON: ${(error as Error).message}` };
     }
+    if (this.deps.actions) {
+      const reply = this.saveActions(this.deps.actions, scope, raw, undefined, null, undefined, undefined);
+      return reply.error ? { error: reply.error, ...(reply.issues ? { issues: reply.issues } : {}) } : {};
+    }
     const prepared = this.prepare(scope, raw);
     if ('error' in prepared) return prepared;
     const failed = this.guard(() => this.writeBar(scope, prepared.entries));
@@ -185,6 +258,7 @@ export class ButtonsService {
 
   list(caller: number): string {
     void caller;
+    if (this.deps.actions) return this.listActions(this.deps.actions);
     const { state } = this.state();
     const layer: FileLayer = state.hasWorkspace ? 'workspace' : 'global';
     const view = buttonsView(state, layer);
@@ -233,6 +307,10 @@ export class ButtonsService {
 
   /** Одна операция над одной записью одного слоя; отказ - исключение с названием кнопки и поля. */
   private run(name: string, call: ButtonCall): { message: string; notice: ButtonsNotice } {
+    if (call.place === 'bar' || call.place === 'tree') {
+      if (this.deps.actions) return this.runAction(name, call, this.deps.actions);
+      if (call.place === 'tree' || call.kind !== undefined || call.mode !== undefined) throw new Error(`«${call.label}», place: действий дерева и консольных команд здесь нет: нет файла действий`);
+    }
     const { state, problem, promptsProblem } = this.state();
     const { place, label } = call;
     if (place === 'bar' ? problem : promptsProblem) throw new Error((place === 'bar' ? problem : promptsProblem) as string);
@@ -279,7 +357,8 @@ export class ButtonsService {
         step(renamed);
         finalLabel = call.newLabel;
       }
-      for (const field of call.reset ?? []) step(resetField(at, finalLabel, field));
+      // У кнопки полосы проверка вызова пускает в reset только прежние поля.
+      for (const field of call.reset ?? []) step(resetField(at, finalLabel, field as 'text' | 'submit' | 'hotkey' | 'description'));
       const patch: BarPatch = {};
       if (text !== undefined) {
         const filtered = toolText(text, call.submit ?? false) as { submit: boolean; note?: string };
@@ -404,6 +483,261 @@ export class ButtonsService {
     return { message: `Кнопка запуска «${finalLabel}» ${verbText} во всех воркспейсах.`, notice: { verb, place, label: finalLabel, undo, layer: 'all' } };
   }
 
+
+  // ---------- действия фичи 22: слой из двух файлов ----------
+
+  private actionsState(config: ActionsConfig): ButtonsState {
+    return {
+      commands: { global: config.global, workspace: config.workspace },
+      actions: { global: config.globalActions, workspace: config.workspaceActions },
+      prompts: this.deps.prompts.read().raw,
+      hasWorkspace: this.deps.workspace().open,
+      mac: this.deps.mac,
+    };
+  }
+
+  /** Набор для записи слоя: нечитаемый файл слоя останавливает запись, а не затирается. */
+  private loadActions(store: NonNullable<ButtonsDeps['actions']>, layer: FileLayer): { config: ActionsConfig; state: ButtonsState } | { error: string } {
+    if (layer === 'workspace' && !this.deps.workspace().open) return { error: NOT_OPEN };
+    const config = store.load();
+    if (config.globalProblem) return { error: config.globalProblem };
+    const own = layer === 'global' ? config.globalActionsProblem : config.workspaceActionsProblem;
+    if (own) return { error: own };
+    return { config, state: this.actionsState(config) };
+  }
+
+  /** Сжатие, раскладка по двум файлам и запись пары с откатом (ActionStore.saveLayer); base - сверка обоих файлов с диском. */
+  private writeActions(store: NonNullable<ButtonsDeps['actions']>, layer: FileLayer, entries: ActionEntry[], config: ActionsConfig, base?: LayerSnapshot): void {
+    const ctx = actionCtx(this.actionsState(config), layer);
+    store.saveLayer(layer, splitLayer(compactActions(entries, ctx.belowBar, this.deps.mac), ctx.below), base);
+  }
+
+  /** «Сохранить» одобряет действующие шаблоны консольных записей сохранённого слоя (FR-22017); сбой записи одобрений - false. */
+  private approveLayer(store: NonNullable<ButtonsDeps['actions']>, layer: FileLayer): boolean {
+    if (!this.deps.approvals) return true;
+    return this.deps.approvals.approve(approvalTexts(this.actionsState(store.load()), layer));
+  }
+
+  /** base: { actions } - снимок обоих файлов из окна; { commands } - прежний запрос без своего файла; null - сверки нет (текст из редактора). */
+  private saveActions(
+    store: NonNullable<ButtonsDeps['actions']>,
+    scope: FileLayer,
+    commands: unknown,
+    own: unknown[] | undefined,
+    base: { actions: LayerSnapshot } | { commands: unknown } | null,
+    prompts: Record<string, unknown> | undefined,
+    basePrompts: unknown,
+  ): ButtonsSaveReply {
+    if (JSON.stringify([commands ?? null, own ?? null]).length > MAX_COMMANDS_TEXT) return { error: 'Некорректный текст кнопок' };
+    const loaded = this.loadActions(store, scope);
+    if ('error' in loaded) return loaded;
+    const { config } = loaded;
+    if (base !== null && 'commands' in base && norm(config[scope]) !== norm(base.commands)) return { error: CHANGED };
+    const wantPrompts = prompts !== undefined ? compactPrompts(prompts) : undefined;
+    const current = this.deps.prompts.read();
+    if (wantPrompts !== undefined) {
+      if (norm(current.raw) !== norm(basePrompts)) return { error: CHANGED };
+      if (JSON.stringify(wantPrompts).length > MAX_PROMPTS_TEXT) return { error: 'Некорректный текст промптов' };
+    }
+    const ownFile = own !== undefined ? { version: 1, entries: own } : scope === 'global' ? config.globalActions : config.workspaceActions;
+    const merged = mergeLayer(commands, ownFile, scope, this.deps.mac);
+    if (merged.issues.length) return { error: messageOf(merged.issues), issues: merged.issues };
+    const checked = checkActionsLayer(scope, merged.entries, config, this.deps.mac);
+    if (!checked.ok) return { error: messageOf(checked.issues), issues: checked.issues };
+    const promptsChanged = wantPrompts !== undefined && norm(wantPrompts) !== norm(compactPrompts(isRecord(current.raw) ? current.raw : {}));
+    if (promptsChanged) {
+      if (current.problem) return { error: current.problem };
+      const problem = promptsProblem(wantPrompts);
+      if (problem) return { error: problem, issues: parseLaunchButtons(wantPrompts).issues };
+    }
+    const failed = this.guard(() => {
+      this.writeActions(store, scope, merged.entries, config, base !== null && 'actions' in base ? base.actions : undefined);
+      if (promptsChanged) this.deps.prompts.savePrompts(wantPrompts as Record<string, unknown>);
+    });
+    if (failed && 'error' in failed) return failed;
+    const approved = this.approveLayer(store, scope);
+    return { ...(approved ? {} : { approvalsFailed: true as const }), ...(checked.warnings.length ? { warnings: checked.warnings } : {}) };
+  }
+
+  private listActions(store: NonNullable<ButtonsDeps['actions']>): string {
+    const config = store.load();
+    const state = this.actionsState(config);
+    const layer: FileLayer = state.hasWorkspace ? 'workspace' : 'global';
+    const view = buttonsView(state, layer);
+    const layers = (['global', 'workspace'] as const).map((l) => ({ l, entries: mergeLayer(config[l], l === 'global' ? config.globalActions : config.workspaceActions, l, state.mac).entries }));
+    const out: Record<string, unknown> = { workspace: this.deps.workspace().name, layer: state.hasWorkspace ? 'workspace' : 'all' };
+    for (const group of view.groups) {
+      out[group.place] = group.rows.map((r) => {
+        const action = r.kind === 'launch' ? undefined : r.action;
+        const kind = action?.kind ?? (r.kind === 'launch' ? undefined : 'agent');
+        const changed = r.kind === 'launch' ? (r.from.text === 'global' && r.builtinId ? ['all'] : []) : layers.filter(({ entries }) => findAction(entries, r.place as ActionPlace, r.label) >= 0).map(({ l }) => (l === 'global' ? 'all' : 'workspace'));
+        return {
+          label: r.label,
+          ...(kind ? { kind } : {}),
+          ...(kind === 'builtin' ? {} : { [r.kind === 'launch' ? 'prompt' : 'text']: r.text }),
+          ...(kind === 'agent' ? { submit: r.submit } : {}),
+          ...(action?.mode ? { mode: action.mode } : {}),
+          ...(action?.applies && action.applies !== 'any' ? { applies: action.applies } : {}),
+          ...(action?.mask ? { mask: action.mask } : {}),
+          ...(action?.gesture ? { gesture: action.gesture } : {}),
+          ...(r.hotkey ? { hotkey: r.hotkey } : {}),
+          ...(r.description ? { description: r.description } : {}),
+          origin: ORIGIN[r.origin],
+          ...(r.disabled ? { disabled: true } : {}),
+          ...(changed.length ? { changed_in: changed } : {}),
+          ...(r.hotkeyLostTo ? { hotkey_given_to: r.hotkeyLostTo } : {}),
+          ...(action?.gestureLostTo ? { gesture_given_to: action.gestureLostTo } : {}),
+          ...(kind === 'console' ? { одобрена: this.deps.approvals?.has(r.text) ? 'да' : 'нет' } : {}),
+          ...(r.issue ? { problem: r.issue } : {}),
+        };
+      });
+    }
+    return JSON.stringify(out, null, 1);
+  }
+
+  /** Инструмент над записью места полосы либо дерева: тот же писатель, что окно, - склейка, проверка слоя, раскладка по двум файлам. */
+  private runAction(name: string, call: ButtonCall, store: NonNullable<ButtonsDeps['actions']>): { message: string; notice: ButtonsNotice } {
+    const place = call.place as ActionPlace;
+    const { label } = call;
+    const refuse = (field: string, reason: string): never => {
+      throw new Error(`«${label}», ${field}: ${reason}`);
+    };
+    const layer: FileLayer = call.layer === 'all' ? 'global' : 'workspace';
+    const loaded = this.loadActions(store, layer);
+    if ('error' in loaded) return loaded.error === NOT_OPEN ? refuse('layer', NOT_OPEN) : (() => { throw new Error(loaded.error); })();
+    const { config, state } = loaded;
+    const ctx = actionCtx(state, layer);
+    const pre = checkActionsLayer(layer, ctx.entries, config, state.mac);
+    if (ctx.issues.length || !pre.ok) refuse('слой', `в слое есть негодные записи, поправьте их в окне «Кнопки…»: ${messageOf([...ctx.issues, ...pre.issues])}`);
+    const existing = ctx.rows.find((r) => r.place === place && sameLabel(r.label, label));
+    const thing = place === 'bar' ? 'кнопки' : 'пункта';
+    let notes: string[] = [];
+    let op: ActionOp;
+    let verb: ButtonsNotice['verb'] = 'changed';
+    let finalLabel = existing?.label ?? label;
+    const text = call.text?.trim();
+    // Вид меняет только полная запись: без text остаётся вид действующей записи.
+    const kind = text !== undefined ? (call.kind ?? (existing?.kind === 'console' ? 'console' : 'agent')) : (existing?.kind ?? 'agent');
+    // Фильтр первого знака судит шаблон текста агенту, консольную команду - нет (D-49, цель п.6.6).
+    const agentText = (t: string, submit: boolean): boolean => {
+      const filtered = toolText(t, submit);
+      if ('refuse' in filtered) return refuse('text', filtered.refuse);
+      if (filtered.note) notes.push(filtered.note);
+      return filtered.submit;
+    };
+    const actionFields = (): ActionPatch => ({
+      ...(call.hotkey !== undefined ? { hotkey: call.hotkey } : {}),
+      ...(call.description !== undefined ? { description: call.description } : {}),
+      ...(call.applies !== undefined ? { applies: call.applies } : {}),
+      ...(call.mask !== undefined ? { mask: call.mask } : {}),
+      ...(call.gesture !== undefined ? { gesture: call.gesture } : {}),
+    });
+    if (name === 'add_button') {
+      if (existing?.kind === 'builtin') refuse('label', 'подпись занята встроенным пунктом');
+      if (existing) refuse('label', `${place === 'bar' ? 'кнопка' : 'пункт'} «${existing.label}» уже есть (${ORIGIN[existing.from]}): поменять - update_button, включить - disable_button с disabled: false`);
+      if (text === undefined) return refuse('text', 'нужен text');
+      const submit = kind === 'agent' ? agentText(text, call.submit ?? false) : false;
+      const entry = { place, label, text, ...(submit ? { submit: true } : {}), ...(kind === 'console' ? { kind, mode: call.mode } : {}), ...actionFields() } as ActionEntry;
+      op = addAction(ctx, entry);
+      verb = 'added';
+    } else if (name === 'update_button') {
+      if (!existing) return refuse('label', `${thing} нет: завести - add_button`);
+      let at: ActionCtx = ctx;
+      const step = (next: ActionOp): void => {
+        if (!next.ok) refuse(next.field ?? 'label', next.error);
+        at = { ...ctx, entries: (next as { entries: ActionEntry[] }).entries };
+      };
+      if (call.newLabel !== undefined) {
+        const renamed = renameAction(at, place, label, call.newLabel);
+        if (!renamed.ok) refuse('new_label', renamed.error.startsWith('подпись унаследованной') ? 'подпись унаследованной записи не меняется: заведите новую - add_button, а эту выключите - disable_button' : renamed.error);
+        step(renamed);
+        finalLabel = call.newLabel;
+      }
+      for (const field of call.reset ?? []) step(resetActionField(at, place, finalLabel, field));
+      const patch: ActionPatch = actionFields();
+      if (text !== undefined) {
+        patch.text = text;
+        if (kind === 'console') {
+          const mode = call.mode ?? existing.mode;
+          if (!mode) refuse('mode', CONSOLE_NO_MODE);
+          Object.assign(patch, { kind: 'console', mode, submit: undefined });
+        } else {
+          if (call.mode !== undefined) refuse('mode', 'поле не применимо у текста агенту');
+          const submit = agentText(text, call.submit ?? false);
+          Object.assign(patch, { kind: undefined, mode: undefined, submit: submit || undefined });
+          if (!submit && !notes.length) notes.push('кнопка только вставляет текст: Enter нажмите сами (submit: true отправляет с Enter)');
+        }
+      } else {
+        if (call.mode !== undefined) {
+          if (existing.kind !== 'console') refuse('mode', 'поле не применимо: вид меняется только полной записью с text');
+          patch.mode = call.mode;
+        }
+        if (call.submit !== undefined) patch.submit = existing.kind === 'agent' ? agentText(existing.text, call.submit) : call.submit;
+      }
+      if (Object.keys(patch).length) step(setActionFields(at, place, finalLabel, patch));
+      op = { ok: true, entries: at.entries };
+    } else {
+      if (!existing) return refuse('label', `${thing} нет`);
+      const off = call.disabled ?? true;
+      op = setActionDisabled(ctx, place, label, off);
+      verb = off ? 'disabled' : 'enabled';
+    }
+    if (!op.ok) return refuse(op.field ?? 'label', op.error);
+    const checked = checkActionsLayer(layer, op.entries, config, state.mac);
+    if (!checked.ok) {
+      const first = checked.issues[0];
+      refuse(first.field ?? 'запись', first.message);
+    }
+    const beforeIndex = findAction(ctx.entries, place, label);
+    const written = this.guard(() => this.writeActions(store, layer, op.entries, config));
+    if (written && 'error' in written) throw new Error(written.error);
+    const afterConfig = store.load();
+    const reread = actionCtx(this.actionsState(afterConfig), layer).entries;
+    const afterIndex = findAction(reread, place, finalLabel);
+    const key = keyOf(place, finalLabel);
+    const undo = this.remember({ file: 'actions', layer, key, ...(finalLabel !== label ? { oldKey: keyOf(place, label) } : {}), before: beforeIndex >= 0 ? ctx.entries[beforeIndex] : undefined, after: afterIndex >= 0 ? reread[afterIndex] : undefined, beforeIndex: beforeIndex >= 0 ? beforeIndex : ctx.entries.length, done: false });
+    const lost = (v: ReturnType<typeof resolveActions>): { label: string; to: string }[] => [
+      ...v.bar.filter((r) => r.hotkeyLostTo).map((r) => ({ label: r.label, to: r.hotkeyLostTo as string })),
+      ...v.tree.filter((t) => t.hotkeyLostTo).map((t) => ({ label: t.record.label, to: t.hotkeyLostTo as string })),
+    ];
+    const lostBefore = new Set(lost(resolveActions(config, state.mac)).map((l) => l.label));
+    const afterView = resolveActions(afterConfig, state.mac);
+    const record = afterView.records.find((r) => r.place === place && sameLabel(r.label, finalLabel));
+    const took = record ? lost(afterView).filter((l) => sameLabel(l.to, finalLabel) && !lostBefore.has(l.label)).map((l) => l.label) : [];
+    const hotkey = record?.hotkey;
+    if (took.length) notes = [...notes, `сочетание ${hotkey} забрано у ${took.map((l) => `«${l}»`).join(', ')}`];
+    const now = actionRows(afterView).find((r) => r.place === place && sameLabel(r.label, finalLabel));
+    if (now?.kind === 'console' && name !== 'disable_button') notes.push(this.deps.approvals?.has(now.text) ? 'команда одобрена: запуск пойдёт без вопроса' : NOT_APPROVED);
+    const where = layer === 'global' ? 'во всех воркспейсах' : 'в этом воркспейсе';
+    const verbText = place === 'bar' ? { added: 'добавлена', changed: 'изменена', disabled: 'выключена', enabled: 'включена' }[verb] : { added: 'добавлен', changed: 'изменён', disabled: 'выключен', enabled: 'включен' }[verb];
+    return {
+      message: [`${place === 'bar' ? 'Кнопка' : 'Пункт дерева'} «${finalLabel}» ${verbText} ${where}.`, ...notes].join(' '),
+      notice: { verb, place, label: finalLabel, ...(hotkey ? { hotkey } : {}), ...(took.length ? { took } : {}), undo, layer: call.layer },
+    };
+  }
+
+  private undoAction(rec: JournalEntry, changed: (label: string) => { error: string }): { error: string } | null {
+    const store = this.deps.actions;
+    if (!store) return { error: 'Отменять нечего: журнал вызова не сохранился' };
+    const loaded = this.loadActions(store, rec.layer);
+    if ('error' in loaded) return loaded;
+    const { place, label } = splitKey(rec.key);
+    const list = actionCtx(loaded.state, rec.layer).entries;
+    const at = findAction(list, place, label);
+    if (!sameEntry(at >= 0 ? list[at] : undefined, rec.after)) return changed(label);
+    if (rec.oldKey !== undefined) {
+      const old = splitKey(rec.oldKey);
+      if (findAction(list, old.place, old.label) >= 0) return changed(old.label);
+    }
+    const rest = at >= 0 ? list.filter((_e, i) => i !== at) : [...list];
+    const slot = Math.min(rec.beforeIndex, rest.length);
+    const restored = rec.before === undefined ? rest : [...rest.slice(0, slot), rec.before as ActionEntry, ...rest.slice(slot)];
+    const checked = checkActionsLayer(rec.layer, restored, loaded.config, this.deps.mac);
+    if (!checked.ok) return { error: messageOf(checked.issues) };
+    const failed = this.guard(() => this.writeActions(store, rec.layer, restored, loaded.config));
+    return failed && 'error' in failed ? failed : null;
+  }
+
   // ---------- отмена ----------
 
   private remember(entry: JournalEntry): number {
@@ -419,7 +753,10 @@ export class ButtonsService {
     if (!rec) return { error: 'Отменять нечего: журнал вызова не сохранился' };
     if (rec.done) return { error: 'Уже отменено' };
     const changed = (label: string): { error: string } => ({ error: `Кнопку «${label}» изменили после вызова: отмена сняла бы ту правку, поправьте её в окне «Кнопки…»` });
-    if (rec.file === 'bar') {
+    if (rec.file === 'actions') {
+      const failed = this.undoAction(rec, changed);
+      if (failed) return failed;
+    } else if (rec.file === 'bar') {
       const current = this.rawLayer(rec.layer);
       const list = Array.isArray(current) ? current : [];
       const at = labelAt(list, rec.key);

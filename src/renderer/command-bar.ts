@@ -4,7 +4,6 @@ import {
   expandCommand,
   hotkeyMatches,
   parseHotkey,
-  resolveBar,
   placeholdersOf,
   type CommandButton,
   type CommandsConfig,
@@ -13,6 +12,8 @@ import {
   type PlaceholderValues,
 } from '../main/commands';
 import type { ButtonsNotice } from '../main/buttons-service';
+import { resolveActions, type ActionsConfig } from '../main/action-layers';
+import { isMenuKey, type RunOutcome } from './tree-actions';
 import type { FileLayer } from '../main/commands';
 import { el } from './dom';
 
@@ -39,7 +40,14 @@ export interface CommandBarsDeps {
   /** Меню у кнопки: общее меню приложения (клавиатура, Escape). */
   menu(anchor: HTMLElement, label: string, items: [string, () => void][]): void;
   undoButtons(id: number): Promise<{ error?: string }>;
+  /** Консольная кнопка: текст, значения и одобрение решает главный процесс (actions:run). */
+  runAction?(req: { place: 'bar'; label: string; sessionId: number }): Promise<RunOutcome>;
+  /** Уведомление идущей фоновой команды при отказе «уже идёт». */
+  reveal?(job: number): void;
 }
+
+/** Кнопка полосы; kind 'console' - консольная команда фичи 22. */
+type BarButton = CommandButton & { kind?: 'console' };
 
 interface Bar {
   root: HTMLElement;
@@ -62,8 +70,8 @@ const typingIn = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement && !target.classList.contains('xterm-helper-textarea') && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 
 export class CommandBars {
-  private commands: CommandButton[] = [];
-  private bound: { button: CommandButton; hotkey: Hotkey }[] = [];
+  private commands: BarButton[] = [];
+  private bound: { button: BarButton; hotkey: Hotkey }[] = [];
   private problems: string[] = [];
   private loaded = '';
   private readonly bars = new Map<CommandTarget, Bar>();
@@ -101,15 +109,19 @@ export class CommandBars {
   }
 
   /** Общий набор и поле commands воркспейса как записаны; перерисовка только при изменении. */
-  setConfig(config: CommandsConfig): void {
-    const key = JSON.stringify([config.global ?? null, config.globalProblem ?? null, config.workspace ?? null]);
+  setConfig(config: CommandsConfig & Partial<ActionsConfig>): void {
+    const full: ActionsConfig = { globalActions: undefined, workspaceActions: undefined, ...config };
+    const key = JSON.stringify([full.global ?? null, full.globalProblem ?? null, full.workspace ?? null, full.globalActions ?? null, full.globalActionsProblem ?? null, full.workspaceActions ?? null, full.workspaceActionsProblem ?? null]);
     if (key === this.loaded) return;
     this.loaded = key;
-    const resolved = resolveBar(config, this.deps.mac);
-    this.commands = resolved.buttons;
-    this.origins = new Map(resolved.rows.map((r) => [r.label.toLowerCase(), r.origin]));
-    this.problems = [...(config.globalProblem ? [config.globalProblem] : []), ...resolved.problems];
-    this.bound = resolved.buttons.flatMap((button) => {
+    // Сочетанием, которое забрала запись дерева, кнопка полосы не владеет: у неё его нет нигде (FR-22007).
+    const view = resolveActions(full, this.deps.mac);
+    this.commands = view.records
+      .filter((r) => r.place === 'bar')
+      .map((r): BarButton => ({ label: r.label, text: r.text, submit: r.submit, ...(r.hotkey ? { hotkey: r.hotkey } : {}), ...(r.description ? { description: r.description } : {}), ...(r.kind === 'console' ? { kind: 'console' as const } : {}) }));
+    this.origins = new Map(view.bar.map((r) => [r.label.toLowerCase(), r.origin]));
+    this.problems = [...(config.globalProblem ? [config.globalProblem] : []), ...view.problems];
+    this.bound = this.commands.flatMap((button) => {
       const hotkey = button.hotkey ? parseHotkey(button.hotkey, this.deps.mac) : null;
       return hotkey && !('error' in hotkey) ? [{ button, hotkey }] : [];
     });
@@ -155,6 +167,8 @@ export class CommandBars {
   /** Сочетание кнопки на видимой сессии; true - клавиша обработана и дальше (в терминал) не идёт. */
   handleKey(event: KeyboardEvent, visible: CommandTarget | null): boolean {
     if (!visible || event.repeat || typingIn(event.target) || document.querySelector('dialog[open]')) return false;
+    // На строке дерева клавиша меню открывает меню раньше любого сочетания (FR-22007).
+    if (isMenuKey(event) && (event.target as HTMLElement | null)?.matches?.('[role="treeitem"]')) return false;
     const hit = this.bound.find((b) => hotkeyMatches(b.hotkey, event));
     if (!hit) return false;
     event.preventDefault();
@@ -163,7 +177,7 @@ export class CommandBars {
     return true;
   }
 
-  async run(target: CommandTarget, button: CommandButton): Promise<void> {
+  async run(target: CommandTarget, button: BarButton): Promise<void> {
     if (this.running.has(target)) return;
     if (target.isExited()) {
       this.say(target, `${button.label}: сессия завершена, команда не отправлена`, true);
@@ -171,6 +185,15 @@ export class CommandBars {
     }
     this.running.add(target);
     try {
+      if (button.kind === 'console') {
+        if (!this.deps.runAction) throw new Error('консольные команды недоступны');
+        const out = await this.deps.runAction({ place: 'bar', label: button.label, sessionId: target.id });
+        if ('refuse' in out) {
+          this.say(target, `${button.label}: ${out.refuse}`, true);
+          if (out.job !== undefined) this.deps.reveal?.(out.job);
+        } else this.say(target, null);
+        return;
+      }
       const needs = placeholdersOf(button.text);
       let values: PlaceholderValues = {};
       if (needs.length) {
