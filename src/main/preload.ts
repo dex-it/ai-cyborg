@@ -1,8 +1,13 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { ActionReply, BuiltinPlugin, ExtensionsAction, ExtensionsReply, ExtensionsRequest, Hub, HubContent, HubOp, ProbeReply, UsageReply } from '../shared/extensions';
 import type { SearchReply, SearchRequest } from '../shared/search-pattern';
-import type { ButtonsNotice, ButtonsSaveRequest } from './buttons-service';
-import type { ButtonIssue, CommandsConfig, CommandsScope } from './commands';
+import type { ButtonsNotice, ButtonsSaveReply, ButtonsSaveRequest } from './buttons-service';
+import type { ActionsConfig, CommandsScope, FileLayer } from './commands';
+import type { JobView } from './action-jobs';
+import type { MenuRequest } from './action-menu';
+import type { RunOutcome, RunRequest } from './action-run';
+import type { LayerSnapshot } from './action-store';
+import type { RowRef } from '../shared/actions';
 import type { DirEntry, WriteReply } from './files';
 import type { Branches } from './git';
 import type { HistoryEntry } from './history';
@@ -26,6 +31,8 @@ export interface WorkspaceInfo {
 }
 
 export type WorkspaceCreateReply = { error?: string; exists?: true };
+
+export type LoadedCommands = ActionsConfig & { snapshots: Partial<Record<FileLayer, LayerSnapshot>> };
 
 const api = {
   platform: process.platform,
@@ -55,10 +62,29 @@ const api = {
   restartSession: (projectId: string, id: number): Promise<{ resume?: string; parent?: number; remote?: RemoteInfo }> => ipcRenderer.invoke('session:restart', projectId, id),
   /** Вопрос по выделению форку сессии через её мод cyborg-ask. */
   sideAsk: (id: number, prompt: string): Promise<SideAnswer> => ipcRenderer.invoke('side:ask', id, prompt),
-  loadCommands: (): Promise<CommandsConfig> => ipcRenderer.invoke('commands:load'),
+  loadCommands: (): Promise<LoadedCommands> => ipcRenderer.invoke('commands:load'),
   saveCommands: (text: string, scope: CommandsScope): Promise<{ error?: string }> => ipcRenderer.invoke('commands:save', text, scope),
   loadPrompts: (): Promise<{ raw: unknown; problem?: string }> => ipcRenderer.invoke('prompts:load'),
-  saveButtons: (request: ButtonsSaveRequest): Promise<{ error?: string; issues?: ButtonIssue[] }> => ipcRenderer.invoke('buttons:save', request),
+  saveButtons: (request: ButtonsSaveRequest): Promise<ButtonsSaveReply> => ipcRenderer.invoke('buttons:save', request),
+  /** Одобрен ли каждый текст консольной команды; не больше 200 текстов за вызов. */
+  actionsApproved: (texts: string[]): Promise<boolean[]> => ipcRenderer.invoke('actions:approved', texts),
+  /** Системное меню строки дерева: выбранная подпись либо null. */
+  actionMenu: (req: MenuRequest): Promise<string | null> => ipcRenderer.invoke('actions:menu', req),
+  /** Запуск действия: в канал идут только поля RunRequest. */
+  runAction: (req: RunRequest): Promise<RunOutcome> =>
+    ipcRenderer.invoke('actions:run', {
+      place: req.place,
+      label: req.label,
+      ...(req.row ? { row: { root: req.row.root, rel: req.row.rel, kind: req.row.kind } } : {}),
+      ...(req.sessionId !== undefined ? { sessionId: req.sessionId } : {}),
+      ...(req.projectId !== undefined ? { projectId: req.projectId } : {}),
+    }),
+  actionJobs: (): Promise<JobView[]> => ipcRenderer.invoke('actions:jobs'),
+  stopAction: (id: number): Promise<void> => ipcRenderer.invoke('actions:stop', id),
+  closeAction: (id: number): Promise<void> => ipcRenderer.invoke('actions:close', id),
+  onActionJobs: (listener: (list: JobView[]) => void): void => void ipcRenderer.on('actions:jobs-changed', (_event, list: JobView[]) => listener(list)),
+  /** Ссылки сессии на задачу и MR для {task} и {pr}: сессии, чьё начало главный процесс не видел. */
+  setSessionRef: (ref: { id: number; task?: TaskRef; mr?: MrRef; jira?: { key: string } }): Promise<void> => ipcRenderer.invoke('actions:session-ref', ref),
   applyButtons: (request: unknown): Promise<{ error?: string }> => ipcRenderer.invoke('buttons:apply', request),
   undoButtons: (id: number): Promise<{ error?: string }> => ipcRenderer.invoke('buttons:undo', id),
   onButtonsChanged: (listener: (caller: number, notice: ButtonsNotice) => void): void => void ipcRenderer.on('buttons:changed', (_event, caller: number, notice: ButtonsNotice) => listener(caller, notice)),
@@ -74,7 +100,12 @@ const api = {
   openUrl: (url: string): Promise<void> => ipcRenderer.invoke('url:open', url),
   /** Глобальный CLAUDE.md в приложении системы по умолчанию; о неудаче сообщает главный процесс. */
   revealConfig: (kind: 'claude-md'): Promise<void> => ipcRenderer.invoke('config:reveal', kind),
-  createSession: (projectId: string, cwd: string, addDirs: string[], start?: SessionStart | { passport: { kind: 'probe' } | { kind: 'fix'; capability: string } }): Promise<number> =>
+  createSession: (
+    projectId: string,
+    cwd: string,
+    addDirs: string[],
+    start?: SessionStart | { passport: { kind: 'probe' } | { kind: 'fix'; capability: string } } | { action: { label: string; row: RowRef } },
+  ): Promise<number> =>
     ipcRenderer.invoke('session:create', projectId, cwd, addDirs, start),
   /** Удалённая сессия: либо {projectId, host, repo, branch, prompt?}, либо {projectId, handoff, repo} по передаче от сессии. */
   createRemoteSession: (request: { projectId: string; host?: string; repo: string; branch?: string; handoff?: string }): Promise<RemoteInfo> =>

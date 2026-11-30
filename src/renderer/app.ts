@@ -8,7 +8,11 @@ import type { Mr, MrIntent, MrListResult, MrRef } from '../main/mrs';
 import type { Task, TaskRef, TasksResult } from '../main/trackers';
 import { basename, byId, el } from './dom';
 import { ago } from './ago';
-import { acceptsDrop, dropIntoSession } from './drop-path';
+import { acceptsDrop, dropIntoSession, pastePaths } from './drop-path';
+import { bindTreeActions } from './tree-actions';
+import { initJobNotices } from './action-jobs';
+import { resolveActions, type ActionsView } from '../main/action-layers';
+import type { RowRef } from '../shared/actions';
 import { childSlot, moveItem } from './reorder';
 import { addRunButton } from './run-button';
 import { clickSelection, sessionsCount } from './selection';
@@ -145,7 +149,26 @@ const commandBars = new CommandBars({
   disableButton: (layer, label) => api.applyButtons({ op: 'disable', place: 'bar', label, layer, disabled: true }).then((reply) => (reply.error ? reply : (void reloadCommands(), reply))),
   menu: (anchor, label, items) => showPickMenu(anchor, label, items.map(([text, run]) => pickItem(text, undefined, run))),
   undoButtons: (id) => api.undoButtons(id).then((reply) => (void reloadCommands(), void reloadLaunchButtons(), void buttonsDialog.refresh(), reply)),
+  runAction: (req) => api.runAction(req),
+  reveal: (job) => jobNotices.reveal(job),
 });
+const jobNotices = initJobNotices(byId('action-jobs'), api);
+// Действующий набор действий: строится при каждой загрузке кнопок; до первой - только встроенные пункты дерева.
+let actionsView: ActionsView = resolveActions({ global: undefined, workspace: undefined, globalActions: undefined, workspaceActions: undefined }, mac);
+// Отказ действия дерева: строка под заголовком дерева, гаснет сама, как сообщение у полосы кнопок.
+const treeNotice = el('div', 'command-notice warn tree-notice');
+treeNotice.setAttribute('role', 'status');
+treeNotice.hidden = true;
+let treeNoticeTimer: number | undefined;
+function sayTree(text: string): void {
+  window.clearTimeout(treeNoticeTimer);
+  treeNotice.textContent = text;
+  treeNotice.hidden = false;
+  treeNoticeTimer = window.setTimeout(() => {
+    treeNotice.hidden = true;
+    treeNotice.textContent = '';
+  }, 8000);
+}
 
 let state: ProjectsState = { projects: [], lastProjectId: null };
 let workspaceFile: string | null = null;
@@ -855,7 +878,11 @@ function bindRemotePaste(term: Terminal, host: HTMLElement, paste: RemotePaste):
 
 type TrackerStart = { task: Task; button?: string } | { mr: Mr; intent: MrIntent } | { mr: Mr; button: string } | { jira: JiraIssue; button?: string };
 /** handoff - задача, переданная другой сессией через MCP Cyborg: её текст держит главный процесс. */
-type StartFrom = TrackerStart | { handoff: string; parent: Session } | { passport: { kind: 'probe' } | { kind: 'fix'; capability: string } };
+type StartFrom =
+  | TrackerStart
+  | { handoff: string; parent: Session }
+  | { passport: { kind: 'probe' } | { kind: 'fix'; capability: string } }
+  | { action: { label: string; row: RowRef } };
 
 const refOf = (x: MrRef): MrRef => ({ kind: x.kind, host: x.host, path: x.path, number: x.number });
 
@@ -893,6 +920,8 @@ async function createSessionView(owner: Project, repo: string, start?: StartFrom
         start &&
           ('passport' in start
             ? { passport: start.passport }
+            : 'action' in start
+            ? { action: start.action }
             : 'handoff' in start
             ? { handoff: start.handoff }
             : 'task' in start
@@ -987,6 +1016,12 @@ async function createSessionView(owner: Project, repo: string, start?: StartFrom
       focus: () => session.term.focus(),
     },
   };
+  if (session.task || session.mr || session.jira) {
+    // {task} и {pr} действий: главный процесс знает начало только у сессий, открытых здесь же из задачи или MR.
+    void api
+      .setSessionRef({ id, ...(session.task ? { task: refOf(session.task) } : {}), ...(session.mr ? { mr: refOf(session.mr) } : {}), ...(session.jira ? { jira: { key: session.jira.key } } : {}) })
+      .catch(() => undefined);
+  }
   container.append(commandBars.attach(session.command));
   stripTab.addEventListener('click', () => activateSession(session));
   claudeTab.addEventListener('click', () => showInner(session, null));
@@ -2187,8 +2222,42 @@ splitter.addEventListener('mousedown', (down) => {
 
 // Кнопки-команды живут в общем файле и в файле воркспейса: правка в них (редактором Cyborg или чужим) подхватывается без перезапуска (FR-12006).
 function reloadCommands(): Promise<void> {
-  return api.loadCommands().then((config) => commandBars.setConfig(config));
+  return api.loadCommands().then((config) => {
+    actionsView = resolveActions(config, mac);
+    commandBars.setConfig(config);
+  });
 }
+treeHeader.after(treeNotice);
+bindTreeActions(treeEl, {
+  mac,
+  view: () => actionsView,
+  ctx: () => (active ? { sessionId: active.id, projectId: active.project.id, remote: !!active.remote, exited: active.exited } : { projectId: project?.id ?? '' }),
+  api,
+  send: (text, submit) => {
+    const s = active;
+    if (!s || s.exited) return;
+    api.input(s.id, text);
+    // Enter отдельной записью, как у кнопок полосы: пакет «текст и Enter» TUI вправе принять за вставку.
+    if (submit) window.setTimeout(() => s.exited || api.input(s.id, '\r'), 150);
+  },
+  paste: (paths) => {
+    const s = active;
+    const text = pastePaths(paths);
+    if (s && !s.exited && text) s.term.paste(text);
+  },
+  newSession: async (root, start) => {
+    const owner = project;
+    if (!owner) return;
+    try {
+      await createSessionView(owner, root, { action: start.action });
+    } catch (error) {
+      throw new Error(ipcErrorText(error));
+    }
+  },
+  say: sayTree,
+  reveal: (job) => jobNotices.reveal(job),
+  rowAlive: (key) => [...treeEl.querySelectorAll<HTMLElement>('[role="treeitem"]')].some((row) => row.dataset.key === key),
+});
 window.addEventListener('focus', () => {
   void reloadCommands();
   void reloadLaunchButtons();

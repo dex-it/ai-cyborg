@@ -3,6 +3,10 @@
 import { applicable, BUILTIN_LABELS, type ActionRecord, type Gesture, type RowRef } from '../shared/actions';
 import { hotkeyMatches, parseHotkey, sameLabel } from '../main/commands';
 import type { ActionsView } from '../main/action-layers';
+import type { MenuRequest } from '../main/action-menu';
+import type { RunOutcome, RunRequest } from '../main/action-run';
+
+export type { MenuRequest, RunOutcome, RunRequest };
 
 export type ClickKind = { gesture: Gesture } | { plain: 'left' | 'middle' | 'right' };
 
@@ -84,27 +88,6 @@ export function decideKey(e: KeyLike, row: RowLike, view: Pick<ActionsView, 'rec
     return applicable(rec, row) ? { run: rec.label } : { pass: true };
   }
   return { pass: true };
-}
-
-/** Ответ главного процесса на запуск (actions:run). */
-export type RunOutcome =
-  | { agent: { text: string; submit: boolean } }
-  | { started: 'terminal' }
-  | { started: 'job'; id: number }
-  | { cancelled: true }
-  | { refuse: string; job?: number };
-
-export interface MenuRequest {
-  row: RowRef;
-  sessionId?: number;
-  projectId: string;
-}
-export interface RunRequest {
-  place: 'bar' | 'tree';
-  label: string;
-  row?: RowRef;
-  sessionId?: number;
-  projectId?: string;
 }
 
 /** Каналы окна, которыми пользуется дерево: та же форма, что у window.cyborg. */
