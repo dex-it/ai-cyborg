@@ -774,6 +774,16 @@ const linkOpeners: LinkOpeners = { openPath: (path) => void api.openPath(path), 
 
 let lastUserAt = -Infinity;
 for (const type of ['keydown', 'pointerup'] as const) window.addEventListener(type, () => (lastUserAt = performance.now()), true);
+// На Linux средняя кнопка над вкладкой или кнопкой вставляла бы выделение X11 в терминал с фокусом.
+window.addEventListener(
+  'mouseup',
+  (event) => {
+    if (event.button !== 1) return;
+    if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable], .xterm, .monaco-editor')) return;
+    event.preventDefault();
+  },
+  true,
+);
 /** Последнее нажатие пробела человеком в терминале вкладки: без него процесс хоста запись не начнёт. */
 let lastSpace = { id: -1, at: -Infinity };
 const SPACE_FRESH_MS = 2_000;
