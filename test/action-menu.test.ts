@@ -19,13 +19,14 @@ const consoleRec = (over: Partial<ActionRecord> = {}): ActionRecord => ({
 });
 const view = (records: ActionRecord[]): ActionsView => ({ bar: [], tree: [], records, issues: [], problems: [] });
 
-interface Setup { records?: ActionRecord[]; session?: SessionInfo; existing?: string[]; runnable?: boolean; pick?: string | null; roots?: string[] }
+interface Setup { records?: ActionRecord[]; session?: SessionInfo; existing?: string[]; runnable?: boolean; pick?: string | null; roots?: string[]; onBranch?: (root: string) => void }
 const open = async (req: MenuRequest, s: Setup = {}) => {
   const existing = new Set(s.existing ?? [treeValues(req.row).path]);
   const shown: MenuItem[][] = [];
-  const ctx: ValueCtx = { projectId: 'p', place: 'tree', row: req.row, roots: s.roots ?? [ROOT], session: s.session };
+  // Контекст без строки, как у actionCtx главного процесса: строку в него кладёт само меню.
+  const ctx: ValueCtx = { projectId: 'p', place: 'tree', roots: s.roots ?? [ROOT], session: s.session };
   const ports: ValuePorts = {
-    branch: async () => 'main',
+    branch: async (root: string) => { s.onBranch?.(root); return 'main'; },
     prs: async () => ({ mrs: [], enabled: { github: true, gitlab: false } }) as unknown as MrListResult,
     allows: async () => true,
     exists: async (p: string) => existing.has(p),
@@ -97,6 +98,27 @@ describe('action-menu', () => {
     const it = byLabel(items, 'К задаче')!;
     assert.equal(it.enabled, false);
     assert.match(it.text, / - нет значения \{task\}/);
+  });
+
+  it('подстановки пути берутся из строки меню: пункт с {root} у корня и с {path} у файла включены', async () => {
+    const pull = consoleRec({ label: 'Обновить', text: 'git -C {root} pull --ff-only', applies: 'root' });
+    const check = agent({ label: 'Проверить', text: 'проверь {path} в {dir}' });
+    const atRoot = await open({ row: rootRow, projectId: 'p' }, { records: [pull, check], session: session() });
+    const atFile = await open({ row: file('src/a.ts'), projectId: 'p' }, { records: [check], session: session() });
+    for (const it of [byLabel(atRoot.items, 'Обновить')!, byLabel(atRoot.items, 'Проверить')!, byLabel(atFile.items, 'Проверить')!]) {
+      assert.equal(it.enabled, true, it.text);
+      assert.equal(it.text.includes(' - '), false, it.text);
+    }
+  });
+
+  it('строка вне корней проекта в контекст не попадает: пункт с {root} выключен причиной сверки, git по её корню не зовётся', async () => {
+    const pull = consoleRec({ label: 'Обновить', text: 'git -C {root} pull --ff-only {branch}', applies: 'root' });
+    const branches: string[] = [];
+    const { items } = await open({ row: { root: '/elsewhere', rel: '.', kind: 'root' }, projectId: 'p' }, { records: [pull], session: session(), onBranch: (root) => branches.push(root) });
+    const it = byLabel(items, 'Обновить')!;
+    assert.equal(it.enabled, false);
+    assert.match(it.text, / - путь вне корней проекта$/);
+    assert.deepEqual(branches, []);
   });
 
   it('ST-22001 AC-13: нет применимых записей - одно выключенное «Нет действий»', async () => {
