@@ -1,6 +1,6 @@
 import { applicable, BUILTIN_LABELS, gestureLabel, type ActionRecord, type RowRef } from '../shared/actions';
 import type { ActionsView } from './action-layers';
-import { staticReason, treeValues, type ValueCtx, type ValuePorts } from './action-values';
+import { checkRowPath, staticReason, treeValues, type ValueCtx, type ValuePorts } from './action-values';
 
 /** Запрос меню от окна: строка дерева и контекст сессии либо проекта (окно передаёт только их, NFR-22002). */
 export interface MenuRequest {
@@ -69,12 +69,14 @@ function parseMenuRequest(req: unknown): MenuRequest {
 export async function openMenu(req: unknown, deps: MenuDeps): Promise<string | null> {
   const menu = parseMenuRequest(req);
   const row = menu.row;
-  // Контекст главного процесса строки не знает, а подстановки пути и проверка файла на диске берут её из ctx.row.
-  const ctx: ValueCtx = { ...(await deps.ctx(menu)), row };
+  const base = await deps.ctx(menu);
+  // Строка пришла из окна: в контекст (подстановки пути, git и диск) она попадает после той же сверки корня, что и при запуске.
+  const outside = await checkRowPath(row, base.roots, base.session?.remote === true, deps.ports, base.session?.cwd);
+  const ctx: ValueCtx = outside ? base : { ...base, row };
   const name = treeValues(row).name;
   const records = deps.view().records.filter((r) => r.place === 'tree' && applicable(r, { kind: row.kind, name }));
   const reasons = new Map<string, string | null>();
-  await Promise.all(records.map(async (r) => reasons.set(r.label, await staticReason(r, ctx, deps.ports))));
+  await Promise.all(records.map(async (r) => reasons.set(r.label, outside && r.kind !== 'builtin' ? outside : await staticReason(r, ctx, deps.ports))));
   // Единственная проверка на диск в меню - запускаемость; отсутствующий или удалённый файл пункт не скрывает (D-58).
   const hasRun = records.some((r) => r.kind === 'builtin' && r.label === BUILTIN_LABELS.run);
   let runnable = false;

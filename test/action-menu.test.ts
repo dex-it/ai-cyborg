@@ -19,14 +19,14 @@ const consoleRec = (over: Partial<ActionRecord> = {}): ActionRecord => ({
 });
 const view = (records: ActionRecord[]): ActionsView => ({ bar: [], tree: [], records, issues: [], problems: [] });
 
-interface Setup { records?: ActionRecord[]; session?: SessionInfo; existing?: string[]; runnable?: boolean; pick?: string | null; roots?: string[] }
+interface Setup { records?: ActionRecord[]; session?: SessionInfo; existing?: string[]; runnable?: boolean; pick?: string | null; roots?: string[]; onBranch?: (root: string) => void }
 const open = async (req: MenuRequest, s: Setup = {}) => {
   const existing = new Set(s.existing ?? [treeValues(req.row).path]);
   const shown: MenuItem[][] = [];
   // Контекст без строки, как у actionCtx главного процесса: строку в него кладёт само меню.
   const ctx: ValueCtx = { projectId: 'p', place: 'tree', roots: s.roots ?? [ROOT], session: s.session };
   const ports: ValuePorts = {
-    branch: async () => 'main',
+    branch: async (root: string) => { s.onBranch?.(root); return 'main'; },
     prs: async () => ({ mrs: [], enabled: { github: true, gitlab: false } }) as unknown as MrListResult,
     allows: async () => true,
     exists: async (p: string) => existing.has(p),
@@ -109,6 +109,16 @@ describe('action-menu', () => {
       assert.equal(it.enabled, true, it.text);
       assert.equal(it.text.includes(' - '), false, it.text);
     }
+  });
+
+  it('строка вне корней проекта в контекст не попадает: пункт с {root} выключен причиной сверки, git по её корню не зовётся', async () => {
+    const pull = consoleRec({ label: 'Обновить', text: 'git -C {root} pull --ff-only {branch}', applies: 'root' });
+    const branches: string[] = [];
+    const { items } = await open({ row: { root: '/elsewhere', rel: '.', kind: 'root' }, projectId: 'p' }, { records: [pull], session: session(), onBranch: (root) => branches.push(root) });
+    const it = byLabel(items, 'Обновить')!;
+    assert.equal(it.enabled, false);
+    assert.match(it.text, / - путь вне корней проекта$/);
+    assert.deepEqual(branches, []);
   });
 
   it('ST-22001 AC-13: нет применимых записей - одно выключенное «Нет действий»', async () => {
