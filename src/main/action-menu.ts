@@ -69,7 +69,8 @@ function parseMenuRequest(req: unknown): MenuRequest {
 export async function openMenu(req: unknown, deps: MenuDeps): Promise<string | null> {
   const menu = parseMenuRequest(req);
   const row = menu.row;
-  const ctx = await deps.ctx(menu);
+  // Контекст главного процесса строки не знает, а подстановки пути и проверка файла на диске берут её из ctx.row.
+  const ctx: ValueCtx = { ...(await deps.ctx(menu)), row };
   const name = treeValues(row).name;
   const records = deps.view().records.filter((r) => r.place === 'tree' && applicable(r, { kind: row.kind, name }));
   const reasons = new Map<string, string | null>();

@@ -23,7 +23,8 @@ interface Setup { records?: ActionRecord[]; session?: SessionInfo; existing?: st
 const open = async (req: MenuRequest, s: Setup = {}) => {
   const existing = new Set(s.existing ?? [treeValues(req.row).path]);
   const shown: MenuItem[][] = [];
-  const ctx: ValueCtx = { projectId: 'p', place: 'tree', row: req.row, roots: s.roots ?? [ROOT], session: s.session };
+  // Контекст без строки, как у actionCtx главного процесса: строку в него кладёт само меню.
+  const ctx: ValueCtx = { projectId: 'p', place: 'tree', roots: s.roots ?? [ROOT], session: s.session };
   const ports: ValuePorts = {
     branch: async () => 'main',
     prs: async () => ({ mrs: [], enabled: { github: true, gitlab: false } }) as unknown as MrListResult,
@@ -97,6 +98,17 @@ describe('action-menu', () => {
     const it = byLabel(items, 'К задаче')!;
     assert.equal(it.enabled, false);
     assert.match(it.text, / - нет значения \{task\}/);
+  });
+
+  it('подстановки пути берутся из строки меню: пункт с {root} у корня и с {path} у файла включены', async () => {
+    const pull = consoleRec({ label: 'Обновить', text: 'git -C {root} pull --ff-only', applies: 'root' });
+    const check = agent({ label: 'Проверить', text: 'проверь {path} в {dir}' });
+    const atRoot = await open({ row: rootRow, projectId: 'p' }, { records: [pull, check], session: session() });
+    const atFile = await open({ row: file('src/a.ts'), projectId: 'p' }, { records: [check], session: session() });
+    for (const it of [byLabel(atRoot.items, 'Обновить')!, byLabel(atRoot.items, 'Проверить')!, byLabel(atFile.items, 'Проверить')!]) {
+      assert.equal(it.enabled, true, it.text);
+      assert.equal(it.text.includes(' - '), false, it.text);
+    }
   });
 
   it('ST-22001 AC-13: нет применимых записей - одно выключенное «Нет действий»', async () => {
