@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { DEFAULT_LIMITS, type Auth, type GitCred, type MirrorFile, type Msg, type RepoSpec, type Vars } from '../../agentd/protocol';
-import type { EnvPort } from '../child-env';
+import { localValue, NO_OVERLAY, type EnvPort } from '../child-env';
 import type { ModelChoice } from '../claude-args';
 import { cleanMessage } from '../clean-text';
 import { lowSpace, readHostDisk, readPurge, type HostDisk, type PurgeResult } from '../../shared/host-disk';
@@ -15,6 +15,7 @@ import { marketplaceUrl, type ClaudeMirror } from './claude-config';
 import type { AgentdBundle } from './install';
 import { CLAUDE_TOKEN_ENV } from './auth';
 import { HostLink, realTimers, type Timers } from './host-link';
+import { CLAUDE_LOGIN_MISSING } from './preflight';
 import { hostCloneUrl, readSearchReply, type RemoteCreateArgs, type RemoteFsOp } from './remote-args';
 import type { SearchReply, SearchRequest } from '../../shared/search-pattern';
 import type { SshTransport } from './ssh';
@@ -43,7 +44,7 @@ export interface RemoteDeps {
   gitAuth?: (urls: string[]) => Promise<GitCred[]>;
   /** Токен claude setup-token для входа агента. */
   claudeToken?: () => string | null;
-  /** Управляемое окружение (окно «Окружение»): уходит на хост с запуском и пробуждением; выбранный CLAUDE_CODE_OAUTH_TOKEN заменяет сохранённый токен, снятый - убирает его. */
+  /** Управляемое окружение (окно «Окружение»): уходит на хост с запуском и пробуждением; CLAUDE_CODE_OAUTH_TOKEN хост получает отсюда, только когда во «Входе Claude» токена нет. */
   env?: EnvPort;
   /** Настройка Claude оператора для хоста: собирается на каждый запуск, на хост уходит при смене хэша. */
   mirror?: () => Promise<ClaudeMirror | null>;
@@ -297,22 +298,21 @@ export class RemoteSessions implements RemoteToolsPort {
     return { git, ...(primary ? { primary } : {}), ...(claude ? { claude } : {}) };
   }
 
-  /** Токен входа агента: выбранный в «Окружении» заменяет сохранённый, снятый - убирает; нетронутый - сохранённый. */
+  /** Токен входа агента: сохранённый во «Входе Claude», без него - тот, что получают локальные процессы. */
   private claude(): string | null {
-    const overlay = this.deps.env?.overlay();
-    if (overlay?.unset.has(CLAUDE_TOKEN_ENV)) return null;
-    return overlay?.set.get(CLAUDE_TOKEN_ENV) ?? this.deps.claudeToken?.() ?? null;
+    return this.deps.claudeToken?.() ?? localValue(this.deps.env?.overlay() ?? NO_OVERLAY, CLAUDE_TOKEN_ENV) ?? null;
   }
 
   /** Без токена агенту нужен вход на самом хосте: проверка при подключении могла пройти с прежним токеном. */
   private requireLogin(link: HostLink): void {
-    if (!this.claude() && !link.claudeLoggedIn) throw new Error('claude на хосте не залогинен, а токен входа для хостов снят: выполните на хосте claude auth login либо выберите CLAUDE_CODE_OAUTH_TOKEN в «Окружении»');
+    if (!this.claude() && !link.claudeLoggedIn) throw new Error(CLAUDE_LOGIN_MISSING);
   }
 
-  /** Управляемое окружение для процессов сессии на хосте; демон держит его в памяти. */
+  /** Управляемое окружение для процессов сессии на хосте; демон держит его в памяти. Токен входа идёт только через auth. */
   private vars(): Vars {
     const overlay = this.deps.env?.overlay();
-    return { set: Object.fromEntries(overlay?.set ?? []), unset: [...(overlay?.unset ?? [])] };
+    const set = Object.fromEntries([...(overlay?.set ?? [])].filter(([name]) => name !== CLAUDE_TOKEN_ENV));
+    return { set, unset: [...(overlay?.unset ?? [])].filter((name) => name !== CLAUDE_TOKEN_ENV) };
   }
 
   private varNotes(link: HostLink, vars: Vars): string[] {
