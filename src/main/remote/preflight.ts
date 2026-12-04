@@ -24,6 +24,8 @@ echo "auth=$(claude auth status --json 2>/dev/null </dev/null | tr -d '\\n')"
 echo "agentd=$(ls "$HOME/.cyborg/agentd" 2>/dev/null | tr '\\n' ' ')"
 `;
 
+export const CLAUDE_LOGIN_MISSING = 'claude на хосте не залогинен: выполните на хосте claude auth login, задайте токен в «Воркспейс → Хосты…», вкладка «Вход Claude», либо выберите CLAUDE_CODE_OAUTH_TOKEN в «Окружении»';
+
 /** Разбор вывода проверочного скрипта хоста (строки key=value): называет всё недостающее за один раз; с токеном Claude вход на хосте не нужен. */
 export function parsePreflight(output: string, claudeToken = false): PreflightResult {
   const kv = new Map<string, string>();
@@ -48,6 +50,6 @@ export function parsePreflight(output: string, claudeToken = false): PreflightRe
   } catch {
     loggedIn = false;
   }
-  if (!loggedIn && !claudeToken) return { missing: ['claude на хосте не залогинен: выполните на хосте claude auth login либо задайте токен в «Воркспейс → Хосты…», вкладка «Вход Claude»'] };
+  if (!loggedIn && !claudeToken) return { missing: [CLAUDE_LOGIN_MISSING] };
   return { home: home as string, installed: (kv.get('agentd') ?? '').split(/\s+/).filter(Boolean), tools: { gh: !!kv.get('gh'), glab: !!kv.get('glab') }, loggedIn };
 }

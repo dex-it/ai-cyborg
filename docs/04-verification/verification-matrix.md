@@ -245,7 +245,7 @@ date: 2026-10-26
 | FR-21005 | Терминал «Запустить» получает окружение файлом, значения не попадают в аргументы | 21-managed-env | автотест | `test/run-file.test.ts` |
 | FR-21006 | Открытие адреса и файла системной программой с управляемым окружением | 21-managed-env | автотест | `test/env-spawn.test.ts` |
 | FR-21007 | Сессии на хостах SSH получают переменные при запуске и пробуждении, значения - только в памяти демона | 21-managed-env | автотест | `test/agentd.test.ts`, `test/remote-link.test.ts` |
-| FR-21008 | Токен входа Claude на хостах из управляемого окружения | 21-managed-env | автотест | `test/remote-link.test.ts` |
+| FR-21008 | Токен входа Claude на хостах: «Вход Claude», без него - токен локальных процессов | 21-managed-env | автотест | `test/remote-link.test.ts` |
 | FR-21009 | Вычисление выражения: момент, окружение запуска и значение | 21-managed-env | автотест | `test/env-eval.test.ts`, `test/managed-env.test.ts` |
 | FR-21010 | Неудача, таймаут и отмена вычисления | 21-managed-env | автотест | `test/env-eval.test.ts`, `test/managed-env.test.ts`, `test/env-expr-secret-leak.test.ts` |
 | FR-21011 | Последнее действие над переменной побеждает | 21-managed-env | автотест | `test/managed-env.test.ts` |

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import { Daemon } from '../src/agentd/daemon';
 import { SLEEP_IDLE_MS, type Msg } from '../src/agentd/protocol';
 import { bundleOf, installScript } from '../src/main/remote/install';
@@ -1208,49 +1208,79 @@ describe('удалённые сессии и окружение Cyborg', () => {
       ssh.preflight = (home) => `home=${home}\nuname=Linux\nnode=v20.1.0\ngit=/usr/bin/git\nclaude=/usr/bin/claude\nscript=/usr/bin/script\nauth={"loggedIn":false}\nagentd=${ssh.installed.join(' ')}\n`;
     };
 
-    it('выбранный заменяет сохранённый, и демон отдаёт агенту его', async (t) => {
+    const inherit = (t: TestContext, value: string): void => {
+      process.env[token] = value;
+      t.after(() => void delete process.env[token]);
+    };
+    const noToken = (msg: any): boolean => !(token in msg.vars.set) && !msg.vars.unset.includes(token);
+
+    it('сохранённый во «Входе Claude» сильнее выбранного в «Окружении»; переменная на хост не уходит отдельно', async (t) => {
       const { r, ssh } = world(t);
       loggedOut(ssh);
       const { env } = managed(t, [lit(token, 'sk-ant-oat01-SELECTED')]);
       await side(t, ssh, { deps: { env, claudeToken: () => 'sk-ant-oat01-SAVED' } }).remote.create(project, human, { origin: 'human' });
-      assert.equal(spawnOf(ssh).auth.claude, 'sk-ant-oat01-SELECTED');
-      await until(() => r.spawned.length === 1);
-      assert.equal(r.spawned[0].env[token], 'sk-ant-oat01-SELECTED');
-    });
-
-    it('не тронутый - сохранённый', async (t) => {
-      const { r, ssh } = world(t);
-      const { env } = managed(t, [{ name: token, candidates: [literal(1, 'sk-ant-oat01-SELECTED')] }]);
-      await side(t, ssh, { deps: { env, claudeToken: () => 'sk-ant-oat01-SAVED' } }).remote.create(project, human, { origin: 'human' });
       assert.equal(spawnOf(ssh).auth.claude, 'sk-ant-oat01-SAVED');
+      assert.ok(noToken(spawnOf(ssh)));
       await until(() => r.spawned.length === 1);
       assert.equal(r.spawned[0].env[token], 'sk-ant-oat01-SAVED');
     });
 
-    it('снятый: токена агенту нет, а хост без входа отвергается при подключении', async (t) => {
+    it('без сохранённого - выбранный в «Окружении»', async (t) => {
+      const { r, ssh } = world(t);
+      loggedOut(ssh);
+      const { env } = managed(t, [lit(token, 'sk-ant-oat01-SELECTED')]);
+      await side(t, ssh, { deps: { env, claudeToken: () => null } }).remote.create(project, human, { origin: 'human' });
+      assert.equal(spawnOf(ssh).auth.claude, 'sk-ant-oat01-SELECTED');
+      assert.ok(noToken(spawnOf(ssh)));
+      await until(() => r.spawned.length === 1);
+      assert.equal(r.spawned[0].env[token], 'sk-ant-oat01-SELECTED');
+    });
+
+    it('без сохранённого и выбора - унаследованный Cyborg', async (t) => {
       const { ssh } = world(t);
       loggedOut(ssh);
+      inherit(t, 'sk-ant-oat01-INHERITED');
+      const { env } = managed(t, [{ name: token, candidates: [literal(1, 'sk-ant-oat01-SELECTED')] }]);
+      await side(t, ssh, { deps: { env, claudeToken: () => null } }).remote.create(project, human, { origin: 'human' });
+      assert.equal(spawnOf(ssh).auth.claude, 'sk-ant-oat01-INHERITED');
+    });
+
+    it('снятый не мешает сохранённому: агент на хосте без входа получает его', async (t) => {
+      const { r, ssh } = world(t);
+      loggedOut(ssh);
       const { env } = managed(t, [unsetDef(token)]);
-      const a = side(t, ssh, { deps: { env, claudeToken: () => 'sk-ant-oat01-SAVED' } });
-      await assert.rejects(a.remote.create(project, human, { origin: 'human' }), /не залогинен/);
+      await side(t, ssh, { deps: { env, claudeToken: () => 'sk-ant-oat01-SAVED' } }).remote.create(project, human, { origin: 'human' });
+      assert.equal(spawnOf(ssh).auth.claude, 'sk-ant-oat01-SAVED');
+      assert.ok(noToken(spawnOf(ssh)));
+      await until(() => r.spawned.length === 1);
+      assert.equal(r.spawned[0].env[token], 'sk-ant-oat01-SAVED');
+    });
+
+    it('снятый без сохранённого прячет и унаследованный: хост без входа отвергается при подключении с отсылкой ко «Входу Claude»', async (t) => {
+      const { ssh } = world(t);
+      loggedOut(ssh);
+      inherit(t, 'sk-ant-oat01-INHERITED');
+      const { env } = managed(t, [unsetDef(token)]);
+      const a = side(t, ssh, { deps: { env, claudeToken: () => null } });
+      await assert.rejects(a.remote.create(project, human, { origin: 'human' }), /не залогинен: .*вкладка «Вход Claude»/);
       assert.equal(ssh.seen.some((m) => m.type === 'spawn'), false);
     });
 
-    it('снятый на хосте, где проверка прошла с прежним токеном: создание отвергнуто, сессия в менеджере не осталась', async (t) => {
+    it('сохранённый очищен на хосте, проверенном с ним: создание отвергнуто, сессия в менеджере не осталась', async (t) => {
       const { ssh } = world(t);
       loggedOut(ssh);
-      const { env } = managed(t, [{ name: token, candidates: [literal(1, 'sk-ant-oat01-SELECTED')], choice: selected(1) }]);
-      const a = side(t, ssh, { deps: { env, claudeToken: () => null } });
+      let saved: string | null = 'sk-ant-oat01-SAVED';
+      const a = side(t, ssh, { deps: { claudeToken: () => saved } });
       await a.remote.create(project, human, { origin: 'human' });
-      env.unset(token);
-      await assert.rejects(a.remote.create(project, human, { origin: 'human' }), /токен входа для хостов снят/);
+      saved = null;
+      await assert.rejects(a.remote.create(project, human, { origin: 'human' }), /не залогинен: .*вкладка «Вход Claude»/);
       assert.equal(ssh.seen.filter((m) => m.type === 'spawn').length, 1);
     });
 
-    it('снятый на хосте, где claude залогинен сам: сессия создаётся без токена', async (t) => {
+    it('без токена на хосте, где claude залогинен сам: сессия создаётся без токена', async (t) => {
       const { r, ssh } = world(t);
       const { env } = managed(t, [unsetDef(token)]);
-      await side(t, ssh, { deps: { env, claudeToken: () => 'sk-ant-oat01-SAVED' } }).remote.create(project, human, { origin: 'human' });
+      await side(t, ssh, { deps: { env, claudeToken: () => null } }).remote.create(project, human, { origin: 'human' });
       assert.equal(spawnOf(ssh).auth.claude, undefined);
       await until(() => r.spawned.length === 1);
       assert.equal(token in r.spawned[0].env, false);

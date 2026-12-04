@@ -683,7 +683,7 @@ describe('имена и пометки', () => {
     const configNote = ownNotes('CLAUDE_CONFIG_DIR')[0];
     for (const reader of ['«Расширения»', 'зеркало', 'память', 'CLAUDE.md']) assert.ok(configNote.includes(reader), `заметка не называет чтение: ${reader}`);
     assert.match(configNote, /при запуске Cyborg/);
-    assert.match(ownNotes('CLAUDE_CODE_OAUTH_TOKEN')[0], /заменяет токен/);
+    assert.match(ownNotes('CLAUDE_CODE_OAUTH_TOKEN')[0], /действует, только когда .*«Вход Claude», токен не задан/);
     assert.deepEqual(ownNotes('ENVT_PLAIN'), []);
   });
 });

@@ -55,6 +55,11 @@ export const envReady = (): Promise<void> => provider.ready();
 
 export const currentOverlay = (): Overlay => provider.overlay();
 
+/** Значение имени у локальных процессов при этом выборе: выбранное, иначе унаследованное; снятое - undefined. */
+export function localValue(overlay: Overlay, name: string): string | undefined {
+  return overlay.set.get(name) ?? (overlay.unset.has(name) ? undefined : process.env[name]);
+}
+
 /** Окружение процесса, который запускается сейчас; вызывающий уже дождался envReady(). process.env не меняется никогда. */
 export function childEnvNow(own?: Own): Record<string, string> {
   return composeEnv(process.env, provider.overlay(), own);
