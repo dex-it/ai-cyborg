@@ -235,14 +235,14 @@
       <form method="dialog">
         <h2 id="buttons-dialog-title">Кнопки</h2>
         <div class="commands-scopes" role="group" aria-label="Слой кнопок">
-          <button type="button" id="buttons-layer-global" class="search-toggle" aria-pressed="false">Все воркспейсы</button>
-          <button type="button" id="buttons-layer-workspace" class="search-toggle" aria-pressed="true">Этот воркспейс</button>
+          <button type="button" id="buttons-layer-global" class="search-toggle" aria-pressed="false">Все проекты</button>
+          <button type="button" id="buttons-layer-workspace" class="search-toggle" aria-pressed="true">Проект</button>
         </div>
         <p class="hint">
-          Встроенные кнопки, общие для всех воркспейсов (файлы <code>commands.json</code> и <code>prompts.json</code>) и кнопки этого воркспейса. Слой воркспейса
+          Встроенные кнопки, общие для всех проектов (файл <code>config.json</code> в каталоге данных Cyborg) и кнопки проекта (файл <code>.cyborg/project.json</code> главного репозитория, его коммитите вы сами). Слой проекта
           меняет у нижней кнопки только отдельные поля: остальные берутся снизу, и правка снизу доходит сюда. Сочетание клавиш у верхней кнопки забирается у
-          нижней без ошибки. Кнопки запуска сессий (MR, задачи, Jira) правятся только во всех воркспейсах. Пункты дерева и консольные команды лежат в своём файле
-          слоя (<code>actions.json</code>); консольная команда запускается без вопроса, только когда её текст одобрен.
+          нижней без ошибки. Кнопки запуска сессий (MR, задачи, Jira) правятся только во всех проектах. Пункты дерева и консольные команды лежат в том же файле
+          слоя (раздел <code>actions</code>); консольная команда запускается без вопроса, только когда её текст одобрен.
         </p>
         <div class="buttons-body">
           <div id="buttons-list"></div>

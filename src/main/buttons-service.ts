@@ -72,7 +72,7 @@ export interface ButtonsSaveReply {
 export interface ButtonsDeps {
   commands: { read(): { raw: unknown; problem?: string }; saveCommands(commands: unknown[]): void };
   prompts: { read(): { raw: unknown; problem?: string }; savePrompts(prompts: Record<string, unknown>): void };
-  /** Воркспейс этого экземпляра: нет файла - слой воркспейса недоступен. */
+  /** Текущий проект: проектов нет - слой проекта недоступен. */
   workspace(): { open: boolean; name: string | null; load(): unknown; save(commands: unknown[]): void };
   mac: boolean;
   announce?(caller: number, notice: ButtonsNotice): void;
@@ -98,7 +98,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const norm = (value: unknown): string => canonicalJson(value ?? null) ?? 'null';
 const messageOf = (issues: ButtonIssue[]): string => issues.map((i) => i.message).join('\n');
 const labelAt = (entries: readonly unknown[], label: string): number => entries.findIndex((e) => isRecord(e) && typeof e.label === 'string' && sameLabel(e.label, label));
-const NOT_OPEN = 'Воркспейс не открыт';
+const NOT_OPEN = 'Проект не выбран';
 const ORIGIN = { builtin: 'builtin', global: 'all', workspace: 'workspace' } as const;
 
 // Кнопка от инструмента остаётся надолго: ведущий «#» судится строже предложений модели, по образцу validateSend.
@@ -195,7 +195,7 @@ export class ButtonsService {
     if (!isRecord(request) || !Array.isArray(request.commands) || !isRecord(request.base)) return { error: 'Некорректный запрос кнопок' };
     const { scope, commands, prompts, base } = request;
     if (scope !== 'global' && scope !== 'workspace') return { error: 'Неизвестный набор кнопок' };
-    if (scope === 'workspace' && prompts !== undefined) return { error: 'Кнопки запуска сессий правятся только во всех воркспейсах' };
+    if (scope === 'workspace' && prompts !== undefined) return { error: 'Кнопки запуска сессий правятся только во всех проектах' };
     if (prompts !== undefined && !isRecord(prompts)) return { error: 'Некорректный текст промптов' };
     if (this.deps.actions) {
       const own = request.actions;
@@ -401,7 +401,7 @@ export class ButtonsService {
     const lostBefore = new Set(all.filter((r) => r.hotkeyLostTo).map((r) => r.label));
     const took = row && !row.disabled ? (row.hotkeyTakenFrom ?? []).filter((l) => !lostBefore.has(l)) : [];
     const hotkey = row && !row.disabled && !row.hotkeyLostTo ? row.hotkey : undefined;
-    const where = layer === 'global' ? 'во всех воркспейсах' : 'в этом воркспейсе';
+    const where = layer === 'global' ? 'во всех проектах' : 'в этом проекте';
     const verbText = { added: 'добавлена', changed: 'изменена', disabled: 'выключена', enabled: 'включена' }[verb];
     if (took.length) notes = [...notes, `сочетание ${hotkey} забрано у ${took.map((l) => `«${l}»`).join(', ')}`];
     return {
@@ -420,7 +420,7 @@ export class ButtonsService {
       if (fields.some((f) => f !== 'text' && f !== 'description')) refuse(field, 'у кнопок запуска сбрасываются text и description');
       return fields as ('text' | 'description')[];
     };
-    if (call.layer !== 'all') refuse('layer', 'кнопки MR, задачи и Jira бывают только во всех воркспейсах: скажи это человеку и повтори с layer: "all"');
+    if (call.layer !== 'all') refuse('layer', 'кнопки MR, задачи и Jira бывают только во всех проектах: скажи это человеку и повтори с layer: "all"');
     for (const f of ['submit', 'hotkey'] as const) if (call[f] !== undefined) refuse(f, 'у кнопок запуска сессий этого поля нет');
     const lp = place as LaunchPlace;
     const builtin = BUILTIN_LAUNCH[lp].find((b) => sameLabel(b.label, label));
@@ -481,7 +481,7 @@ export class ButtonsService {
     const finalKey = key.includes(':') ? `${place}:${finalLabel}` : key;
     const undo = this.remember({ file: 'prompts', layer: 'global', key: finalKey, ...(finalKey !== key ? { oldKey: key } : {}), before: read(prompts.raw, key), after: read(wanted, finalKey), beforeIndex: key.includes(':') ? Math.max(0, (isRecord(prompts.raw) && Array.isArray(prompts.raw.buttons) ? prompts.raw.buttons : []).findIndex((item) => isRecord(item) && item.place === key.split(':')[0] && typeof item.label === 'string' && sameLabel(item.label, key.split(':').slice(1).join(':')))) : 0, done: false });
     const verbText = { added: 'добавлена', changed: 'изменена', disabled: 'выключена', enabled: 'включена' }[verb];
-    return { message: `Кнопка запуска «${finalLabel}» ${verbText} во всех воркспейсах.`, notice: { verb, place, label: finalLabel, undo, layer: 'all' } };
+    return { message: `Кнопка запуска «${finalLabel}» ${verbText} во всех проектах.`, notice: { verb, place, label: finalLabel, undo, layer: 'all' } };
   }
 
 
@@ -513,10 +513,11 @@ export class ButtonsService {
     store.saveLayer(layer, splitLayer(compactActions(entries, ctx.belowBar, this.deps.mac), ctx.below), base);
   }
 
-  /** «Сохранить» одобряет действующие шаблоны консольных записей сохранённого слоя (FR-22017); сбой записи одобрений - false. */
-  private approveLayer(store: NonNullable<ButtonsDeps['actions']>, layer: FileLayer): boolean {
+  /** «Сохранить» одобряет действующие шаблоны консольных записей сохранённого слоя (FR-22017); слой проекта приходит из репозитория, поэтому в нём - только тексты, которых до сохранения не было. Сбой записи одобрений - false. */
+  private approveLayer(store: NonNullable<ButtonsDeps['actions']>, layer: FileLayer, before: ReadonlySet<string>): boolean {
     if (!this.deps.approvals) return true;
-    return this.deps.approvals.approve(approvalTexts(this.actionsState(store.load()), layer));
+    const texts = approvalTexts(this.actionsState(store.load()), layer);
+    return this.deps.approvals.approve(layer === 'workspace' ? texts.filter((t) => !before.has(t)) : texts);
   }
 
   /** base: { actions } - снимок обоих файлов из окна; { commands } - прежний запрос без своего файла; null - сверки нет (текст из редактора). */
@@ -534,6 +535,7 @@ export class ButtonsService {
     const loaded = this.loadActions(store, scope);
     if ('error' in loaded) return loaded;
     const { config } = loaded;
+    const before = new Set(approvalTexts(loaded.state, scope));
     if (base !== null && 'commands' in base && norm(config[scope]) !== norm(base.commands)) return { error: CHANGED };
     const wantPrompts = prompts !== undefined ? compactPrompts(prompts) : undefined;
     const current = this.deps.prompts.read();
@@ -557,7 +559,7 @@ export class ButtonsService {
       if (promptsChanged) this.deps.prompts.savePrompts(wantPrompts as Record<string, unknown>);
     });
     if (failed && 'error' in failed) return failed;
-    const approved = approve ? this.approveLayer(store, scope) : true;
+    const approved = approve ? this.approveLayer(store, scope, before) : true;
     return { ...(approved ? {} : { approvalsFailed: true as const }), ...(checked.warnings.length ? { warnings: checked.warnings } : {}) };
   }
 
@@ -710,7 +712,7 @@ export class ButtonsService {
     if (took.length) notes = [...notes, `сочетание ${hotkey} забрано у ${took.map((l) => `«${l}»`).join(', ')}`];
     const now = actionRows(afterView).find((r) => r.place === place && sameLabel(r.label, finalLabel));
     if (now?.kind === 'console' && name !== 'disable_button') notes.push(this.deps.approvals?.has(now.text) ? 'команда одобрена: запуск пойдёт без вопроса' : NOT_APPROVED);
-    const where = layer === 'global' ? 'во всех воркспейсах' : 'в этом воркспейсе';
+    const where = layer === 'global' ? 'во всех проектах' : 'в этом проекте';
     const verbText = place === 'bar' ? { added: 'добавлена', changed: 'изменена', disabled: 'выключена', enabled: 'включена' }[verb] : { added: 'добавлен', changed: 'изменён', disabled: 'выключен', enabled: 'включен' }[verb];
     return {
       message: [`${place === 'bar' ? 'Кнопка' : 'Пункт дерева'} «${finalLabel}» ${verbText} ${where}.`, ...notes].join(' '),

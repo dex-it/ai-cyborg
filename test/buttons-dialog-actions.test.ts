@@ -5,11 +5,9 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { ActionApprovals } from '../src/main/action-approvals';
 import { resolveActions } from '../src/main/action-layers';
-import { ActionStore, actionsFileOf, GLOBAL_ACTIONS_FILE } from '../src/main/action-store';
 import { ButtonsService } from '../src/main/buttons-service';
-import { CommandStore } from '../src/main/command-store';
+import { layerRig } from './layer-rig';
 import type { FileLayer } from '../src/main/commands';
-import { ProjectStore } from '../src/main/projects';
 import { actionCtx, buttonsView, GROUP_TITLES, setActionFields, type ButtonRow, type ButtonsState } from '../src/shared/buttons';
 import {
   actionFormFields,
@@ -22,6 +20,7 @@ import {
   kindPatch,
   moveActionRow,
   NOT_APPROVED_MARK,
+  NOT_APPROVED_REPO_MARK,
   saveOutcome,
   saveRequest,
   unapprovedToSave,
@@ -34,10 +33,7 @@ after(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })))
 function rig(opts: { approvalsFile?: (userData: string) => string } = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-buttons-dialog-'));
   dirs.push(userData);
-  const ws = path.join(userData, 'team.cyborg.json');
-  const projects = new ProjectStore(ws);
-  const commands = new CommandStore(path.join(userData, 'commands.json'));
-  const store = new ActionStore({ userData, workspaceFile: () => ws, commands, projects });
+  const { projects, commands, store, writeOwn } = layerRig(userData);
   const approvals = new ActionApprovals(opts.approvalsFile?.(userData) ?? path.join(userData, 'action-approvals.json'));
   let prompts: unknown;
   const service = new ButtonsService({
@@ -49,7 +45,6 @@ function rig(opts: { approvalsFile?: (userData: string) => string } = {}) {
     actions: store,
     approvals,
   });
-  const writeOwn = (layer: FileLayer, entries: unknown[]): void => fs.writeFileSync(layer === 'global' ? path.join(userData, GLOBAL_ACTIONS_FILE) : actionsFileOf(ws), JSON.stringify({ version: 1, entries }));
   /** Окно открыто: состояние и снимок с диска тем же чтением, признак одобрения одним запросом. */
   const open = (layer: FileLayer = 'workspace') => {
     const cfg = store.load();
@@ -73,29 +68,39 @@ const rowOf = (rows: ButtonRow[], place: string, label: string): ButtonRow => {
 const LINT = { place: 'tree', label: 'Линт', kind: 'console', mode: 'terminal', text: 'eslint {path}', applies: 'file' } as const;
 
 describe('окно «Кнопки»: одобрение консольных команд', () => {
-  it('ST-22006 AC-9: неодобренная команда от сессии помечена, перед «Сохранить» названо число; после сохранения пометка снята, команда одобрена', () => {
+  it('ST-22006 AC-9: неодобренная команда от сессии в общем слое помечена, перед «Сохранить» названо число; после сохранения пометка снята, команда одобрена', () => {
     const r = rig();
-    assert.match(r.service.add(1, { ...LINT }), /не одобрена/);
-    const before = r.open();
+    assert.match(r.service.add(1, { ...LINT, layer: 'all' }), /не одобрена/);
+    const before = r.open('global');
     const row = rowOf(before.rows, 'tree', 'Линт');
     assert.ok(actionMarks(row, before.approved, false).includes(NOT_APPROVED_MARK));
-    assert.deepEqual(unapprovedToSave(before.state, 'workspace', before.approved), ['eslint {path}']);
+    assert.deepEqual(unapprovedToSave(before.state, 'global', before.approved), ['eslint {path}']);
     assert.equal(approveCountText(1), 'Сохранение одобрит неодобренных команд: 1');
-    const reply = r.service.save(saveRequest(before.state, 'workspace', before.base));
+    const reply = r.service.save(saveRequest(before.state, 'global', before.base));
     assert.deepEqual(reply, {});
     assert.equal(saveOutcome(reply).close, true);
-    const afterSave = r.open();
+    const afterSave = r.open('global');
     assert.equal(r.approvals.has('eslint {path}'), true);
     assert.equal(actionMarks(rowOf(afterSave.rows, 'tree', 'Линт'), afterSave.approved, false).includes(NOT_APPROVED_MARK), false);
-    assert.equal(unapprovedToSave(afterSave.state, 'workspace', afterSave.approved).length, 0);
+    assert.equal(unapprovedToSave(afterSave.state, 'global', afterSave.approved).length, 0);
     assert.equal(approveCountText(0), '');
+  });
+
+  it('FR-22017: команда слоя проекта с диска (из репозитория) помечена «из файла проекта», в число одобряемых не входит, сохранение её не одобряет', () => {
+    const r = rig();
+    r.service.add(1, { ...LINT });
+    const o = r.open();
+    const repo = new Set(['eslint {path}']);
+    assert.ok(actionMarks(rowOf(o.rows, 'tree', 'Линт'), o.approved, false, repo).includes(NOT_APPROVED_REPO_MARK));
+    assert.deepEqual(unapprovedToSave(o.state, 'workspace', o.approved, repo), []);
+    assert.deepEqual(r.service.save(saveRequest(o.state, 'workspace', o.base)), {});
+    assert.equal(r.approvals.has('eslint {path}'), false);
   });
 
   it('ST-22006 AC-15: черновик, закрытый без сохранения, ничего не одобряет; новая запись черновика не попадает в набор', () => {
     const r = rig();
-    r.writeOwn('workspace', [LINT]);
     const opened = r.open();
-    assert.deepEqual(r.service.save(saveRequest(opened.state, 'workspace', opened.base)), {});
+    assert.deepEqual(r.service.save({ scope: 'workspace', commands: [], actions: [LINT], base: opened.base }), {});
     assert.equal(r.approvals.has('eslint {path}'), true);
     // Черновик: текст A правлен на B, заведена новая запись C; окно закрыто без «Сохранить».
     const draft = r.open();
@@ -134,14 +139,14 @@ describe('окно «Кнопки»: одобрение консольных к�
 
   it('цель п.7.15: «Сохранить» прошло, а одобрение не записалось - сообщение в окне, окно не закрывается, пометка «не одобрена» остаётся', () => {
     const r = rig({ approvalsFile: (u) => (fs.writeFileSync(path.join(u, 'blocker'), ''), path.join(u, 'blocker', 'action-approvals.json')) });
-    r.writeOwn('workspace', [LINT]);
-    const o = r.open();
-    const reply = r.service.save(saveRequest(o.state, 'workspace', o.base));
+    r.writeOwn('global', [LINT]);
+    const o = r.open('global');
+    const reply = r.service.save(saveRequest(o.state, 'global', o.base));
     assert.equal(reply.approvalsFailed, true);
     const outcome = saveOutcome(reply);
     assert.equal(outcome.close, false);
     assert.equal(outcome.message, APPROVALS_NOT_SAVED);
-    const again = r.open();
+    const again = r.open('global');
     assert.ok(actionMarks(rowOf(again.rows, 'tree', 'Линт'), again.approved, false).includes(NOT_APPROVED_MARK));
     assert.deepEqual(saveOutcome({}), { close: true, message: '' });
   });

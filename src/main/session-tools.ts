@@ -64,7 +64,7 @@ export function sessionTools(dirs: string[], context: ToolContext = { kind: 'loc
   return context.hosts.length ? [...local, spawnAgentTool(dirs, context.hosts), closeAgentTool(), ...extra] : [...local, ...extra];
 }
 
-const LAYER_SCHEMA = { type: 'string', enum: ['workspace', 'all'], description: 'workspace (по умолчанию) - кнопки этого воркспейса; all - все воркспейсы: только если человек сам сказал «во все воркспейсы».' };
+const LAYER_SCHEMA = { type: 'string', enum: ['workspace', 'all'], description: 'workspace (по умолчанию) - кнопки этого проекта; all - все проекты: только если человек сам сказал «во все проекты».' };
 const PLACE_SCHEMA = {
   type: 'string',
   enum: ['bar', 'tree', 'mr', 'task', 'jira'],
@@ -88,12 +88,12 @@ function buttonTools(): McpTool[] {
   return [
     {
       name: LIST_BUTTONS_TOOL,
-      description: 'Действующий набор кнопок и пунктов этого воркспейса по местам (bar, tree, mr, task, jira): подпись, вид, текст, режим, сочетание, жест, происхождение, выключена ли, в каком слое изменена; у консольных - одобрена ли. В tree видны и встроенные пункты (kind builtin). Вызови перед add_button, update_button и disable_button, чтобы не завести дубль.',
+      description: 'Действующий набор кнопок и пунктов этого проекта по местам (bar, tree, mr, task, jira): подпись, вид, текст, режим, сочетание, жест, происхождение, выключена ли, в каком слое изменена; у консольных - одобрена ли. В tree видны и встроенные пункты (kind builtin). Вызови перед add_button, update_button и disable_button, чтобы не завести дубль.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     },
     {
       name: ADD_BUTTON_TOOL,
-      description: 'Добавляет кнопку по просьбе человека: полосы сессии, пункт дерева файлов (в слой воркспейса) либо кнопку запуска новой сессии у MR, задачи или Jira (только layer: "all"). Подпись, занятая в действующем наборе или встроенным пунктом дерева, - отказ: поменять - update_button. Вызов подтверждает человек; у полосы появится уведомление с «Отменить».' + ACTIONS_ABOUT,
+      description: 'Добавляет кнопку по просьбе человека: полосы сессии, пункт дерева файлов (в слой проекта) либо кнопку запуска новой сессии у MR, задачи или Jira (только layer: "all"). Подпись, занятая в действующем наборе или встроенным пунктом дерева, - отказ: поменять - update_button. Вызов подтверждает человек; у полосы появится уведомление с «Отменить».' + ACTIONS_ABOUT,
       inputSchema: {
         type: 'object',
         properties: {
@@ -116,7 +116,7 @@ function buttonTools(): McpTool[] {
     },
     {
       name: UPDATE_BUTTON_TOOL,
-      description: 'Меняет названные поля кнопки или пункта дерева: у встроенной и общей записи в воркспейсе - частичной записью, остальные поля берутся снизу. Подпись унаследованной записи не меняется. Вид (kind) меняется только вместе с text. Новый text консольной команды снова не одобрен; смена одного mode одобрение сохраняет. Вызов подтверждает человек.' + ACTIONS_ABOUT,
+      description: 'Меняет названные поля кнопки или пункта дерева: у встроенной и общей записи в проекте - частичной записью, остальные поля берутся снизу. Подпись унаследованной записи не меняется. Вид (kind) меняется только вместе с text. Новый text консольной команды снова не одобрен; смена одного mode одобрение сохраняет. Вызов подтверждает человек.' + ACTIONS_ABOUT,
       inputSchema: {
         type: 'object',
         properties: {

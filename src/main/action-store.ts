@@ -1,34 +1,37 @@
-// Хранилище слоёв действий фичи 22: свой файл слоя рядом с файлом воркспейса и userData/actions.json, запись пары файлов с откатом, сверка с диском.
+// Хранилище слоёв действий фичи 22: раздел actions настроек машины и файла проекта, прежние файлы действий как запасные, сверка с диском.
 import fs from 'node:fs';
-import path from 'node:path';
-import type { CommandStore } from './command-store';
 import { canonicalJson, type ActionsConfig, type CommandEntry, type FileLayer } from './commands';
+import type { CommandStore } from './command-store';
 import { keepCorruptCopy } from './jsonfile';
+import type { MachineConfig } from './machine-config';
+import type { ProjectLayer, ProjectLayerPatch } from './projects';
 
-/** Свой файл слоя воркспейса: «foo.cyborg.json» -> «foo.cyborg.actions.json»; прежняя сборка a23b7ca его не читает и не переписывает (ADR-1). */
+/** Прежний файл слоя воркспейса: «foo.cyborg.json» -> «foo.cyborg.actions.json»; читается, пока в файле проекта нет раздела actions (ADR-1). */
 export function actionsFileOf(workspaceFile: string): string {
   return workspaceFile.endsWith('.json') ? `${workspaceFile.slice(0, -'.json'.length)}.actions.json` : `${workspaceFile}.actions.json`;
 }
 
 export const GLOBAL_ACTIONS_FILE = 'actions.json';
 
-/** Тексты обоих файлов слоя, как их прочитало окно: commands - канонический JSON массива кнопок слоя, actions - текст своего файла. */
+/** Что окно прочитало у слоя: канонический JSON раздела commands и раздела actions (прежний файл действий - его текст). */
 export interface LayerSnapshot {
   commands: string;
   actions: string;
 }
 
 export interface ActionStoreDeps {
-  userData: string;
-  /** Файл открытого воркспейса либо userData/projects.json; null - воркспейс не открыт. */
+  machine: MachineConfig;
+  commands: Pick<CommandStore, 'read'>;
+  /** Файл открытого воркспейса: от него считается прежний файл действий слоя проекта. */
   workspaceFile(): string | null;
-  commands: CommandStore;
-  projects: { loadCommands(): unknown; saveCommands(v: unknown): void };
-  /** Шов теста. read: нет файла - null, прочие сбои - throw. */
-  fs?: { read(f: string): string | null; writeAtomic(f: string, text: string): void; remove(f: string): void };
+  /** Слой текущего проекта; проектов нет - layer() даёт null. */
+  projects: { layer(): ProjectLayer | null; saveLayer(patch: ProjectLayerPatch): void };
+  /** Шов теста: чтение прежнего файла действий; нет файла - null, прочие сбои - throw. */
+  fs?: { read(f: string): string | null };
 }
 
 const CHANGED = 'Кнопки изменились на диске после открытия окна';
+export const NOT_OPEN = 'Проект не выбран';
 
 const realFs = {
   read(f: string): string | null {
@@ -39,22 +42,12 @@ const realFs = {
       throw error;
     }
   },
-  writeAtomic(f: string, text: string): void {
-    // pid в имени: два инстанса пишут общий userData/actions.json и не делят временный.
-    const tmp = `${f}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, text);
-    fs.renameSync(tmp, f);
-  },
-  remove(f: string): void {
-    fs.rmSync(f, { force: true });
-  },
 };
 
 const textOf = (value: unknown): string => (value === undefined ? '' : canonicalJson(value));
 
 export class ActionStore {
   private readonly fs: NonNullable<ActionStoreDeps['fs']>;
-  /** Текст испорченного файла, копия которого уже сделана: повторное чтение копий не плодит. */
   private readonly copied = new Map<string, string>();
 
   constructor(private readonly deps: ActionStoreDeps) {
@@ -63,13 +56,13 @@ export class ActionStore {
 
   load(): ActionsConfig {
     const { raw, problem } = this.deps.commands.read();
-    const global = this.readActions(this.globalFile());
-    const own = this.workspaceActionsFile();
-    const workspace = own === null ? { raw: undefined } : this.readActions(own);
+    const global = this.checkActions(this.deps.machine.read('actions'));
+    const layer = this.deps.projects.layer();
+    const workspace = layer === null ? { raw: undefined } : this.layerActions(layer);
     return {
       global: raw,
       ...(problem ? { globalProblem: problem } : {}),
-      workspace: own === null ? undefined : this.deps.projects.loadCommands(),
+      workspace: layer === null ? undefined : layer.commands,
       globalActions: global.raw,
       ...(global.problem ? { globalActionsProblem: global.problem } : {}),
       workspaceActions: workspace.raw,
@@ -78,65 +71,52 @@ export class ActionStore {
   }
 
   snapshot(layer: FileLayer): LayerSnapshot {
-    const file = this.layerFile(layer);
-    return { commands: textOf(this.layerCommands(layer)), actions: file === null ? '' : (this.readText(file) ?? '') };
+    if (layer === 'global') {
+      const actions = this.deps.machine.read('actions');
+      return { commands: textOf(this.deps.commands.read().raw), actions: actions.problem ? `\u0000${actions.problem}` : textOf(actions.raw) };
+    }
+    const own = this.deps.projects.layer();
+    if (own === null) return { commands: '', actions: '' };
+    return { commands: textOf(own.commands), actions: own.actions !== undefined ? textOf(own.actions) : this.legacyText() ?? '' };
   }
 
-  /** Свой файл раньше commands: сбой второго возвращает свой к прежнему тексту (либо удаляет), и слой не остаётся наполовину новым. */
+  /** Оба раздела слоя пишутся одним атомарным файлом: машины либо проекта. */
   saveLayer(layer: FileLayer, files: { commands: CommandEntry[]; actions: unknown }, base?: LayerSnapshot): void {
-    const file = this.layerFile(layer);
-    if (file === null) throw new Error('Воркспейс не открыт');
-    if (layer === 'global') {
-      const { problem } = this.deps.commands.read();
-      if (problem) throw new Error(`${problem}: исправьте его, кнопки записаны не были`);
+    const own = layer === 'global' ? undefined : this.deps.projects.layer();
+    if (layer === 'workspace') {
+      if (own === null || own === undefined) throw new Error(NOT_OPEN);
+      if (own.problem) throw new Error(`${own.problem}: исправьте его, кнопки записаны не были`);
     }
-    const before = this.readText(file);
-    const { problem } = this.parseActions(file, before);
-    if (problem) throw new Error(`${problem}: исправьте его, кнопки записаны не были`);
+    const before = layer === 'global' ? this.checkActions(this.deps.machine.read('actions')) : this.layerActions(own as ProjectLayer);
+    if (before.problem) throw new Error(`${before.problem}: исправьте его, кнопки записаны не были`);
     if (base !== undefined) {
       const now = this.snapshot(layer);
       if (now.commands !== base.commands || now.actions !== base.actions) throw new Error(CHANGED);
     }
     const entries = (files.actions as { entries?: unknown } | null)?.entries;
     const empty = !Array.isArray(entries) || entries.length === 0;
-    const writeOwn = !(empty && before === null);
-    if (writeOwn) this.fs.writeAtomic(file, JSON.stringify(empty ? { version: 1, entries: [] } : files.actions, null, 2));
-    try {
-      if (layer === 'global') this.deps.commands.saveCommands(files.commands);
-      else this.deps.projects.saveCommands(files.commands);
-    } catch (error) {
-      if (writeOwn) {
-        try {
-          if (before === null) this.fs.remove(file);
-          else this.fs.writeAtomic(file, before);
-        } catch (undo) {
-          throw new Error(`${(error as Error).message}; файл ${file} не возвращён к прежнему (${(undo as Error).message})`);
-        }
-      }
-      throw error;
-    }
+    const actions = empty ? (before.raw === undefined ? undefined : { version: 1, entries: [] }) : files.actions;
+    if (layer === 'global') this.deps.machine.write({ commands: files.commands, actions });
+    else this.deps.projects.saveLayer({ commands: files.commands, actions });
   }
 
-  private globalFile(): string {
-    return path.join(this.deps.userData, GLOBAL_ACTIONS_FILE);
+  // Раздел actions файла проекта; без него - прежний файл рядом с файлом воркспейса.
+  private layerActions(layer: ProjectLayer): { raw: unknown; problem?: string } {
+    if (layer.problem) return { raw: undefined, problem: layer.problem };
+    if (layer.actions !== undefined) return this.checkActions({ raw: layer.actions });
+    const file = this.legacyFile();
+    return file === null ? { raw: undefined } : this.parseActions(file, this.legacyText());
   }
 
-  private workspaceActionsFile(): string | null {
+  private legacyFile(): string | null {
     const ws = this.deps.workspaceFile();
     return ws === null ? null : actionsFileOf(ws);
   }
 
-  private layerFile(layer: FileLayer): string | null {
-    return layer === 'global' ? this.globalFile() : this.workspaceActionsFile();
-  }
-
-  private layerCommands(layer: FileLayer): unknown {
-    if (layer === 'global') return this.deps.commands.read().raw;
-    return this.deps.workspaceFile() === null ? undefined : this.deps.projects.loadCommands();
-  }
-
-  /** Сбой чтения - метка с ведущим NUL: снимок с ней не совпадёт ни с одним прочитанным текстом. */
-  private readText(file: string): string | null {
+  // Сбой чтения - метка с ведущим NUL: снимок с ней не совпадёт ни с одним прочитанным текстом.
+  private legacyText(): string | null {
+    const file = this.legacyFile();
+    if (file === null) return null;
     try {
       return this.fs.read(file);
     } catch (error) {
@@ -144,8 +124,14 @@ export class ActionStore {
     }
   }
 
-  private readActions(file: string): { raw: unknown; problem?: string } {
-    return this.parseActions(file, this.readText(file));
+  private checkActions(read: { raw: unknown; problem?: string }): { raw: unknown; problem?: string } {
+    if (read.problem || read.raw === undefined) return read;
+    const shape = read.raw as { version?: unknown; entries?: unknown } | null;
+    if (typeof read.raw !== 'object' || shape === null || Array.isArray(read.raw) || !Array.isArray(shape.entries)) {
+      return { raw: undefined, problem: 'Раздел действий: нужен { "version": 1, "entries": [ ... ] }' };
+    }
+    if (shape.version !== 1) return { raw: undefined, problem: `Раздел действий: версия ${JSON.stringify(shape.version)} не поддерживается, нужна 1` };
+    return { raw: read.raw };
   }
 
   private parseActions(file: string, text: string | null): { raw: unknown; problem?: string } {
@@ -165,7 +151,7 @@ export class ActionStore {
     return { raw: parsed };
   }
 
-  /** Копия испорченного файла рядом с ним, как у файла проектов; сбой копии чтению не мешает. */
+  // Копия испорченного файла рядом с ним, как у файла проектов; сбой копии чтению не мешает.
   private keepCopy(file: string, text: string): string {
     const known = this.copied.get(file);
     if (known !== undefined && known.startsWith(text + '\n')) return `; копия: ${known.slice(text.length + 1)}`;

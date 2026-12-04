@@ -49,6 +49,7 @@ import { MrsService } from './mrs-service';
 import { mrUrl, validateMrDetailsArgs, validateMrListArgs, validateSessionStart } from './mrs';
 import { PassportService, systemClaudeAvailable } from './passport';
 import { ProjectStore } from './projects';
+import { MachineConfig } from './machine-config';
 import { SessionManager, sessionEnv } from './sessions';
 import { resumeSession } from './session-resume';
 import { McpServer } from './mcp';
@@ -96,6 +97,7 @@ import {
   touchRecent,
   tryLock,
   workspaceDisplayName,
+  WORKSPACE_FILTERS,
   type OpenDeps,
   type OpenResult,
   type SpawnFn,
@@ -247,11 +249,12 @@ mcpServer
   .catch((error) => console.error('MCP-сервер Cyborg не запущен:', error));
 const trackerSettings = new TrackerSettingsStore(path.join(app.getPath('userData'), 'trackers.json'));
 const userData = app.getPath('userData');
-const prompts = new PromptStore(path.join(userData, 'prompts.json'));
+const machineConfig = new MachineConfig(userData);
+const prompts = new PromptStore(machineConfig);
 const claudeMd = new ClaudeMdStore(path.join(inheritedClaudePaths().configDir, 'CLAUDE.md'));
-const globalCommands = new CommandStore(path.join(userData, 'commands.json'));
+const globalCommands = new CommandStore(machineConfig);
 const runApprovals = new RunApprovals(path.join(userData, 'run-approvals.json'));
-type Projects = Pick<ProjectStore, 'load' | 'save' | 'problem' | 'loadCommands' | 'saveCommands'>;
+type Projects = Pick<ProjectStore, 'load' | 'save' | 'problem' | 'loadCommands' | 'saveCommands' | 'currentProject' | 'layer' | 'saveLayer'>;
 // Инстанс без воркспейса (отмена окна первого запуска): проектов нет, писать некуда.
 const noWorkspace: Projects = {
   load: () => ({ projects: [], lastProjectId: null }),
@@ -261,6 +264,11 @@ const noWorkspace: Projects = {
   problem: () => null,
   loadCommands: () => undefined,
   saveCommands: () => {
+    throw new Error('Воркспейс не открыт');
+  },
+  currentProject: () => null,
+  layer: () => null,
+  saveLayer: () => {
     throw new Error('Воркспейс не открыт');
   },
 };
@@ -322,10 +330,10 @@ const taskHandlers = createTaskHandlers(trackers, new TaskDetailsService(runCli)
 
 // ---------- действия (фича 22) ----------
 const actionStore = new ActionStore({
-  userData,
+  machine: machineConfig,
   workspaceFile: () => current.file,
   commands: globalCommands,
-  projects: { loadCommands: () => projects.loadCommands(), saveCommands: (v) => projects.saveCommands(v as Parameters<Projects['saveCommands']>[0]) },
+  projects: { layer: () => projects.layer(), saveLayer: (patch) => projects.saveLayer(patch) },
 });
 const actionApprovals = new ActionApprovals(path.join(userData, 'action-approvals.json'));
 const jobs = windowJobs(sendToWindow);
@@ -570,19 +578,17 @@ ipcMain.handle('projects:save', async (_event, state: unknown) => {
   remote.refreshVoice();
   return result;
 });
-ipcMain.handle('commands:load', () => ({
-  ...actionStore.load(),
-  snapshots: { global: actionStore.snapshot('global'), ...(current.file ? { workspace: actionStore.snapshot('workspace') } : {}) },
-}));
+ipcMain.handle('commands:load', () => {
+  const project = projects.currentProject();
+  return { ...actionStore.load(), projectName: project?.name ?? null, snapshots: { global: actionStore.snapshot('global'), ...(project ? { workspace: actionStore.snapshot('workspace') } : {}) } };
+});
 const buttons = new ButtonsService({
   commands: globalCommands,
   prompts,
-  workspace: () => ({
-    open: current.file !== null,
-    name: current.file && !current.legacy ? workspaceDisplayName(current.file) : null,
-    load: () => projects.loadCommands(),
-    save: (commands) => projects.saveCommands(commands),
-  }),
+  workspace: () => {
+    const project = projects.currentProject();
+    return { open: project !== null, name: project?.name ?? null, load: () => projects.loadCommands(), save: (commands) => projects.saveCommands(commands) };
+  },
   mac: process.platform === 'darwin',
   announce: (caller, notice) => win?.webContents.send('buttons:changed', caller, notice),
   actions: actionStore,
@@ -1022,7 +1028,7 @@ function rebuildMenu(): void {
 function adoptWorkspace(input: string, locked: boolean): void {
   const file = canonicalWorkspace(input);
   current = { file, legacy: isLegacyWorkspace(userData, file) };
-  projects = new ProjectStore(file, () => trackerSettings.load());
+  projects = new ProjectStore(file, () => trackerSettings.load(), undefined, path.join(userData, 'passport-local.json'));
   heldLock = locked ? file : null;
   touchRecent(userData, file);
 }
@@ -1081,7 +1087,7 @@ async function chooseWorkspace(): Promise<void> {
     title: 'Открыть воркспейс в новом окне',
     buttonLabel: 'Открыть',
     properties: ['openFile'],
-    filters: [{ name: 'Воркспейс Cyborg', extensions: ['json'] }],
+    filters: WORKSPACE_FILTERS,
     defaultPath: readOpenDir(userData),
   });
   if (result.canceled || !result.filePaths[0]) return;
@@ -1095,7 +1101,7 @@ async function replaceFromMenu(): Promise<void> {
     title: 'Открыть воркспейс',
     buttonLabel: 'Открыть',
     properties: ['openFile'],
-    filters: [{ name: 'Воркспейс Cyborg', extensions: ['json'] }],
+    filters: WORKSPACE_FILTERS,
     defaultPath: readOpenDir(userData),
   });
   const file = result.filePaths[0];

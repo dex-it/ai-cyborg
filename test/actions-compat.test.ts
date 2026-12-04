@@ -3,15 +3,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
-import { ActionStore, actionsFileOf, GLOBAL_ACTIONS_FILE } from '../src/main/action-store';
+import { actionsFileOf } from '../src/main/action-store';
 import { resolveActions, splitLayer } from '../src/main/action-layers';
-import { CommandStore } from '../src/main/command-store';
+import { projectFileOf } from '../src/main/project-config';
 import { resolveBar } from '../src/main/commands';
-import { ProjectStore } from '../src/main/projects';
+import { layerRig } from './layer-rig';
 import type { ActionEntry } from '../src/shared/actions';
 import * as legacy from './a23b7ca-commands';
 
-// Копия логики чтения и записи a23b7ca: src/main/command-store.ts (CommandStore) и src/main/projects.ts (ProjectStore.save, loadCommands, saveCommands).
+// Копия логики чтения и записи a23b7ca: commands.json, поле commands файла воркспейса и перенос проектов.
 const OLD_OWN_FIELDS = ['commands'] as const;
 function oldReadFileObject(file: string): Record<string, unknown> | null {
   try {
@@ -54,10 +54,7 @@ after(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })))
 function rig() {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-actions-compat-'));
   dirs.push(userData);
-  const ws = path.join(userData, 'team.cyborg.json');
-  const projects = new ProjectStore(ws);
-  const commands = new CommandStore(path.join(userData, 'commands.json'));
-  return { userData, ws, projects, commands, store: new ActionStore({ userData, workspaceFile: () => ws, commands, projects }) };
+  return { userData, ...layerRig(userData) };
 }
 
 const GLOBAL: ActionEntry[] = [
@@ -88,8 +85,8 @@ describe('прежние файлы кнопок на новой версии', 
     const r = rig();
     const globalOld = [{ label: 'Сливай', text: 'сливай', submit: true, hotkey: 'F1' }, { label: 'PR', text: 'сделай PR {branch}', description: 'pr' }];
     const wsOld = [{ label: 'Сливай', disabled: true }, { label: 'Своя', text: '/review', submit: false, hotkey: 'Alt+S' }, { label: 'PR', hotkey: 'F2' }];
-    r.commands.saveCommands(globalOld);
-    r.projects.saveCommands(wsOld);
+    old.saveGlobal(path.join(r.userData, 'commands.json'), globalOld);
+    old.saveCommands(r.ws, wsOld);
     const config = r.store.load();
     const view = resolveActions(config, false);
     const before = old.bar(r.userData, r.ws);
@@ -103,41 +100,52 @@ describe('прежние файлы кнопок на новой версии', 
 });
 
 describe('откат на прежнюю версию (a23b7ca) с файлами новой', () => {
-  it('цель п.5: записи дерева и консольные лежат в своих файлах, которые прежняя версия не читает', () => {
+  const seed = (r: ReturnType<typeof rig>): void => {
+    old.saveGlobal(path.join(r.userData, 'commands.json'), [{ label: 'Ревью', text: 'сделай ревью', submit: true }]);
+    old.saveCommands(r.ws, [{ label: 'Сборка', text: 'собери проект', submit: true }]);
+  };
+  const legacyFiles = (r: ReturnType<typeof rig>): (string | null)[] =>
+    [path.join(r.userData, 'commands.json'), path.join(r.userData, 'prompts.json'), path.join(r.userData, 'actions.json'), r.ws, actionsFileOf(r.ws)].map((f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null));
+
+  it('ST-22008 AC-4: запись слоёв не трогает прежние файлы и не создаёт прежних файлов действий: откат видит кнопки, как они были', () => {
     const r = rig();
+    seed(r);
+    const before = legacyFiles(r);
+    const bar = old.bar(r.userData, r.ws);
     saveNew(r);
-    assert.ok(fs.existsSync(actionsFileOf(r.ws)));
-    assert.ok(fs.existsSync(path.join(r.userData, GLOBAL_ACTIONS_FILE)));
-    const wsText = fs.readFileSync(r.ws, 'utf8') + fs.readFileSync(path.join(r.userData, 'commands.json'), 'utf8');
-    for (const label of ['Линт', 'Тесты', 'Тест файла', 'Открой в агенте', 'Копировать путь', 'npm test']) assert.ok(!wsText.includes(label), label);
+    assert.deepEqual(legacyFiles(r), before);
+    assert.deepEqual(old.bar(r.userData, r.ws), bar);
+    assert.ok(fs.existsSync(r.machine.file));
+    assert.ok(fs.existsSync(projectFileOf(r.repo)));
   });
 
-  it('ST-22008 AC-4: прежняя версия не показывает консольных кнопок и кнопок дерева, замечаний о лишних полях нет; записи не потеряны при откате', () => {
+  it('новые записи дерева и консольные лежат в config.json и project.json, а в массивах кнопок их нет', () => {
     const r = rig();
     saveNew(r);
-    const ownTexts = [actionsFileOf(r.ws), path.join(r.userData, GLOBAL_ACTIONS_FILE)].map((f) => fs.readFileSync(f, 'utf8'));
-    const expected = own(r);
-    const bar = old.bar(r.userData, r.ws);
-    assert.deepEqual(bar.buttons.map((b) => b.label), ['Ревью', 'Сборка']);
-    assert.deepEqual(bar.issues, []);
-    assert.deepEqual(bar.problems, []);
-    old.saveProjects(r.ws, { projects: [{ id: 'p', name: 'P', description: '', repos: ['/r'], trackers: { github: true, gitlab: false } }], lastProjectId: 'p' });
-    old.saveCommands(r.ws, [...(old.loadCommands(r.ws) as unknown[]), { label: 'Старая', text: 'из прежней версии' }]);
-    old.saveGlobal(path.join(r.userData, 'commands.json'), [...(old.readGlobal(path.join(r.userData, 'commands.json')) as unknown[])]);
-    assert.deepEqual([actionsFileOf(r.ws), path.join(r.userData, GLOBAL_ACTIONS_FILE)].map((f) => fs.readFileSync(f, 'utf8')), ownTexts);
-    const back = own(r);
-    assert.deepEqual(back.filter((x) => !x.includes('Старая')), expected);
-    assert.ok(back.includes('bar:Старая:agent:'));
+    const config = JSON.parse(fs.readFileSync(r.machine.file, 'utf8'));
+    const project = JSON.parse(fs.readFileSync(projectFileOf(r.repo), 'utf8'));
+    assert.deepEqual(config.actions.entries.map((e: ActionEntry) => e.label), ['Линт', 'Открой в агенте']);
+    assert.ok(project.actions.entries.some((e: ActionEntry) => e.label === 'Тест файла'));
+    const barText = JSON.stringify([config.commands, project.commands]);
+    for (const label of ['Тесты', 'Тест файла', 'Открой в агенте', 'Копировать путь', 'npm test']) assert.ok(!barText.includes(label), label);
+  });
+
+  it('первая запись переносит прежние кнопки в новые файлы: после неё они читаются оттуда', () => {
+    const r = rig();
+    seed(r);
+    r.store.saveLayer('global', splitLayer(GLOBAL, []));
+    r.store.saveLayer('workspace', splitLayer(WORKSPACE, resolveActions(r.store.load(), false).records));
+    assert.deepEqual(own(r).filter((x) => x.startsWith('bar:')).map((x) => x.split(':')[1]).sort(), ['Линт', 'Ревью', 'Сборка', 'Тесты']);
     assert.equal(r.projects.load().projects[0].id, 'p');
   });
 
-  it('ST-22008 AC-4: так же после новой записи прежнего воркспейса userData/projects.json - свой файл projects.actions.json', () => {
+  it('прежний воркспейс userData/projects.json: слой проекта пишется в файл проекта, projects.actions.json не создаётся', () => {
     const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-actions-compat-'));
     dirs.push(userData);
-    const ws = path.join(userData, 'projects.json');
-    const store = new ActionStore({ userData, workspaceFile: () => ws, commands: new CommandStore(path.join(userData, 'commands.json')), projects: new ProjectStore(ws) });
-    store.saveLayer('workspace', splitLayer(WORKSPACE.slice(0, 2), []));
-    assert.ok(fs.existsSync(path.join(userData, 'projects.actions.json')));
-    assert.deepEqual(old.bar(userData, ws).buttons.map((b) => b.label), ['Сборка']);
+    const r = layerRig(userData);
+    r.store.saveLayer('workspace', splitLayer(WORKSPACE.slice(0, 2), []));
+    assert.ok(fs.existsSync(projectFileOf(r.repo)));
+    assert.equal(fs.existsSync(path.join(userData, 'projects.actions.json')), false);
+    assert.deepEqual(old.bar(userData, r.ws).buttons.map((b) => b.label), []);
   });
 });

@@ -5,11 +5,8 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { ActionApprovals } from '../src/main/action-approvals';
 import { resolveActions } from '../src/main/action-layers';
-import { ActionStore, actionsFileOf, GLOBAL_ACTIONS_FILE } from '../src/main/action-store';
 import { ButtonsService, type ButtonsNotice } from '../src/main/buttons-service';
-import { CommandStore } from '../src/main/command-store';
-import { ProjectStore } from '../src/main/projects';
-import type { ActionEntry } from '../src/shared/actions';
+import { layerRig } from './layer-rig';
 
 const dirs: string[] = [];
 after(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
@@ -17,10 +14,7 @@ after(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })))
 function rig(opts: { approvalsFile?: (userData: string) => string } = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-actions-service-'));
   dirs.push(userData);
-  const ws = path.join(userData, 'team.cyborg.json');
-  const projects = new ProjectStore(ws);
-  const commands = new CommandStore(path.join(userData, 'commands.json'));
-  const store = new ActionStore({ userData, workspaceFile: () => ws, commands, projects });
+  const { ws, projects, commands, store, writeOwn, readOwn } = layerRig(userData);
   const approvals = new ActionApprovals(opts.approvalsFile?.(userData) ?? path.join(userData, 'run-approvals.json'));
   let prompts: unknown;
   const notices: ButtonsNotice[] = [];
@@ -33,13 +27,10 @@ function rig(opts: { approvalsFile?: (userData: string) => string } = {}) {
     actions: store,
     approvals,
   });
-  const ownFile = (layer: 'global' | 'workspace'): string => (layer === 'global' ? path.join(userData, GLOBAL_ACTIONS_FILE) : actionsFileOf(ws));
-  const writeOwn = (layer: 'global' | 'workspace', entries: unknown[]): void => fs.writeFileSync(ownFile(layer), JSON.stringify({ version: 1, entries }));
-  const readOwn = (layer: 'global' | 'workspace'): ActionEntry[] => (fs.existsSync(ownFile(layer)) ? JSON.parse(fs.readFileSync(ownFile(layer), 'utf8')).entries : []);
   const record = (place: string, label: string) => resolveActions(store.load(), false).records.find((r) => r.place === place && r.label === label);
   const save = (layer: 'global' | 'workspace', actions?: unknown[]) =>
     service.save({ scope: layer, commands: layer === 'global' ? (commands.read().raw as unknown[] ?? []) : ((projects.loadCommands() as unknown[]) ?? []), ...(actions ? { actions } : {}), base: { commands: layer === 'global' ? commands.read().raw : projects.loadCommands(), actions: store.snapshot(layer) } });
-  return { userData, ws, store, approvals, service, notices, writeOwn, readOwn, ownFile, record, save, prompts: () => prompts };
+  return { userData, ws, store, approvals, service, notices, writeOwn, readOwn, record, save, prompts: () => prompts };
 }
 
 const TESTS = { place: 'bar', label: 'Тесты', kind: 'console', mode: 'background', text: 'npm test' };
@@ -61,7 +52,17 @@ describe('писатель слоёв: «Сохранить» одобряет �
     assert.deepEqual(r.save('global', []), {});
     assert.equal(r.approvals.has('npm test'), false);
     assert.deepEqual(r.save('workspace', [TESTS]), {});
-    assert.equal(r.approvals.has('npm test'), true);
+    assert.equal(r.approvals.has('npm test'), false);
+  });
+
+  it('FR-22017: сохранение слоя проекта одобряет только команды, добавленные или изменённые в этом сохранении; пришедшие с диска (из репозитория) - нет', () => {
+    const r = rig();
+    r.writeOwn('workspace', [TESTS]);
+    assert.deepEqual(r.save('workspace', [{ ...TESTS, mode: 'terminal' }, LINT]), {});
+    assert.equal(r.approvals.has('npm test'), false);
+    assert.equal(r.approvals.has('eslint {path}'), true);
+    assert.deepEqual(r.save('workspace', [{ ...TESTS, text: 'npm test -- --bail' }, LINT]), {});
+    assert.equal(r.approvals.has('npm test -- --bail'), true);
   });
 
   it('ST-22006 AC-17: выключенная консольная запись тоже одобряется сохранением', () => {
@@ -121,7 +122,7 @@ describe('писатель слоёв: инструменты сессии на�
   it('ST-22007 AC-1: add_button tree + console принят, уведомление с отменой, list_buttons - «одобрена: нет», ответ называет неодобренность; отмена снимает запись', () => {
     const r = rig();
     const reply = r.service.add(3, { place: 'tree', label: 'Линт', kind: 'console', mode: 'terminal', text: 'eslint {path}', applies: 'file', mask: '*.ts' });
-    assert.match(reply, /Пункт дерева «Линт» добавлен в этом воркспейсе/);
+    assert.match(reply, /Пункт дерева «Линт» добавлен в этом проекте/);
     assert.match(reply, /команда не одобрена до согласия при первом запуске либо до сохранения слоя в окне «Кнопки»/);
     assert.deepEqual([r.notices[0].verb, r.notices[0].place, r.notices[0].label, typeof r.notices[0].undo], ['added', 'tree', 'Линт', 'number']);
     const listed = JSON.parse(r.service.list(3)).tree.find((x: { label: string }) => x.label === 'Линт');
