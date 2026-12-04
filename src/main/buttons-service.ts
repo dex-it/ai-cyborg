@@ -513,10 +513,11 @@ export class ButtonsService {
     store.saveLayer(layer, splitLayer(compactActions(entries, ctx.belowBar, this.deps.mac), ctx.below), base);
   }
 
-  /** «Сохранить» одобряет действующие шаблоны консольных записей сохранённого слоя (FR-22017); сбой записи одобрений - false. */
-  private approveLayer(store: NonNullable<ButtonsDeps['actions']>, layer: FileLayer): boolean {
+  /** «Сохранить» одобряет действующие шаблоны консольных записей сохранённого слоя (FR-22017); слой проекта приходит из репозитория, поэтому в нём - только тексты, которых до сохранения не было. Сбой записи одобрений - false. */
+  private approveLayer(store: NonNullable<ButtonsDeps['actions']>, layer: FileLayer, before: ReadonlySet<string>): boolean {
     if (!this.deps.approvals) return true;
-    return this.deps.approvals.approve(approvalTexts(this.actionsState(store.load()), layer));
+    const texts = approvalTexts(this.actionsState(store.load()), layer);
+    return this.deps.approvals.approve(layer === 'workspace' ? texts.filter((t) => !before.has(t)) : texts);
   }
 
   /** base: { actions } - снимок обоих файлов из окна; { commands } - прежний запрос без своего файла; null - сверки нет (текст из редактора). */
@@ -534,6 +535,7 @@ export class ButtonsService {
     const loaded = this.loadActions(store, scope);
     if ('error' in loaded) return loaded;
     const { config } = loaded;
+    const before = new Set(approvalTexts(loaded.state, scope));
     if (base !== null && 'commands' in base && norm(config[scope]) !== norm(base.commands)) return { error: CHANGED };
     const wantPrompts = prompts !== undefined ? compactPrompts(prompts) : undefined;
     const current = this.deps.prompts.read();
@@ -557,7 +559,7 @@ export class ButtonsService {
       if (promptsChanged) this.deps.prompts.savePrompts(wantPrompts as Record<string, unknown>);
     });
     if (failed && 'error' in failed) return failed;
-    const approved = approve ? this.approveLayer(store, scope) : true;
+    const approved = approve ? this.approveLayer(store, scope, before) : true;
     return { ...(approved ? {} : { approvalsFailed: true as const }), ...(checked.warnings.length ? { warnings: checked.warnings } : {}) };
   }
 

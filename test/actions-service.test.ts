@@ -5,10 +5,8 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { ActionApprovals } from '../src/main/action-approvals';
 import { resolveActions } from '../src/main/action-layers';
-import { ActionStore } from '../src/main/action-store';
 import { ButtonsService, type ButtonsNotice } from '../src/main/buttons-service';
 import { layerRig } from './layer-rig';
-import type { ActionEntry } from '../src/shared/actions';
 
 const dirs: string[] = [];
 after(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
@@ -16,7 +14,7 @@ after(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })))
 function rig(opts: { approvalsFile?: (userData: string) => string } = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-actions-service-'));
   dirs.push(userData);
-  const { ws, machine, projects, commands, store, sectionFile, writeOwn, readOwn } = layerRig(userData);
+  const { ws, projects, commands, store, writeOwn, readOwn } = layerRig(userData);
   const approvals = new ActionApprovals(opts.approvalsFile?.(userData) ?? path.join(userData, 'run-approvals.json'));
   let prompts: unknown;
   const notices: ButtonsNotice[] = [];
@@ -54,7 +52,17 @@ describe('писатель слоёв: «Сохранить» одобряет �
     assert.deepEqual(r.save('global', []), {});
     assert.equal(r.approvals.has('npm test'), false);
     assert.deepEqual(r.save('workspace', [TESTS]), {});
-    assert.equal(r.approvals.has('npm test'), true);
+    assert.equal(r.approvals.has('npm test'), false);
+  });
+
+  it('FR-22017: сохранение слоя проекта одобряет только команды, добавленные или изменённые в этом сохранении; пришедшие с диска (из репозитория) - нет', () => {
+    const r = rig();
+    r.writeOwn('workspace', [TESTS]);
+    assert.deepEqual(r.save('workspace', [{ ...TESTS, mode: 'terminal' }, LINT]), {});
+    assert.equal(r.approvals.has('npm test'), false);
+    assert.equal(r.approvals.has('eslint {path}'), true);
+    assert.deepEqual(r.save('workspace', [{ ...TESTS, text: 'npm test -- --bail' }, LINT]), {});
+    assert.equal(r.approvals.has('npm test -- --bail'), true);
   });
 
   it('ST-22006 AC-17: выключенная консольная запись тоже одобряется сохранением', () => {
