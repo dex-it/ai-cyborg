@@ -11,10 +11,10 @@ export function projectsProblemText(problem: ProjectsProblem, file: string | nul
 
 const FORBIDDEN_IN_NAME = /[/\\:*?"<>|\u0000-\u001f]/g;
 
-/** Имя файла по умолчанию для воркспейса: `<имя>.cyborg.json`; имя из одних запрещённых символов дают пустую строку. */
+/** Имя файла по умолчанию для воркспейса: `<имя>.cyws`; имя из одних запрещённых символов дают пустую строку. */
 export function defaultWorkspaceFile(name: string, home: string, sep: string): string {
   const slug = name.replace(FORBIDDEN_IN_NAME, '').trim();
-  return slug ? `${home}${sep}${slug}.cyborg.json` : '';
+  return slug ? `${home}${sep}${slug}.cyws` : '';
 }
 
 /** Каталог выбран кнопкой «Папка…»: имя файла остаётся, меняется только папка. */
@@ -30,7 +30,7 @@ export interface FileField {
   dir: string;
 }
 
-const FALLBACK_FILE = 'workspace.cyborg.json';
+const FALLBACK_FILE = 'workspace.cyws';
 
 export const initialFileField = (home: string): FileField => ({ value: '', edited: false, dir: home });
 

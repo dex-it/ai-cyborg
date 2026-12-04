@@ -1,4 +1,4 @@
-// Полоса кнопок-команд под терминалом сессии (фича 12): встроенные кнопки, общий набор и набор воркспейса, отправка текста в сессию.
+// Полоса кнопок-команд под терминалом сессии (фича 12): встроенные кнопки, общий набор и набор проекта, отправка текста в сессию.
 
 import {
   expandCommand,
@@ -33,7 +33,7 @@ export interface CommandBarsDeps {
   layout(): void;
   /** Окно «Кнопки»: на кнопке, на новой кнопке из предложенной или просто открыть. */
   openButtons(request?: { layer?: FileLayer; place?: 'bar'; label?: string; draft?: { label: string; text: string; submit: boolean; description?: string } }): void;
-  /** Открыт ли воркспейс: без него выключать кнопки в воркспейсе негде. */
+  /** Есть ли текущий проект: без него выключать кнопки в проекте негде. */
   workspaceOpen(): boolean;
   /** Выключить кнопку в слое без окна. */
   disableButton(layer: FileLayer, label: string): Promise<{ error?: string }>;
@@ -78,7 +78,7 @@ export class CommandBars {
   private readonly running = new Set<CommandTarget>();
   /** Кнопки, добавленные сессией: помечены «новая», пока человек их не нажал. */
   private readonly fresh = new Set<string>();
-  /** Слой, где кнопка родилась, по подписи в нижнем регистре: выключить в воркспейсе можно встроенную и общую. */
+  /** Слой, где кнопка родилась, по подписи в нижнем регистре: выключить в проекте можно встроенную и общую. */
   private origins = new Map<string, string>();
 
   constructor(private readonly deps: CommandBarsDeps) {}
@@ -108,7 +108,7 @@ export class CommandBars {
     this.running.delete(target);
   }
 
-  /** Общий набор и поле commands воркспейса как записаны; перерисовка только при изменении. */
+  /** Общий набор и слой проекта как записаны; перерисовка только при изменении. */
   setConfig(config: CommandsConfig & Partial<ActionsConfig>): void {
     const full: ActionsConfig = { globalActions: undefined, workspaceActions: undefined, ...config };
     const key = JSON.stringify([full.global ?? null, full.globalProblem ?? null, full.workspace ?? null, full.globalActions ?? null, full.globalActionsProblem ?? null, full.workspaceActions ?? null, full.workspaceActionsProblem ?? null]);
@@ -258,7 +258,7 @@ export class CommandBars {
           ? [['Сохранить как кнопку…', () => this.deps.openButtons({ layer: this.deps.workspaceOpen() ? 'workspace' : 'global', place: 'bar', draft })]]
           : [[`Изменить «${button.label}»…`, () => this.deps.openButtons({ label: button.label })]];
         if (!suggested && this.origins.get(button.label.toLowerCase()) !== 'workspace' && this.deps.workspaceOpen()) {
-          items.push(['Выключить в этом воркспейсе', () => void this.deps.disableButton('workspace', button.label).then((r) => r.error && this.say(target, `${button.label}: ${r.error}`, true))]);
+          items.push(['Выключить в этом проекте', () => void this.deps.disableButton('workspace', button.label).then((r) => r.error && this.say(target, `${button.label}: ${r.error}`, true))]);
         }
         this.deps.menu(node, node.textContent ?? '', items);
       });
@@ -269,7 +269,7 @@ export class CommandBars {
     gear.title = 'Кнопки…';
     gear.setAttribute('aria-label', 'Кнопки');
     gear.addEventListener('click', () => this.deps.openButtons());
-    // Черта на стыке кнопок общих слоёв и воркспейса.
+    // Черта на стыке кнопок общих слоёв и проекта.
     const own = (button: CommandButton): boolean => this.origins.get(button.label.toLowerCase()) === 'workspace';
     const placed = this.commands.flatMap((button, index) => {
       const node = make(button, false);

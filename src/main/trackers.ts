@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { childEnvNow, envReady } from './child-env';
 import { DEFAULT_PROMPTS, fillPrompt } from './prompts';
-import { readTrackers, validateHosts, validateJira, type Project, type ProjectsState, type TrackerSettings } from './projects';
+import { ProjectFileError, readTrackers, validateHosts, validateJira, type Project, type ProjectsState, type TrackerSettings } from './projects';
 
 export type { TrackerSettings } from './projects';
 
@@ -315,7 +315,12 @@ export function saveProjectsState(
   const valid = validateProjectsState(raw);
   if (!valid) throw new Error('Некорректные источники задач проекта');
   const prev = store.load();
-  store.save(valid);
+  try {
+    store.save(valid);
+  } catch (error) {
+    if (error instanceof ProjectFileError && sourcesChanged(prev, valid)) trackers.resetAuth();
+    throw error;
+  }
   if (sourcesChanged(prev, valid)) trackers.resetAuth();
 }
 

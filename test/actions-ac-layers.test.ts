@@ -19,12 +19,11 @@ import { ActionJobs, type SpawnPort } from '../src/main/action-jobs';
 import { resolveActions } from '../src/main/action-layers';
 import { openMenu, type MenuItem } from '../src/main/action-menu';
 import { createActionRunner, MISSING_RECORD, type ConsentInfo, type RunOutcome } from '../src/main/action-run';
-import { ActionStore, actionsFileOf, GLOBAL_ACTIONS_FILE } from '../src/main/action-store';
+import { ActionStore } from '../src/main/action-store';
 import type { SessionInfo, ValueCtx, ValuePorts } from '../src/main/action-values';
 import { ButtonsService } from '../src/main/buttons-service';
-import { CommandStore } from '../src/main/command-store';
+import { layerRig } from './layer-rig';
 import type { FileLayer } from '../src/main/commands';
-import { ProjectStore } from '../src/main/projects';
 import { actionCtx, addAction, buttonsView, renameAction, setActionDisabled, setActionFields, type ButtonRow, type ButtonsState } from '../src/shared/buttons';
 import { BUILTIN_LABELS, BUILTIN_TREE, gestureLabel, type ActionEntry, type RowRef } from '../src/shared/actions';
 import { actionMarks, gestureChoices, hotkeyLostText, NOT_APPROVED_MARK, saveRequest, sourceText, unapprovedToSave, writeActionEntries } from '../src/renderer/buttons-dialog';
@@ -36,10 +35,7 @@ function rig() {
   const root = path.join(userData, 'proj');
   fs.mkdirSync(root);
   fs.writeFileSync(path.join(root, 'a.ts'), '');
-  const ws = path.join(userData, 'team.cyborg.json');
-  const projects = new ProjectStore(ws);
-  const commands = new CommandStore(path.join(userData, 'commands.json'));
-  const store = new ActionStore({ userData, workspaceFile: () => ws, commands, projects });
+  const { ws, machine, projects, commands, store, sectionFile, writeOwn, readOwn } = layerRig(userData);
   const approvals = new ActionApprovals(path.join(userData, 'action-approvals.json'));
   let prompts: unknown;
   const service = new ButtonsService({
@@ -51,10 +47,8 @@ function rig() {
     actions: store,
     approvals,
   });
-  const ownFile = (layer: FileLayer): string => (layer === 'global' ? path.join(userData, GLOBAL_ACTIONS_FILE) : actionsFileOf(ws));
-  const writeOwn = (layer: FileLayer, entries: unknown[]): void => fs.writeFileSync(ownFile(layer), JSON.stringify({ version: 1, entries }));
   /** Оба файла каждого слоя побайтно: отказ сохранения их не трогает. */
-  const disk = (): string => JSON.stringify([ownFile('global'), ownFile('workspace'), ws, path.join(userData, 'commands.json')].map((f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null)));
+  const disk = (): string => JSON.stringify([sectionFile('global'), sectionFile('workspace'), ws, path.join(userData, 'commands.json')].map((f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null)));
   /** Окно открыто: состояние и снимок с диска, признак одобрения - как у окна. */
   const open = (layer: FileLayer = 'workspace') => {
     const cfg = store.load();

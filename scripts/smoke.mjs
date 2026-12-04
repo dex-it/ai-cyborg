@@ -29,6 +29,11 @@ const seedBar = [
   { label: 'Приберись', text: 'приберись', submit: true, hotkey: 'F4', description: 'Фраза «приберись»: убрать за собой, например слитые ветки.' },
 ];
 writeFileSync(join(userData, 'commands.json'), JSON.stringify(seedBar));
+// После первой записи слой проекта лежит в .cyborg/project.json репозитория, настройки машины - в userData/config.json.
+const projectFile = join(repo, '.cyborg', 'project.json');
+const configFile = join(userData, 'config.json');
+const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
+const editJson = (file, change) => writeFileSync(file, JSON.stringify(change(readJson(file))));
 
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=smoke', '-c', 'user.email=smoke@example.com', '-C', cwd, ...args], { stdio: 'pipe' });
 git(repo, 'init', '-q', '-b', 'main');
@@ -481,10 +486,11 @@ async function main() {
   await ev('document.querySelector("#buttons-save").click()');
   await waitFor('окно закрыто сохранением', async () => !(await winOpen()));
   await waitFor('кнопки из воркспейса на полосе без перезапуска, общие переставлены', async () => (await barButtons()).join() === 'Приберись,Сливай,Сделай PR,Мердж,Ветка,Задача,PR,Предложи,Спроси,Вставка');
-  const stored = JSON.parse(readFileSync(legacyFile, 'utf8'));
-  assert.equal(stored.commands.length, 8, 'кнопки не легли в файл воркспейса');
+  const stored = readJson(projectFile);
+  assert.equal(stored.commands.length, 8, 'кнопки не легли в файл проекта');
   assert.deepEqual(stored.commands.slice(0, 2), [{ label: 'Приберись' }, { label: 'Сливай' }], 'перестановка общих не записана местами');
-  assert.equal(stored.projects.length, 2, 'запись кнопок затёрла проекты');
+  assert.equal(readJson(legacyFile).projects.length, 2, 'запись кнопок затёрла проекты');
+  assert.equal(readJson(legacyFile).commands, undefined, 'слой проекта лёг в файл воркспейса');
 
   await barButton('Ветка');
   await waitFor('{branch} подставлена веткой сессии', async () => (await squeezed()).includes('got:[веткаmain]'));
@@ -523,7 +529,7 @@ async function main() {
   assert.ok(!(await squeezed()).includes('got:[безввода]'), 'кнопка без submit нажала Enter');
 
   // Файл правят снаружи (другим редактором): полоса подхватывает его при возврате фокуса окну.
-  writeFileSync(legacyFile, JSON.stringify({ ...stored, commands: [...stored.commands, { label: 'Внешняя', text: 'снаружи', submit: true }] }));
+  editJson(projectFile, (file) => ({ ...file, commands: [...file.commands, { label: 'Внешняя', text: 'снаружи', submit: true }] }));
   await ev('window.dispatchEvent(new Event("focus"))');
   await waitFor('правка файла снаружи подхвачена', async () => (await barButtons()).includes('Внешняя'));
 
@@ -536,8 +542,9 @@ async function main() {
   await ev('document.querySelector("#buttons-save").click()');
   await waitFor('окно закрыто сохранением общего слоя', async () => !(await winOpen()));
   await waitFor('новая общая кнопка после прежних общих и перед кнопками воркспейса', async () => (await barButtons()).join().startsWith('Приберись,Сливай,Сделай PR,Мердж,Общая,Ветка'));
-  assert.deepEqual(JSON.parse(readFileSync(join(userData, 'commands.json'), 'utf8')).slice(-1), [{ label: 'Общая', text: 'для всех', submit: true }], 'общий слой не лёг в userData');
-  assert.ok(!JSON.parse(readFileSync(legacyFile, 'utf8')).commands.some((b) => b.label === 'Общая'), 'общая кнопка попала в файл воркспейса');
+  assert.deepEqual(readJson(configFile).commands.slice(-1), [{ label: 'Общая', text: 'для всех', submit: true }], 'общий слой не лёг в config.json');
+  assert.equal(readJson(join(userData, 'commands.json')).length, seedBar.length, 'прежний commands.json тронут записью');
+  assert.ok(!readJson(projectFile).commands.some((b) => b.label === 'Общая'), 'общая кнопка попала в файл проекта');
   log('кнопки-команды: общий набор, правка в окне «Кнопки», подстановки, сочетание, вставка без Enter, правка файла снаружи, предложенные моделью, общий слой');
 
   // Правила по полям через окно и меню полосы: выключение, замена, захват сочетания, ✦ в кнопку, кнопка от сессии.
@@ -545,7 +552,7 @@ async function main() {
   const barMenu = (label) => ev(`[...document.querySelectorAll(".workspace-pane.active .command-button")].find((b) => b.firstChild.textContent === ${JSON.stringify(label)}).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))`);
   const menuItems = () => ev('[...document.querySelectorAll("#repo-menu .menu-item")].map((i) => i.textContent)');
   const menuClick = (label) => ev(`[...document.querySelectorAll("#repo-menu .menu-item")].find((i) => i.textContent.startsWith(${JSON.stringify(label)})).click()`);
-  const wsCommands = () => JSON.parse(readFileSync(legacyFile, 'utf8')).commands;
+  const wsCommands = () => readJson(projectFile).commands;
   const winOpenOn = async () => {
     await clickMenu(mainEv, 'Кнопки…');
     await waitFor('окно «Кнопки» открыто', winOpen);
@@ -558,7 +565,7 @@ async function main() {
   };
   await barMenu('Мердж');
   await waitFor('меню кнопки полосы', async () => (await menuItems()).length >= 2);
-  assert.deepEqual(await menuItems(), ['Изменить «Мердж»…', 'Выключить в этом воркспейсе']);
+  assert.deepEqual(await menuItems(), ['Изменить «Мердж»…', 'Выключить в этом проекте']);
   const menuBox = await ev('(() => { const r = document.querySelector("#repo-menu").getBoundingClientRect(); return { top: r.top, bottom: r.bottom, h: innerHeight }; })()');
   assert.ok(menuBox.top >= 0 && menuBox.bottom <= menuBox.h, `меню кнопки полосы вышло за окно: ${JSON.stringify(menuBox)}`);
   await menuClick('Выключить');
@@ -660,15 +667,14 @@ async function main() {
   await waitFor('сочетание вернулось', async () => /F2/.test(await barTitle('Сделай PR')));
 
   // Файл слоя правят снаружи при открытом окне: нижний слой подхватывается без переоткрытия, негодная запись остаётся открытой в форме при правке подписи.
-  const wsBefore = readFileSync(legacyFile, 'utf8');
-  const globalFile = join(userData, 'commands.json');
-  const globalBefore = readFileSync(globalFile, 'utf8');
+  const wsBefore = readFileSync(projectFile, 'utf8');
+  const globalBefore = readFileSync(configFile, 'utf8');
   await winOpenOn();
-  writeFileSync(globalFile, JSON.stringify([...JSON.parse(globalBefore), { label: 'Снаружи', text: 'снаружи', submit: true }]));
+  editJson(configFile, (file) => ({ ...file, commands: [...file.commands, { label: 'Снаружи', text: 'снаружи', submit: true }] }));
   await ev('window.dispatchEvent(new Event("focus"))');
   await waitFor('общая кнопка снаружи появилась в окне на слое воркспейса', async () => (await winRows()).includes('Снаружи'));
   const wsJson = JSON.parse(wsBefore);
-  writeFileSync(legacyFile, JSON.stringify({ ...wsJson, commands: [...wsJson.commands, { label: 'X', text: '' }] }));
+  writeFileSync(projectFile, JSON.stringify({ ...wsJson, commands: [...wsJson.commands, { label: 'X', text: '' }] }));
   await ev('window.dispatchEvent(new Event("focus"))');
   await waitFor('негодная запись видна в окне', async () => (await winRows()).includes('X'));
   await winPick('X');
@@ -676,8 +682,8 @@ async function main() {
   assert.match(await text('#buttons-form'), /Удалить запись/, 'форма негодной записи закрылась при правке подписи');
   await ev('window.confirm = () => true; document.querySelector("#buttons-cancel").click()');
   await waitFor('окно закрыто', async () => !(await winOpen()));
-  writeFileSync(legacyFile, wsBefore);
-  writeFileSync(globalFile, globalBefore);
+  writeFileSync(projectFile, wsBefore);
+  writeFileSync(configFile, globalBefore);
   await ev('window.dispatchEvent(new Event("focus"))');
   log('кнопки: выключение из меню полосы и окна, замена с сочетанием, захват и возврат сочетания, ✦ в кнопку, кнопка от сессии с уведомлением и отменой, внешняя правка при открытом окне');
 
@@ -706,8 +712,7 @@ async function main() {
   await winAdd(4, 'Объясни', 'Объясни {jira_key}', false);
   await ev('document.querySelector("#buttons-save").click()');
   await waitFor('окно закрыто сохранением промптов', async () => !(await winOpen()));
-  const promptsFile = join(userData, 'prompts.json');
-  const afterSave = JSON.parse(readFileSync(promptsFile, 'utf8'));
+  const afterSave = readJson(configFile).prompts;
   assert.equal(afterSave['jira.start'].text, 'Смоук-промпт {jira_key}', 'промпт не лёг в общий файл промптов');
   assert.deepEqual(afterSave.buttons, [{ place: 'jira', label: 'Объясни', text: 'Объясни {jira_key}' }], 'своя кнопка запуска не легла в prompts.json');
   assert.deepEqual(JSON.parse(readFileSync(legacyFile, 'utf8')), beforePrompts, 'запись промптов тронула файл воркспейса');
@@ -716,25 +721,24 @@ async function main() {
   await waitFor('сессия по своей кнопке получила её промпт', async () => readFileSync(fakeArgsLog, 'utf8').includes('Объясни SMK-5'));
   await ev(`window.cyborg.kill(${idOwn}); 1`);
   // Негодная запись, правленная руками, не заменяется встроенной молча: сессия не стартует и называет причину.
-  writeFileSync(promptsFile, JSON.stringify({ 'jira.start': { text: '-p {jira_key}' } }));
+  editJson(configFile, (file) => ({ ...file, prompts: { 'jira.start': { text: '-p {jira_key}' } } }));
   const refused = await ev(`window.cyborg.createSession("p1", ${JSON.stringify(repo)}, [], { jira: { key: "SMK-4" } }).then(() => "стартовала", (error) => String(error))`);
   assert.match(refused, /text не может начинаться с «-»/, 'негодный промпт из файла не назван');
   assert.ok(!readFileSync(fakeArgsLog, 'utf8').includes('SMK-4'), 'сессия с негодным промптом стартовала');
-  writeFileSync(promptsFile, JSON.stringify(afterSave));
+  editJson(configFile, (file) => ({ ...file, prompts: afterSave }));
   log('промпты кнопок: окно «Кнопки», проверка, правка доходит до сессии, негодный промпт не стартует молча');
 
   // Фича 22: меню строки дерева (Shift+F10 и канал), фоновая консольная команда с согласием, итог в уведомлении, группа «Дерево» в окне «Кнопки», число фоновых команд в вопросе выхода.
-  const actionsFile = join(userData, 'actions.json');
-  writeFileSync(
-    actionsFile,
-    JSON.stringify({
+  editJson(configFile, (file) => ({
+    ...file,
+    actions: {
       version: 1,
       entries: [
         { place: 'tree', label: 'Смоук-фон', kind: 'console', mode: 'background', text: 'echo smoke-{name}', applies: 'file' },
         { place: 'tree', label: 'Смоук-сон', kind: 'console', mode: 'background', text: 'sleep 30; echo {name}', applies: 'any' },
       ],
-    }),
-  );
+    },
+  }));
   await ev('window.dispatchEvent(new Event("focus")); 1');
   // Системное меню и окно согласия в xvfb не кликнуть: popup и showMessageBox подменены, их содержимое записывается.
   await mainEv(`(() => {
@@ -931,7 +935,8 @@ async function main() {
 // Первый запуск с пустым userData: окно создания воркспейса, «Отмена», «Создать…» из меню, файл, «Недавние», замок, настройки в своей сессии.
 async function firstRun() {
   const freshData = join(base, 'userdata-first');
-  const wsFile = join(base, 'team.cyborg.json');
+  rmSync(join(repo, '.cyborg'), { recursive: true, force: true });
+  const wsFile = join(base, 'team.cyws');
   mkdirSync(freshData);
   const started = await launch(freshData);
   extraApps.push(started.proc);
@@ -952,7 +957,7 @@ async function firstRun() {
   await waitFor('«Создать…» открыло то же окно', opened);
   const fill = (selector, value) => ev(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await fill('#workspace-name', 'Команда');
-  assert.equal(await ev('document.querySelector("#workspace-file").value'), `${homedir()}/Команда.cyborg.json`, 'файл по умолчанию не следует за именем');
+  assert.equal(await ev('document.querySelector("#workspace-file").value'), `${homedir()}/Команда.cyws`, 'файл по умолчанию не следует за именем');
   await fill('#workspace-file', wsFile);
   await fill('#workspace-project', 'Основной');
   assert.equal(await ev('document.querySelector("#workspace-create").disabled'), true, '«Создать» доступна без репозитория');
@@ -989,7 +994,7 @@ async function firstRun() {
   assert.ok(readdirSync(join(freshData, 'workspaces')).length === 1, 'нет каталога сессии воркспейса');
 
   // Перезапуск с --workspace и относительным путём: те же проекты и прежний размер шрифта из сессии воркспейса.
-  const again = await launch(freshData, ['--workspace=team.cyborg.json'], base);
+  const again = await launch(freshData, ['--workspace=team.cyws'], base);
   extraApps.push(again.proc);
   ({ ev } = await cdp((await waitFor('страница после перезапуска', async () => (await again.pages())[0])).webSocketDebuggerUrl));
   await waitFor('проект после перезапуска', async () => /Основной/.test(await text0(ev, '#project-select')));
@@ -999,7 +1004,7 @@ async function firstRun() {
   log('--workspace: относительный путь, проекты и настройки интерфейса пережили перезапуск');
 
   // Несуществующий файл: пустой перечень, а файл (и замок) не создаются стартом.
-  const missingFile = join(base, 'typo.cyborg.json');
+  const missingFile = join(base, 'typo.cyws');
   const missing = await launch(freshData, [`--workspace=${missingFile}`], base);
   extraApps.push(missing.proc);
   ({ ev } = await cdp((await waitFor('страница с несуществующим файлом', async () => (await missing.pages())[0])).webSocketDebuggerUrl));

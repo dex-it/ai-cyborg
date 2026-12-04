@@ -145,7 +145,7 @@ const commandBars = new CommandBars({
   send: (id, data) => api.input(id, data),
   layout: () => requestAnimationFrame(() => active && fitSession(active)),
   openButtons: (request) => void buttonsDialog.open(request),
-  workspaceOpen: () => workspaceFile !== null,
+  workspaceOpen: () => project !== null,
   disableButton: (layer, label) => api.applyButtons({ op: 'disable', place: 'bar', label, layer, disabled: true }).then((reply) => (reply.error ? reply : (void reloadCommands(), reply))),
   menu: (anchor, label, items) => showPickMenu(anchor, label, items.map(([text, run]) => pickItem(text, undefined, run))),
   undoButtons: (id) => api.undoButtons(id).then((reply) => (void reloadCommands(), void reloadLaunchButtons(), void buttonsDialog.refresh(), reply)),
@@ -202,7 +202,7 @@ function renderProjectSelect(): void {
 function selectProject(next: Project | null, save = true): void {
   project = next;
   state.lastProjectId = next?.id ?? null;
-  if (save) persist();
+  if (save) void persist().then(reloadProjectLayer);
   renderProjectSelect();
   document.title = windowTitle(__APP_VERSION__, next?.name ?? null, workspaceName);
   api.projectSelected(!!next);
@@ -222,11 +222,21 @@ function selectProject(next: Project | null, save = true): void {
 }
 
 /** Отказ записи не откатывает состояние в памяти: оператор не теряет ввод, но знает, что на диск он не лёг. */
-function persist(): void {
-  if (!workspaceFile) return;
-  api.saveProjects(state).catch((error: Error) => {
-    alert(`Не удалось сохранить проекты: ${error.message}. Изменения действуют до закрытия приложения, на диск они не записаны.`);
-  });
+function persist(): Promise<void> {
+  if (!workspaceFile) return Promise.resolve();
+  return api.saveProjects(state).then(
+    () => undefined,
+    (error: Error) => {
+      alert(`Не удалось сохранить проекты: ${error.message}. Изменения действуют до закрытия приложения, на диск они не записаны.`);
+    },
+  );
+}
+
+// Слой кнопок - файл текущего проекта: после записи выбора его перечитывают полоса, кнопки запуска и окно «Кнопки».
+function reloadProjectLayer(): void {
+  void reloadCommands();
+  void reloadLaunchButtons();
+  void buttonsDialog.refresh();
 }
 
 const projectDialog = byId<HTMLDialogElement>('project-dialog');
@@ -2224,7 +2234,7 @@ splitter.addEventListener('mousedown', (down) => {
   window.addEventListener('mouseup', up);
 });
 
-// Кнопки-команды живут в общем файле и в файле воркспейса: правка в них (редактором Cyborg или чужим) подхватывается без перезапуска (FR-12006).
+// Кнопки-команды живут в файле настроек машины и в файле проекта: правка в них (редактором Cyborg или чужим) подхватывается без перезапуска (FR-12006).
 function reloadCommands(): Promise<void> {
   return api.loadCommands().then((config) => {
     actionsView = resolveActions(config, mac);

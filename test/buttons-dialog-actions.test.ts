@@ -5,11 +5,10 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { ActionApprovals } from '../src/main/action-approvals';
 import { resolveActions } from '../src/main/action-layers';
-import { ActionStore, actionsFileOf, GLOBAL_ACTIONS_FILE } from '../src/main/action-store';
+import { ActionStore } from '../src/main/action-store';
 import { ButtonsService } from '../src/main/buttons-service';
-import { CommandStore } from '../src/main/command-store';
+import { layerRig } from './layer-rig';
 import type { FileLayer } from '../src/main/commands';
-import { ProjectStore } from '../src/main/projects';
 import { actionCtx, buttonsView, GROUP_TITLES, setActionFields, type ButtonRow, type ButtonsState } from '../src/shared/buttons';
 import {
   actionFormFields,
@@ -34,10 +33,7 @@ after(() => dirs.forEach((d) => fs.rmSync(d, { recursive: true, force: true })))
 function rig(opts: { approvalsFile?: (userData: string) => string } = {}) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-buttons-dialog-'));
   dirs.push(userData);
-  const ws = path.join(userData, 'team.cyborg.json');
-  const projects = new ProjectStore(ws);
-  const commands = new CommandStore(path.join(userData, 'commands.json'));
-  const store = new ActionStore({ userData, workspaceFile: () => ws, commands, projects });
+  const { ws, machine, projects, commands, store, sectionFile, writeOwn, readOwn } = layerRig(userData);
   const approvals = new ActionApprovals(opts.approvalsFile?.(userData) ?? path.join(userData, 'action-approvals.json'));
   let prompts: unknown;
   const service = new ButtonsService({
@@ -49,7 +45,6 @@ function rig(opts: { approvalsFile?: (userData: string) => string } = {}) {
     actions: store,
     approvals,
   });
-  const writeOwn = (layer: FileLayer, entries: unknown[]): void => fs.writeFileSync(layer === 'global' ? path.join(userData, GLOBAL_ACTIONS_FILE) : actionsFileOf(ws), JSON.stringify({ version: 1, entries }));
   /** Окно открыто: состояние и снимок с диска тем же чтением, признак одобрения одним запросом. */
   const open = (layer: FileLayer = 'workspace') => {
     const cfg = store.load();

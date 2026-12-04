@@ -22,8 +22,8 @@ describe('projectsProblemText', () => {
 
 describe('окно создания воркспейса', () => {
   it('файл по умолчанию - в домашнем каталоге; запрещённые символы имени отбрасываются', () => {
-    assert.equal(defaultWorkspaceFile('Команда', '/home/u', '/'), '/home/u/Команда.cyborg.json');
-    assert.equal(defaultWorkspaceFile('a/b:c', '/home/u', '/'), '/home/u/abc.cyborg.json');
+    assert.equal(defaultWorkspaceFile('Команда', '/home/u', '/'), '/home/u/Команда.cyws');
+    assert.equal(defaultWorkspaceFile('a/b:c', '/home/u', '/'), '/home/u/abc.cyws');
     assert.equal(defaultWorkspaceFile('/\\:*?', '/home/u', '/'), '');
   });
   it('«Папка…» меняет только каталог', () => {
@@ -43,16 +43,16 @@ describe('окно создания воркспейса', () => {
 describe('поле файла окна создания', () => {
   it('«Папка…», затем имя: файл в выбранной папке по имени', () => {
     let field = fileAfterDir(initialFileField('/home/u'), '', '/srv/ws', '/');
-    assert.equal(field.value, '/srv/ws/workspace.cyborg.json');
+    assert.equal(field.value, '/srv/ws/workspace.cyws');
     field = fileAfterName(field, 'Team', '/');
-    assert.equal(field.value, '/srv/ws/Team.cyborg.json');
+    assert.equal(field.value, '/srv/ws/Team.cyws');
   });
   it('имя, «Папка…», правка имени: папка сохраняется, имя файла меняется', () => {
     let field = fileAfterName(initialFileField('/home/u'), 'Team', '/');
     field = fileAfterDir(field, 'Team', '/srv/ws', '/');
-    assert.equal(field.value, '/srv/ws/Team.cyborg.json');
+    assert.equal(field.value, '/srv/ws/Team.cyws');
     field = fileAfterName(field, 'Crew', '/');
-    assert.equal(field.value, '/srv/ws/Crew.cyborg.json');
+    assert.equal(field.value, '/srv/ws/Crew.cyws');
   });
   it('правка поля руками отвязывает путь от имени, «Папка…» меняет только каталог', () => {
     let field = fileAfterEdit(initialFileField('/home/u'), '/a/mine.json');

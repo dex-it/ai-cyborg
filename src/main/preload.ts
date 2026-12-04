@@ -32,7 +32,7 @@ export interface WorkspaceInfo {
 
 export type WorkspaceCreateReply = { error?: string; exists?: true };
 
-export type LoadedCommands = ActionsConfig & { snapshots: Partial<Record<FileLayer, LayerSnapshot>> };
+export type LoadedCommands = ActionsConfig & { projectName: string | null; snapshots: Partial<Record<FileLayer, LayerSnapshot>> };
 
 const api = {
   platform: process.platform,

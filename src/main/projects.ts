@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { MAX_JIRA_PROJECTS, PROJECT_KEY } from './jira-keys';
 import { keepCorruptCopy, writeJsonAtomic } from './jsonfile';
+import { mainRepoOf, readProjectFile, writeProjectFile, projectFileOf } from './project-config';
 
 export { MAX_JIRA_PROJECTS, PROJECT_KEY } from './jira-keys';
 
@@ -128,17 +129,71 @@ function shapeProblem(state: unknown): string | null {
 /** Поля файла воркспейса, которыми владеют свои каналы, а не состояние проектов окна. */
 const OWN_FIELDS = ['commands'] as const;
 
+// Общие поля одного файла достались бы всем проектам с этим репозиторием: они остаются в записи воркспейса.
+function sharedMains(projects: Project[], mainsFile?: string): Set<string> {
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const p of projects) {
+    const main = Array.isArray(p.repos) ? mainRepoOf(p, mainsFile) : null;
+    if (!main) continue;
+    if (seen.has(main)) shared.add(main);
+    seen.add(main);
+  }
+  return shared;
+}
+
+/** Не удалось записать файл проекта в репозиторий; файл воркспейса к этому моменту уже записан. */
+export class ProjectFileError extends Error {}
+
+/** Слой кнопок и действий текущего проекта: файл проекта в главном репозитории, а где его разделов нет - прежние поля воркспейса. */
+export interface ProjectLayer {
+  project: Project;
+  /** Файл проекта главного репозитория; у проекта без репозитория - null. */
+  file: string | null;
+  /** Раздел commands файла проекта, а без него - поле commands файла воркспейса. */
+  commands: unknown;
+  /** Раздел actions файла проекта; нет - undefined (прежний файл действий читает ActionStore). */
+  actions: unknown;
+  /** Файл проекта есть, но негоден или это ссылка: слой читается из прежних полей, запись отказывает. */
+  problem?: string;
+}
+
+export interface ProjectLayerPatch {
+  commands?: unknown[];
+  /** Ключ есть - раздел заменяется (undefined убирает); ключа нет - раздел остаётся как есть. */
+  actions?: unknown;
+}
+
+/** Общие поля проекта, которые живут в файле проекта; по ним решается, нужна ли запись. */
+const sharedKey = (p: Project): string => JSON.stringify([p.name, p.description, p.trackers.github, p.trackers.gitlab, p.jira ? [p.jira.enabled, p.jira.projects] : null]);
+
+/** Поля из файла проекта поверх записи воркспейса: негодное значение поля оставляет значение записи. */
+function withFileFields(p: Project, data: Record<string, unknown>): Project {
+  const trackers = readTrackers(data.trackers);
+  const jira = readJira(data.jira);
+  return {
+    ...p,
+    name: typeof data.name === 'string' && data.name.trim() ? data.name : p.name,
+    description: typeof data.description === 'string' ? data.description : p.description,
+    ...(trackers ? { trackers } : {}),
+    ...(jira ? { jira } : {}),
+  };
+}
+
 export class ProjectStore {
   private lastProblem: ProjectsProblem | null = null;
   /** Байты повреждённого файла, для которых копия уже сделана: повторное чтение того же файла копий не плодит. */
   private copied: Buffer | null = null;
   private unreadable = false;
+  private fileProblems = new Map<string, string>();
+  private readonly warned = new Set<string>();
 
-  /** defaults - значения прежнего общего trackers.json для проекта без поля источников; читаются лениво. */
+  /** defaults - значения прежнего общего trackers.json для проекта без поля источников; читаются лениво; mainsFile - passport-local.json с отметками главных репозиториев. */
   constructor(
     private readonly file: string,
     private readonly defaults: () => TrackerSettings = () => ({ github: false, gitlab: false }),
     private readonly now: () => Date = () => new Date(),
+    private readonly mainsFile?: string,
   ) {}
 
   /**
@@ -147,6 +202,7 @@ export class ProjectStore {
    */
   load(): ProjectsState {
     this.unreadable = false;
+    this.fileProblems = new Map();
     let raw: Buffer;
     try {
       raw = fs.readFileSync(this.file);
@@ -186,7 +242,31 @@ export class ProjectStore {
         ...(voiceHosts.length ? { voiceHosts } : {}),
       };
     });
-    return { projects, lastProjectId: state.lastProjectId ?? null };
+    const shared = sharedMains(projects, this.mainsFile);
+    return { projects: projects.map((p) => this.withProjectFile(p, shared)), lastProjectId: state.lastProjectId ?? null };
+  }
+
+  /** Негодные файлы проектов последнего чтения: главный репозиторий и причина; проект в таком случае взят из записи воркспейса. */
+  projectFileProblems(): { repo: string; problem: string }[] {
+    return [...this.fileProblems].map(([repo, problem]) => ({ repo, problem }));
+  }
+
+  private withProjectFile(p: Project, shared: Set<string>): Project {
+    const main = Array.isArray(p.repos) ? mainRepoOf(p, this.mainsFile) : null;
+    if (!main || shared.has(main)) return p;
+    const read = readProjectFile(main);
+    if (read.kind === 'problem') {
+      this.noteProblem(main, read.problem);
+      return p;
+    }
+    return read.kind === 'ok' ? withFileFields(p, read.data) : p;
+  }
+
+  private noteProblem(repo: string, problem: string): void {
+    this.fileProblems.set(repo, problem);
+    if (this.warned.has(problem)) return;
+    this.warned.add(problem);
+    console.warn(`${problem}: проект «${repo}» взят из файла воркспейса`);
   }
 
   /** Замечание последнего чтения, пока приложение работает: после первого save файл заменён, а копия и замечание остаются. */
@@ -199,30 +279,97 @@ export class ProjectStore {
     // Кнопки команд (фича 12) принадлежат своему каналу: интерфейс их не держит, а запись проектов их не теряет.
     const file = this.readFileObject();
     const own = Object.fromEntries(OWN_FIELDS.flatMap((field) => (file?.[field] === undefined ? [] : [[field, file[field]]])));
+    const before = this.load();
     writeJsonAtomic(this.file, { ...state, ...own });
+    this.syncProjectFiles(state, before);
   }
 
-  /** Поле `commands` файла воркспейса как записано; нет файла, он повреждён или поля нет - undefined. */
-  loadCommands(): unknown {
-    return this.readFileObject()?.commands;
-  }
-
-  /** Пишет только `commands`, остальное в файле (проекты, прочие поля) остаётся. Повреждённый и не прочитанный файл не затирается. */
-  saveCommands(commands: unknown[]): void {
-    this.saveField('commands', commands, 'кнопки');
-  }
-
-  private saveField(field: (typeof OWN_FIELDS)[number], value: unknown, what: string): void {
-    if (this.unreadable) throw new Error(`Файл проектов не прочитан (${this.lastProblem?.detail}), запись затёрла бы его`);
-    let base: Record<string, unknown>;
-    try {
-      base = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      if (typeof base !== 'object' || base === null || Array.isArray(base)) throw new SyntaxError('корень файла не объект');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') base = { projects: [], lastProjectId: null };
-      else throw new Error(`Файл воркспейса не разобран (${(error as Error).message}): исправьте его, ${what} записаны не были`);
+  // Общие поля уходят в файл проекта только при изменении: выбор проекта (lastProjectId) его не создаёт и не трогает.
+  private syncProjectFiles(state: ProjectsState, before: ProjectsState): void {
+    const errors: string[] = [];
+    const shared = sharedMains(state.projects, this.mainsFile);
+    for (const p of state.projects) {
+      const main = mainRepoOf(p, this.mainsFile);
+      if (!main || shared.has(main)) continue;
+      const read = readProjectFile(main);
+      if (read.kind === 'problem') {
+        this.noteProblem(main, read.problem);
+        continue;
+      }
+      const known = before.projects.find((x) => x.id === p.id) ?? (read.kind === 'ok' ? withFileFields(p, read.data) : undefined);
+      if (known && sharedKey(known) === sharedKey(p)) continue;
+      if (!fs.existsSync(main)) {
+        console.warn(`Репозиторий ${main} не найден: файл проекта «${p.name}» не записан`);
+        continue;
+      }
+      try {
+        writeProjectFile(main, (data) => {
+          data.name = p.name;
+          data.description = p.description;
+          data.trackers = { github: p.trackers.github, gitlab: p.trackers.gitlab };
+          if (p.jira) data.jira = { enabled: p.jira.enabled, projects: p.jira.projects };
+          else delete data.jira;
+        });
+      } catch (error) {
+        errors.push(`проект «${p.name}»: ${(error as Error).message}`);
+      }
     }
-    writeJsonAtomic(this.file, { ...base, [field]: value });
+    if (errors.length) throw new ProjectFileError(`Файл проекта не записан (${errors.join('; ')}); перечень проектов сохранён в файле воркспейса`);
+  }
+
+  /** Текущий проект - тот же выбор, что в окне: последний выбранный, иначе первый. */
+  currentProject(): Project | null {
+    const state = this.load();
+    return state.projects.find((p) => p.id === state.lastProjectId) ?? state.projects[0] ?? null;
+  }
+
+  /** Слой кнопок и действий текущего проекта; проектов нет - null. */
+  layer(): ProjectLayer | null {
+    const project = this.currentProject();
+    if (!project) return null;
+    const main = mainRepoOf(project, this.mainsFile);
+    const read = main ? readProjectFile(main) : ({ kind: 'absent' } as const);
+    const legacy = this.readFileObject()?.commands;
+    const data = read.kind === 'ok' ? read.data : undefined;
+    return {
+      project,
+      file: main ? projectFileOf(main) : null,
+      commands: data && data.commands !== undefined ? data.commands : legacy,
+      actions: data?.actions,
+      ...(read.kind === 'problem' ? { problem: read.problem } : {}),
+    };
+  }
+
+  /** Пишет разделы слоя одним атомарным файлом проекта; файла не было - в него идут и общие поля проекта. */
+  saveLayer(patch: ProjectLayerPatch): void {
+    const project = this.currentProject();
+    if (!project) throw new Error('Проект не выбран');
+    const main = mainRepoOf(project, this.mainsFile);
+    if (!main) throw new Error(`У проекта «${project.name}» нет репозитория: файл проекта некуда записать`);
+    writeProjectFile(main, (data) => {
+      if (data.name === undefined) {
+        const shared = withFileFields(project, {});
+        data.name = shared.name;
+        data.description = shared.description;
+        data.trackers = { github: shared.trackers.github, gitlab: shared.trackers.gitlab };
+        if (shared.jira) data.jira = { enabled: shared.jira.enabled, projects: shared.jira.projects };
+      }
+      if (patch.commands !== undefined) data.commands = patch.commands;
+      if ('actions' in patch) {
+        if (patch.actions === undefined) delete data.actions;
+        else data.actions = patch.actions;
+      }
+    });
+  }
+
+  /** Раздел commands слоя текущего проекта; проекта нет или раздела нет - undefined. */
+  loadCommands(): unknown {
+    return this.layer()?.commands;
+  }
+
+  /** Пишет только раздел commands слоя; actions файла проекта остаётся. */
+  saveCommands(commands: unknown[]): void {
+    this.saveLayer({ commands });
   }
 
   private readFileObject(): Record<string, unknown> | null {

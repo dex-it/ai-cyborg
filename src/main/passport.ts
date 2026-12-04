@@ -26,6 +26,7 @@ import {
   type RepoView,
 } from '../shared/passport';
 import { writeJsonAtomic } from './jsonfile';
+import { readLocal } from './project-config';
 import type { Project } from './projects';
 import { CLOSE_PASSPORT_ITEM_TOOL, LIST_PASSPORT_ITEMS_TOOL } from './session-tools';
 
@@ -208,23 +209,6 @@ export async function pointerOk(repo: string, main: string): Promise<boolean> {
     if (path.resolve(passportDir(repo), decodeURI(href)) === target) return true;
   }
   return false;
-}
-
-interface LocalData {
-  mains: Record<string, string>;
-}
-
-// Отметка главного репозитория хранится у Cyborg, не в репозитории (D-47).
-function readLocal(file: string): LocalData {
-  try {
-    const raw: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (isRecord(raw) && isRecord(raw.mains)) {
-      return { mains: Object.fromEntries(Object.entries(raw.mains).filter((e): e is [string, string] => typeof e[1] === 'string')) };
-    }
-  } catch {
-    // файла нет или он негоден: отметок нет
-  }
-  return { mains: {} };
 }
 
 export type PassportAction =

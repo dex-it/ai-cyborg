@@ -1,4 +1,4 @@
-// Окно «Кнопки»: одна форма на встроенные, общие и свои кнопки воркспейса (фича 12). Правки копятся в черновике, главный процесс проверяет и пишет слой целиком.
+// Окно «Кнопки»: одна форма на встроенные, общие и свои кнопки проекта (фича 12). Правки копятся в черновике, главный процесс проверяет и пишет слой целиком.
 
 import {
   actionCtx,
@@ -55,7 +55,7 @@ export const MODE_LABELS: Record<RunMode, string> = { terminal: 'В окне т�
 export const APPLIES_LABELS: Record<Applies, string> = { file: 'файл', dir: 'каталог', root: 'корень', any: 'любая строка' };
 
 /** Ответ commands:load с полями фичи 22; snapshots - тексты обоих файлов слоя, прочитанные тем же вызовом. */
-export type LoadedCommands = CommandsConfig & Partial<ActionsConfig> & { snapshots?: Partial<Record<FileLayer, LayerSnapshot>> };
+export type LoadedCommands = CommandsConfig & Partial<ActionsConfig> & { projectName?: string | null; snapshots?: Partial<Record<FileLayer, LayerSnapshot>> };
 
 export type ActionFormField = 'label' | 'kind' | 'text' | 'mode' | 'submit' | 'applies' | 'mask' | 'gesture' | 'hotkey' | 'description';
 
@@ -258,7 +258,7 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
   let dragPlace: ButtonPlace | null = null;
   /** Состояние файлов, от перечитывания которого человек уже отказался: заново об одном и том же не спрашиваем. */
   let declined = '';
-  /** Всё, что окно прочитало с диска в последний раз: файлы обоих слоёв, prompts.json и наличие воркспейса. */
+  /** Всё, что окно прочитало с диска в последний раз: файлы обоих слоёв, prompts.json и текущий проект. */
   let seenDisk = '';
 
   const draftText = (): string => JSON.stringify([state.commands[layer] ?? null, state.actions?.[layer] ?? null, layer === 'global' ? (state.prompts ?? null) : null]);
@@ -287,7 +287,8 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
   function apply(disk: Disk): void {
     state.commands = { global: disk.config.global, workspace: disk.config.workspace };
     state.prompts = disk.prompts.raw;
-    state.hasWorkspace = disk.file !== null;
+    state.hasWorkspace = disk.config.projectName !== undefined ? disk.config.projectName !== null : disk.file !== null;
+    tabs.workspace.textContent = disk.config.projectName ? `Проект «${disk.config.projectName}»` : 'Проект';
     if (disk.config.snapshots) state.actions = { global: disk.config.globalActions, workspace: disk.config.workspaceActions };
     else delete state.actions;
     loadProblem = [disk.config.globalProblem, disk.config.globalActionsProblem, disk.config.workspaceActionsProblem, disk.prompts.problem].filter(Boolean).join('\n');
@@ -380,7 +381,7 @@ export function initButtonsDialog(deps: ButtonsDialogDeps): ButtonsDialog {
     for (const key of ['global', 'workspace'] as const) {
       tabs[key].setAttribute('aria-pressed', String(key === layer));
       (tabs[key] as HTMLButtonElement).disabled = key === 'workspace' && !state.hasWorkspace;
-      if (key === 'workspace') tabs[key].title = state.hasWorkspace ? '' : 'Воркспейс не открыт';
+      if (key === 'workspace') tabs[key].title = state.hasWorkspace ? '' : 'Проект не выбран';
     }
     const current = view();
     const treeRows = current.groups.find((g) => g.place === 'tree')?.rows ?? [];

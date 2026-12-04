@@ -87,8 +87,8 @@ export const GROUP_TITLES: Record<ButtonPlace, string> = {
 
 export const PLACES: readonly ButtonPlace[] = ['bar', 'tree', 'mr', 'task', 'jira'];
 export const LAUNCH_ONLY: readonly ButtonPlace[] = ['mr', 'task', 'jira'];
-export const READ_ONLY_LAUNCH = 'правятся во всех воркспейсах';
-export const LAYER_NAMES: Record<Layer, string> = { builtin: 'встроенная', global: 'общая', workspace: 'этот воркспейс' };
+export const READ_ONLY_LAUNCH = 'правятся во всех проектах';
+export const LAYER_NAMES: Record<Layer, string> = { builtin: 'встроенная', global: 'общая', workspace: 'этот проект' };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const labelOf = (item: unknown): string | null => (isRecord(item) && typeof item.label === 'string' ? item.label : null);
@@ -410,7 +410,7 @@ export function giveBackHotkey(ctx: LayerCtx, loser: string): OpResult {
 
 const EMPTY_ACTIONS: ActionsConfig = { global: undefined, workspace: undefined, globalActions: undefined, workspaceActions: undefined };
 
-/** Набор действий окна до слоя upTo включительно: слой воркспейса виден только поверх общего. */
+/** Набор действий окна до слоя upTo включительно: слой проекта виден только поверх общего. */
 export function actionsConfig(state: ButtonsState, upTo: FileLayer = 'workspace'): ActionsConfig {
   const ws = upTo === 'workspace';
   return { global: state.commands.global, workspace: ws ? state.commands.workspace : undefined, globalActions: state.actions?.global, workspaceActions: ws ? state.actions?.workspace : undefined };

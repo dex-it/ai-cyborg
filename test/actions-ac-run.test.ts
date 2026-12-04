@@ -11,14 +11,13 @@ import { ActionApprovals } from '../src/main/action-approvals';
 import { ActionJobs, type SpawnPort } from '../src/main/action-jobs';
 import { resolveActions } from '../src/main/action-layers';
 import { APPROVAL_NOT_SAVED, BAD_REQUEST, createActionRunner, DASH_FIRST, REMOTE_CONSOLE, type ConsentInfo, type RunnerDeps } from '../src/main/action-run';
-import { ActionStore, actionsFileOf, GLOBAL_ACTIONS_FILE } from '../src/main/action-store';
+import { ActionStore } from '../src/main/action-store';
 import { sessionRowRoots, startSession } from '../src/main/action-ipc';
 import { actionTerminalLaunch, actionTerminalPort } from '../src/main/action-terminal';
 import { SessionRefs, type SessionInfo, type ValueCtx, type ValuePorts } from '../src/main/action-values';
 import { ButtonsService } from '../src/main/buttons-service';
-import { CommandStore } from '../src/main/command-store';
+import { layerRig } from './layer-rig';
 import { validateSessionStart, type Mr, type MrListResult } from '../src/main/mrs';
-import { ProjectStore } from '../src/main/projects';
 import { BUTTON_TOOLS, sessionTools } from '../src/main/session-tools';
 import { gitRoot } from '../src/main/git';
 import { bindTreeActions, type TreeActionsDeps } from '../src/renderer/tree-actions';
@@ -86,10 +85,7 @@ interface StandOpts { userData?: string; approvalsFile?: string; terminal?: Runn
 
 function stand(opts: StandOpts = {}) {
   const userData = opts.userData ?? freshDir('ud');
-  const ws = path.join(userData, 'team.cyborg.json');
-  const projects = new ProjectStore(ws);
-  const commands = new CommandStore(path.join(userData, 'commands.json'));
-  const store = new ActionStore({ userData, workspaceFile: () => ws, commands, projects });
+  const { ws, machine, projects, commands, store, sectionFile, writeOwn, readOwn } = layerRig(userData);
   const approvals = new ActionApprovals(opts.approvalsFile ?? path.join(userData, 'action-approvals.json'));
   let prompts: unknown;
   const service = new ButtonsService({
@@ -100,9 +96,6 @@ function stand(opts: StandOpts = {}) {
     actions: store,
     approvals,
   });
-  const ownFile = (layer: 'global' | 'workspace'): string => (layer === 'global' ? path.join(userData, GLOBAL_ACTIONS_FILE) : actionsFileOf(ws));
-  const writeOwn = (layer: 'global' | 'workspace', entries: unknown[]): void => fs.writeFileSync(ownFile(layer), JSON.stringify({ version: 1, entries }));
-  const readOwn = (layer: 'global' | 'workspace'): unknown[] => (fs.existsSync(ownFile(layer)) ? JSON.parse(fs.readFileSync(ownFile(layer), 'utf8')).entries : []);
   const save = (layer: 'global' | 'workspace', actions: unknown[]) =>
     service.save({ scope: layer, commands: layer === 'global' ? ((commands.read().raw as unknown[]) ?? []) : ((projects.loadCommands() as unknown[]) ?? []), actions, base: { commands: layer === 'global' ? commands.read().raw : projects.loadCommands(), actions: store.snapshot(layer) } });
 

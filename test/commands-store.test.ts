@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { ButtonsService } from '../src/main/buttons-service';
 import { MAX_COMMANDS_TEXT } from '../src/main/commands';
 import { CommandStore } from '../src/main/command-store';
-import { ProjectStore, type ProjectsState } from '../src/main/projects';
+import { MachineConfig } from '../src/main/machine-config';
+import { projectFileOf } from '../src/main/project-config';
+import { ProjectStore } from '../src/main/projects';
 
 let dir: string;
 let file: string;
@@ -17,54 +19,57 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 const project = { id: 'p', name: 'P', description: '', repos: ['/r'], trackers: { github: false, gitlab: false } };
-const state: ProjectsState = { projects: [project], lastProjectId: 'p' };
 const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
 const button = { label: 'A', text: 'a', submit: true };
 
-describe('ProjectStore: кнопки команд в файле воркспейса', () => {
-  it('нет файла или поля - undefined; поле читается как записано', () => {
+describe('ProjectStore: кнопки команд слоя проекта', () => {
+  const repo = (): string => {
+    const dirPath = path.join(dir, 'repo');
+    fs.mkdirSync(dirPath, { recursive: true });
+    return fs.realpathSync(dirPath);
+  };
+  const withProject = (extra: object = {}): ProjectStore => {
+    fs.writeFileSync(file, JSON.stringify({ projects: [{ ...project, repos: [repo()] }], lastProjectId: 'p', ...extra }));
+    return new ProjectStore(file);
+  };
+  const projectFile = (): string => projectFileOf(repo());
+
+  it('нет проекта - слой недоступен: undefined, запись отказывает', () => {
     const store = new ProjectStore(file);
     assert.equal(store.loadCommands(), undefined);
-    fs.writeFileSync(file, JSON.stringify({ projects: [], lastProjectId: null }));
+    assert.throws(() => store.saveCommands([button]), /Проект не выбран/);
+    assert.equal(fs.existsSync(file), false);
+  });
+
+  it('файла проекта нет - слой читается из поля commands файла воркспейса', () => {
+    const store = withProject();
     assert.equal(store.loadCommands(), undefined);
-    fs.writeFileSync(file, JSON.stringify({ projects: [], lastProjectId: null, commands: [button] }));
+    fs.writeFileSync(file, JSON.stringify({ projects: [{ ...project, repos: [repo()] }], lastProjectId: 'p', commands: [button] }));
     assert.deepEqual(store.loadCommands(), [button]);
   });
 
-  it('saveCommands пишет только commands: проекты и чужие поля остаются', () => {
-    fs.writeFileSync(file, JSON.stringify({ ...state, note: 'x' }));
-    new ProjectStore(file).saveCommands([button]);
-    assert.deepEqual(read(), { ...state, note: 'x', commands: [button] });
-  });
-
-  it('saveCommands на отсутствующий файл создаёт воркспейс с пустым перечнем проектов', () => {
-    new ProjectStore(file).saveCommands([button]);
-    assert.deepEqual(read(), { projects: [], lastProjectId: null, commands: [button] });
-  });
-
-  it('сохранение проектов не теряет кнопки, записанные другим каналом', () => {
-    const store = new ProjectStore(file);
-    store.save(state);
+  it('saveCommands создаёт файл проекта в главном репозитории; файл воркспейса остаётся как был', () => {
+    const store = withProject({ commands: [{ label: 'Старая', text: 'x' }] });
+    const before = fs.readFileSync(file, 'utf8');
     store.saveCommands([button]);
-    store.save({ ...state, lastProjectId: null });
-    assert.deepEqual(read(), { ...state, lastProjectId: null, commands: [button] });
+    assert.equal(fs.readFileSync(file, 'utf8'), before);
+    assert.deepEqual(JSON.parse(fs.readFileSync(projectFile(), 'utf8')), { version: 1, name: 'P', description: '', trackers: { github: false, gitlab: false }, commands: [button] });
+    assert.deepEqual(store.loadCommands(), [button]);
+  });
+
+  it('сохранение проектов не теряет кнопки, записанные прежней версией в файл воркспейса', () => {
+    const store = withProject({ commands: [button] });
+    store.save(store.load());
+    assert.deepEqual(read().commands, [button]);
     assert.equal(store.load().projects.length, 1);
   });
 
-  it('повреждённый файл не затирается записью кнопок', () => {
-    fs.writeFileSync(file, '{oops');
-    assert.throws(() => new ProjectStore(file).saveCommands([button]), /не разобран.*кнопки записаны не были/);
-    assert.equal(fs.readFileSync(file, 'utf8'), '{oops');
-    fs.writeFileSync(file, '[1]');
-    assert.throws(() => new ProjectStore(file).saveCommands([button]), /корень файла не объект/);
-    assert.equal(fs.readFileSync(file, 'utf8'), '[1]');
-  });
-
-  it('не прочитанный файл (нет доступа) записью кнопок не затирается', () => {
-    fs.mkdirSync(file);
-    const store = new ProjectStore(file);
-    store.load();
-    assert.throws(() => store.saveCommands([button]), /не прочитан/);
+  it('негодный файл проекта не затирается записью кнопок', () => {
+    const store = withProject();
+    fs.mkdirSync(path.dirname(projectFile()), { recursive: true });
+    fs.writeFileSync(projectFile(), '{oops');
+    assert.throws(() => store.saveCommands([button]), /не разобран.*запись не выполнена/);
+    assert.equal(fs.readFileSync(projectFile(), 'utf8'), '{oops');
   });
 });
 
@@ -112,21 +117,26 @@ describe('ButtonsService.saveText: запись текста слоя из ре�
   });
 });
 
-describe('CommandStore: общий набор кнопок в userData', () => {
-  const shared = () => path.join(dir, 'commands.json');
-
-  it('нет файла - undefined без замечания; записанный массив читается как есть', () => {
-    const store = new CommandStore(shared());
+describe('CommandStore: общий набор кнопок в настройках машины', () => {
+  it('нет файлов - undefined без замечания; записанный массив читается как есть', () => {
+    const store = new CommandStore(new MachineConfig(dir));
     assert.deepEqual(store.read(), { raw: undefined });
     store.saveCommands([button]);
     assert.deepEqual(store.read(), { raw: [button] });
   });
 
-  it('повреждённый файл - замечание при чтении, запись его не затирает', () => {
-    fs.writeFileSync(shared(), '[oops');
-    const store = new CommandStore(shared());
+  it('прежний commands.json читается, пока нет config.json', () => {
+    fs.writeFileSync(path.join(dir, 'commands.json'), JSON.stringify([button]));
+    assert.deepEqual(new CommandStore(new MachineConfig(dir)).read(), { raw: [button] });
+  });
+
+  it('повреждённый прежний файл - замечание при чтении, запись его не затирает', () => {
+    const shared = path.join(dir, 'commands.json');
+    fs.writeFileSync(shared, '[oops');
+    const store = new CommandStore(new MachineConfig(dir));
     assert.match(store.read().problem ?? '', /не разобран/);
     assert.throws(() => store.saveCommands([button]), /кнопки записаны не были/);
-    assert.equal(fs.readFileSync(shared(), 'utf8'), '[oops');
+    assert.equal(fs.readFileSync(shared, 'utf8'), '[oops');
+    assert.equal(fs.existsSync(path.join(dir, 'config.json')), false);
   });
 });
