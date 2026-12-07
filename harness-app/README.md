@@ -26,6 +26,19 @@ CYBORG_PLUGINS_DIR=../../cyborg-plugins npm start
 
 Аргументы приложения: `--workspace=<файл>`, `--no-workspace`, `--safe-mode`, `--user-plugins`, `--trace-args`.
 
+## Упаковка и установка
+
+```sh
+npm run build && npm run pack   # на той платформе, под которую пакет
+```
+
+В `out/` появится `cyborg-harness-<версия>-<платформа>-<архитектура>` - `.zip` на macOS, `.tar.gz` на Linux; такие же пакеты прикладывает к прогону workflow `harness-app`. Поставка плагинов лежит внутри `app.asar`, `node-pty` - в `app.asar.unpacked`, фьюзы Electron выключают режим Node, `NODE_OPTIONS` и `--inspect`.
+
+- macOS: распаковать и перенести `Cyborg Harness.app` в «Программы». Сборка подписана ad hoc, без Developer ID и нотаризации, поэтому Gatekeeper не даст открыть скачанный архив обычным способом: `xattr -dr com.apple.quarantine "/Applications/Cyborg Harness.app"`.
+- Linux: распаковать и запустить `cyborg-harness`. Если система не даёт песочнице Chromium подняться (AppArmor в Ubuntu 23.10+), владельцем `chrome-sandbox` делается root с правами `4755`.
+
+Запуск из Dock и Finder: у упакованного приложения `PATH` дополняется из оболочки входа, иначе `claude`, `git` и `gh` не найдутся.
+
 ## Состав
 
 `app.config.json` называет бандл и добавки к нему:
@@ -57,9 +70,12 @@ CYBORG_PLUGINS_DIR=../../cyborg-plugins npm start
 ```sh
 npm run typecheck && npm test   # меню, раскладка, включение плагинов, PATH, запрет alert/confirm
 npm run smoke                   # настоящее окно после сборки; на Linux: xvfb-run -a node scripts/smoke.mjs --no-sandbox
+npm run smoke:packed            # упакованное приложение после npm run pack
 ```
 
 Дымовая проверка ждёт, что все плагины поставки активны, в журнале ядра нет отказов (`rejected`, `invalid`, `failed` и родственных им) и отказов CSP, каждый вид отрисован, пункты плагинов дошли до меню, а модальное окно плагина открывается и закрывается.
+
+Проверка упакованного приложения: фьюзы в бинарнике, плагины работают из `app.asar`, `node-pty` оттуда запускает процесс, подмена встроенного плагина из каталога пользователя отвергнута, изменённый файл поставки виден в окне (поставка проверяется в режиме `warn`: приложение предупреждает, но не отказывает).
 
 ## Чего ещё нет
 
