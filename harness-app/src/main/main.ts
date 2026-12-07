@@ -39,6 +39,7 @@ import {
 import { planEnabled } from './enabled.ts';
 import { describeMenu, menuTemplate, type MenuActions, type PluginMenuEntry } from './menu.ts';
 import { mergePath, readShellPath } from './shell-path.ts';
+import { CREATE_FILTERS, defaultWorkspaceFile, newWorkspaceProblem, OPEN_FILTERS } from './workspace-files.ts';
 
 // Своё имя, а значит и своя папка данных: приложение в корне репозитория зовётся `cyborg`, и на macOS без учёта регистра имя «Cyborg» легло бы в его папку.
 const APP_NAME = 'Cyborg Harness';
@@ -108,19 +109,48 @@ const dragRoot = path.join(userData, 'drag-root');
 registerViewChannels({ plugins, dragRoot: () => dragRoot });
 
 const control = restarts({ plugins, window: () => win, recent, workspaceFile, safeMode });
-windowChannel('workspace:open', (file) => control.openWorkspace(file));
-windowChannel('workspace:open-new', (file) => control.openWorkspaceInNewWindow(file));
+windowChannel('workspace:open', (file) => openWorkspace(file));
+windowChannel('workspace:open-new', (file) => openWorkspaceInNewWindow(file));
 windowChannel('workspace:create', () => createWorkspace());
 windowChannel('app:safe-mode', (on) => control.switchSafeMode(on));
 
 /** Новый файл воркспейса и переход в него; существующий файл не перезаписывается, а открывается. */
 async function createWorkspace(): Promise<void> {
   if (!win) return;
-  const picked = await dialog.showSaveDialog(win, { title: 'Новый воркспейс', defaultPath: 'workspace.cyborg.json', filters: [{ name: 'Воркспейс Cyborg', extensions: ['json'] }] });
+  const picked = await dialog.showSaveDialog(win, { title: 'Новый воркспейс', defaultPath: defaultWorkspaceFile(os.homedir()), filters: CREATE_FILTERS });
   if (picked.canceled || !picked.filePath) return;
+  const problem = newWorkspaceProblem(picked.filePath);
+  if (problem !== undefined) throw new Error(problem);
   if (!fs.existsSync(picked.filePath)) writeFileAtomic(picked.filePath, '{}\n', { mode: PRIVATE_FILE_MODE });
-  recent.add(picked.filePath);
-  await control.openWorkspace(fs.realpathSync(picked.filePath));
+  await control.openWorkspace(remember(picked.filePath));
+}
+
+/** Ядро открывает по пути только воркспейс из «Недавних», поэтому выбранный здесь файл сначала попадает туда. */
+function remember(file: string): string {
+  recent.add(file);
+  return fs.realpathSync(file);
+}
+
+/**
+ * Воркспейс из «Недавних» (`arg` - путь) или из окна выбора. Окно своё: у ядра фильтр только `.json`
+ * (`restarts` в @cyborg-harness/electron), и файл `.cyws` в нём не выбрать.
+ */
+async function chosenWorkspace(arg: unknown): Promise<unknown> {
+  if (arg !== undefined) return arg;
+  const options = { title: 'Открыть воркспейс', filters: OPEN_FILTERS, properties: ['openFile' as const] };
+  const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+  const file = picked.canceled ? undefined : picked.filePaths[0];
+  return file === undefined ? undefined : remember(file);
+}
+
+async function openWorkspace(arg: unknown): Promise<void> {
+  const file = await chosenWorkspace(arg);
+  if (file !== undefined) await control.openWorkspace(file);
+}
+
+async function openWorkspaceInNewWindow(arg: unknown): Promise<void> {
+  const file = await chosenWorkspace(arg);
+  if (file !== undefined) await control.openWorkspaceInNewWindow(file);
 }
 
 /** Работающие сессии и несохранённая правка: закрытие окна и пункт «Выход» сначала спрашивают. */
@@ -137,9 +167,9 @@ const run = (what: string, work: Promise<unknown>) => void work.catch((error: un
 
 const actions: MenuActions<PluginMenuEntry> = {
   create: () => run('Новый воркспейс', createWorkspace()),
-  open: () => run('Открыть воркспейс', control.openWorkspace(undefined)),
-  openInNewWindow: () => run('Открыть в новом окне', control.openWorkspaceInNewWindow(undefined)),
-  openRecent: (file) => run('Открыть воркспейс', control.openWorkspace(file)),
+  open: () => run('Открыть воркспейс', openWorkspace(undefined)),
+  openInNewWindow: () => run('Открыть в новом окне', openWorkspaceInNewWindow(undefined)),
+  openRecent: (file) => run('Открыть воркспейс', openWorkspace(file)),
   quit: () =>
     void (plugins.livePty > 0 ? confirmClose() : Promise.resolve(true)).then((agreed) => {
       if (agreed) app.quit();

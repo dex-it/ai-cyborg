@@ -1,6 +1,9 @@
 export interface AppConfig {
   readonly bundle: string;
-  readonly extra?: Readonly<Record<string, readonly string[]>>;
 }
 export function readJson(file: string): AppConfig;
-export function extraPlugins(config: AppConfig): readonly string[];
+export function buildDelivery(options: { readonly config: AppConfig; readonly out: string; readonly bundleDir?: string; readonly pluginsRepo?: string }): {
+  readonly id: string;
+  readonly version: string;
+  readonly enabled: readonly string[];
+};
