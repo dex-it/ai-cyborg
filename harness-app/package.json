@@ -1,0 +1,35 @@
+{
+  "name": "cyborg-harness-app",
+  "productName": "Cyborg Harness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cyborg на ядре Cyborg Harness: оболочка окна над поставкой плагинов. Отдельно от приложения в корне репозитория",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "npm run build && electron dist",
+    "typecheck": "tsc --noEmit",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test test/*.test.ts",
+    "smoke": "node scripts/smoke.mjs",
+    "postinstall": "electron-rebuild -f -w node-pty"
+  },
+  "harnessPackages": ["@cyborg-harness/contracts", "@cyborg-harness/core", "@cyborg-harness/electron", "cyborg-plugin"],
+  "dependencies": {
+    "node-pty": "^1.1.0"
+  },
+  "devDependencies": {
+    "@electron/asar": "^4.3.2",
+    "@electron/fuses": "^2.1.3",
+    "@electron/packager": "^20.3.1",
+    "@electron/rebuild": "^4.2.1",
+    "@types/node": "^26.6.5",
+    "electron": "^45.4.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "node-pty@1.1.0": true
+  }
+}
