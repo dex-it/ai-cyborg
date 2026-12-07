@@ -12,6 +12,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test test/*.test.ts",
     "smoke": "node scripts/smoke.mjs",
+    "pack": "node scripts/pack.mjs",
+    "smoke:packed": "node scripts/smoke-packed.mjs",
     "postinstall": "electron-rebuild -f -w node-pty"
   },
   "harnessPackages": ["@cyborg-harness/contracts", "@cyborg-harness/core", "@cyborg-harness/electron", "cyborg-plugin"],
