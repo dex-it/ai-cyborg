@@ -50,6 +50,7 @@ import { mrUrl, validateMrDetailsArgs, validateMrListArgs, validateSessionStart 
 import { PassportService, systemClaudeAvailable } from './passport';
 import { ProjectStore } from './projects';
 import { MachineConfig } from './machine-config';
+import { direnvCommand, PrelaunchStore } from './prelaunch';
 import { SessionManager, sessionEnv } from './sessions';
 import { resumeSession } from './session-resume';
 import { McpServer } from './mcp';
@@ -132,6 +133,8 @@ const markEntries = (projectId: string, entries: HistoryEntry[], favorites = ses
 };
 const builtinPlugins = new BuiltinPlugins(path.join(__dirname, 'plugins'), path.join(app.getPath('userData'), 'builtin-plugins.json'));
 sessions.plugins = () => builtinPlugins.forSession();
+const prelaunch = new PrelaunchStore(path.join(app.getPath('userData'), 'session-prelaunch.json'));
+sessions.prelaunch = (project) => prelaunch.of(project);
 if (fs.existsSync(path.join(__dirname, 'agentd.js'))) sessions.agentd = path.join(__dirname, 'agentd.js');
 const handoffs = new Handoffs((request) => {
   if (!win || win.isDestroyed()) return false;
@@ -753,6 +756,13 @@ ipcMain.handle('env:cancel', (_event, name: unknown) => managedEnv.cancel(name))
 ipcMain.handle('env:names', () => managedEnv.inheritedNames());
 ipcMain.handle('env:reveal', (_event, name: unknown) => managedEnv.reveal(name));
 ipcMain.handle('env:failure-output', (_event, name: unknown) => managedEnv.failureOutput(name));
+const prelaunchProject = (projectId: unknown): string => {
+  const project = projects.load().projects.find((p) => p.id === projectId);
+  if (!project) throw new Error('Проект не найден');
+  return project.id;
+};
+ipcMain.handle('prelaunch:view', (_event, projectId: unknown) => ({ command: prelaunch.of(prelaunchProject(projectId)), direnv: direnvCommand(loginShell('/bin/bash')) }));
+ipcMain.handle('prelaunch:save', (_event, projectId: unknown, command: unknown) => prelaunch.set(prelaunchProject(projectId), command));
 ipcMain.handle('env:stale', () => sessions.staleSessions());
 // Перезапуск с новым окружением: локальная продолжается с --resume, удалённая засыпает и просыпается на хосте.
 ipcMain.handle('session:restart', async (_event, projectId: unknown, id: unknown) => {

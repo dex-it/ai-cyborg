@@ -44,7 +44,7 @@ class FakeNode {
 }
 
 const ids = new Map<string, FakeNode>();
-for (const id of ['env-dialog', 'env-body', 'env-error', 'env-close', 'env-add', 'env-unset-new', 'env-new-name', 'env-names']) ids.set(id, new FakeNode('div'));
+for (const id of ['env-dialog', 'env-body', 'env-error', 'env-close', 'env-add', 'env-unset-new', 'env-new-name', 'env-names', 'env-prelaunch', 'env-prelaunch-title', 'env-prelaunch-command', 'env-prelaunch-direnv']) ids.set(id, new FakeNode('div'));
 Object.assign(globalThis, {
   window: { innerHeight: 900 },
   document: { createElement: (tag: string) => new FakeNode(tag), createElementNS: (_ns: string, tag: string) => new FakeNode(tag), getElementById: (id: string) => ids.get(id) },
@@ -83,6 +83,8 @@ async function open(v: EnvVarView, failureOutput: string | null = null) {
     envReveal: async () => null,
     envFailureOutput: async () => failureOutput,
     envNames: async () => ['HOME', 'TOKEN', 'ZZ_KEY'],
+    prelaunchView: async () => ({ command: '', direnv: '' }),
+    prelaunchSave: async () => {},
   };
   ids.get('env-dialog')!.open = false;
   await new EnvDialog(api).open();
@@ -177,5 +179,90 @@ describe('окно «Окружение»: подсказка имени', () =>
     list.children[0].fire('click');
     assert.equal(input.value, 'ZZ_KEY');
     assert.equal(list.hidden, true);
+  });
+});
+
+describe('окно «Окружение»: команда перед запуском Claude', () => {
+  const node = (id: string) => ids.get(id)!;
+  const openWith = async (project: { id: string; name: string } | null, stored: string | Error, saveError?: Error) => {
+    const { EnvDialog } = await import('../src/renderer/env-dialog');
+    const saved: [string, string][] = [];
+    const view: EnvView = { vars: [], problems: [], starting: false };
+    const api = {
+      envView: async () => view,
+      envSave: async () => view,
+      envSelect: async () => ({ ok: true as const }),
+      envUnset: async () => {},
+      envUntouch: async () => {},
+      envRemove: async () => {},
+      envCancel: async () => {},
+      envReveal: async () => null,
+      envFailureOutput: async () => null,
+      envNames: async () => [],
+      prelaunchView: async () => {
+        if (stored instanceof Error) throw stored;
+        return { command: stored, direnv: 'загрузить envrc' };
+      },
+      prelaunchSave: async (id: string, command: string) => {
+        saved.push([id, command]);
+        if (saveError) throw saveError;
+      },
+    };
+    for (const id of ['env-dialog', 'env-prelaunch-command', 'env-prelaunch-direnv']) ids.set(id, new FakeNode('div'));
+    await new EnvDialog(api, () => project).open();
+    return saved;
+  };
+  const type = (value: string) => {
+    node('env-prelaunch-command').value = value;
+    node('env-prelaunch-command').fire('input');
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+
+  it('без выбранного проекта поля нет; у проекта - его имя и сохранённая команда', async () => {
+    await openWith(null, 'x');
+    assert.equal(node('env-prelaunch').hidden, true);
+    await openWith({ id: 'p', name: 'Шлюз' }, '. ./env');
+    assert.equal(node('env-prelaunch').hidden, false);
+    assert.match(node('env-prelaunch-title').textContent, /Шлюз/);
+    assert.equal(node('env-prelaunch-command').value, '. ./env');
+  });
+
+  it('кнопка direnv видна только у пустого поля, подставляет команду и сохраняет её', async () => {
+    await openWith({ id: 'p', name: 'P' }, 'своя');
+    assert.equal(node('env-prelaunch-direnv').hidden, true);
+    const saved = await openWith({ id: 'p', name: 'P' }, '');
+    assert.equal(node('env-prelaunch-direnv').hidden, false);
+    node('env-prelaunch-direnv').fire('click');
+    assert.deepEqual(saved, [['p', 'загрузить envrc']]);
+    assert.equal(node('env-prelaunch-command').value, 'загрузить envrc');
+    assert.equal(node('env-prelaunch-direnv').hidden, true);
+  });
+
+  it('правка сохраняется один раз - по уходу из поля или закрытию окна; без правки записи нет', async () => {
+    const saved = await openWith({ id: 'p', name: 'P' }, 'a');
+    node('env-prelaunch-command').fire('change');
+    assert.deepEqual(saved, []);
+    type('b');
+    node('env-prelaunch-command').fire('change');
+    node('env-dialog').open = false;
+    node('env-dialog').fire('close');
+    assert.deepEqual(saved, [['p', 'b']]);
+    const closing = await openWith({ id: 'p', name: 'P' }, 'a');
+    type('');
+    node('env-dialog').open = false;
+    node('env-dialog').fire('close');
+    assert.deepEqual(closing, [['p', '']]);
+  });
+
+  it('отказ чтения и записи виден в окне', async () => {
+    await openWith({ id: 'p', name: 'P' }, new Error("Error invoking remote method 'prelaunch:view': Error: Файл повреждён"));
+    assert.equal(node('env-error').textContent, 'Файл повреждён');
+    const saved = await openWith({ id: 'p', name: 'P' }, 'a', new Error('Команда содержит NUL'));
+    type('b');
+    node('env-prelaunch-command').fire('change');
+    await settle();
+    assert.equal(node('env-error').textContent, 'Команда содержит NUL');
+    node('env-prelaunch-command').fire('change');
+    assert.equal(saved.length, 2, 'после отказа правка не считается сохранённой');
   });
 });

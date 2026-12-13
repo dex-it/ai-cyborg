@@ -57,6 +57,9 @@ const api = {
   envReveal: (name: string): Promise<string | null> => ipcRenderer.invoke('env:reveal', name),
   envFailureOutput: (name: string): Promise<string | null> => ipcRenderer.invoke('env:failure-output', name),
   envNames: (): Promise<string[]> => ipcRenderer.invoke('env:names'),
+  /** Команда проекта перед запуском claude и готовая строка direnv для оболочки запуска. */
+  prelaunchView: (projectId: string): Promise<{ command: string; direnv: string }> => ipcRenderer.invoke('prelaunch:view', projectId),
+  prelaunchSave: (projectId: string, command: string): Promise<void> => ipcRenderer.invoke('prelaunch:save', projectId, command),
   envStale: (): Promise<{ id: number; names: string[]; noRestart?: true }[]> => ipcRenderer.invoke('env:stale'),
   /** Перезапуск сессии с новым окружением: локальная продолжается с --resume, удалённая засыпает и просыпается. */
   restartSession: (projectId: string, id: number): Promise<{ resume?: string; parent?: number; remote?: RemoteInfo }> => ipcRenderer.invoke('session:restart', projectId, id),
