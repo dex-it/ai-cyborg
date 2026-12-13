@@ -913,6 +913,12 @@ async function main() {
   await ev('(() => { const f = document.querySelector("#env-body .env-var[data-name=SMOKE_ENV] .env-add input"); f.value = "smoke-value-3"; f.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()');
   await waitFor('«+ значение» добавило кандидата', async () => (await ev('document.querySelectorAll("#env-body .env-var[data-name=SMOKE_ENV] input[type=radio]").length')) === 3);
   await ev('(async () => { const view = await window.cyborg.envView(); await window.cyborg.envSelect("SMOKE_ENV", view.vars[0].candidates[1].id); })()');
+  const prelaunchField = 'document.querySelector("#env-prelaunch-command")';
+  assert.equal(await ev('document.querySelector("#env-prelaunch").hidden'), false, 'у выбранного проекта нет команды перед запуском');
+  await ev('document.querySelector("#env-prelaunch-direnv").click()');
+  await waitFor('кнопка direnv подставила команду', async () => /direnv export/.test(await ev(`${prelaunchField}.value`)));
+  await ev(`(() => { const f = ${prelaunchField}; f.value = 'export SMOKE_PRE="pre-$SMOKE_ENV"'; f.dispatchEvent(new Event("change")); })()`);
+  await waitFor('команда перед запуском сохранена', async () => existsSync(join(userData, 'session-prelaunch.json')) && readFileSync(join(userData, 'session-prelaunch.json'), 'utf8').includes('SMOKE_PRE'));
   await ev('document.querySelector("#env-close").click()');
   const envTabs = await tabs();
   await combo(commandModifier | SHIFT, 'N', 'KeyN', 78);
@@ -922,7 +928,10 @@ async function main() {
   await send('Input.insertText', { text: 'env SMOKE_ENV' });
   await combo(0, 'Enter', 'Enter', 13);
   await waitFor('новая сессия видит выбранное значение', async () => (await visibleTerminal()).replace(/\s+/g, '').includes('envvalSMOKE_ENV=[smoke-secret]'));
-  log('окружение: окно, выбор значения выражения, пометка прежних вкладок, значение в новой сессии, не на диске');
+  await send('Input.insertText', { text: 'env SMOKE_PRE' });
+  await combo(0, 'Enter', 'Enter', 13);
+  await waitFor('новая сессия видит переменную команды перед запуском', async () => (await visibleTerminal()).replace(/\s+/g, '').includes('envvalSMOKE_PRE=[pre-smoke-secret]'));
+  log('окружение: команда перед запуском Claude, окно, выбор значения выражения, пометка прежних вкладок, значение в новой сессии, не на диске');
 
   await terminate(app, () => stderrOfMain());
   assert.ok(!existsSync(`${legacyFile}.lock`), 'замок остался после SIGTERM');

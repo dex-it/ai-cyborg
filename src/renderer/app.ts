@@ -1973,7 +1973,7 @@ api.on<void>('menu:hosts', () => void openHosts());
 
 // ---------- окружение ----------
 
-const envDialog = new EnvDialog(api);
+const envDialog = new EnvDialog(api, () => project);
 api.on<EnvView>('env:changed', (view) => envDialog.update(view));
 api.on<void>('menu:env', () => void envDialog.open());
 

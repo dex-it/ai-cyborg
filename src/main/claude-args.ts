@@ -18,6 +18,21 @@ export const LOGIN_GATE = [
   'fi',
 ].join('\n');
 
+/** Функция, а не голый eval: аргументы claude иначе достались бы команде как её собственные (их разбирает `. nvm.sh`). */
+export const PRELAUNCH_GATE = [
+  'cyborg_cwd=$PWD',
+  'cyborg_prelaunch() { eval "$CYBORG_PRELAUNCH"; }',
+  'if cyborg_prelaunch; then :; else',
+  '  cyborg_code=$?',
+  "  printf '\\n\\033[1mКоманда перед запуском Claude завершилась с ошибкой (код %s).\\033[0m Её окружение могло не примениться. Команда задана в окне «Окружение».\\n\\n' \"$cyborg_code\"",
+  "  printf 'Enter - всё равно запустить Claude, Ctrl+C - закрыть вкладку.\\n'",
+  '  read -r _ || exit 1',
+  'fi',
+  'set +eu',
+  'cd "$cyborg_cwd" || exit 1',
+  'unset CYBORG_PRELAUNCH',
+].join('\n');
+
 /** Всё, что Cyborg дописывает к системному промту сессии: изоляция и кнопки от модели. */
 export const SESSION_PROMPT = `${ISOLATION_PROMPT}\n\n${SUGGEST_PROMPT}`;
 

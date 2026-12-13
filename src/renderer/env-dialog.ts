@@ -1,5 +1,6 @@
 import { MAX_CANDIDATES, candidateLabel, commandHint, defsOf, matchNames, revealStamp, stateLabel, type Candidate, type EnvVarView, type EnvView } from '../shared/env-vars';
 import { byId, el } from './dom';
+import { ipcErrorText } from './ipc-error';
 
 export interface EnvApi {
   envView(): Promise<EnvView>;
@@ -12,6 +13,8 @@ export interface EnvApi {
   envReveal(name: string): Promise<string | null>;
   envFailureOutput(name: string): Promise<string | null>;
   envNames(): Promise<string[]>;
+  prelaunchView(projectId: string): Promise<{ command: string; direnv: string }>;
+  prelaunchSave(projectId: string, command: string): Promise<void>;
 }
 
 const button = (label: string, onClick: () => void, className = ''): HTMLButtonElement => {
@@ -59,6 +62,11 @@ export class EnvDialog {
   private readonly names = byId('env-names');
   /** Имена унаследованного окружения - подсказка поля нового имени; перечитываются при открытии окна. */
   private inheritedNames: string[] = [];
+  private readonly prelaunch = byId('env-prelaunch');
+  private readonly prelaunchCommand = byId<HTMLTextAreaElement>('env-prelaunch-command');
+  private readonly prelaunchDirenv = byId<HTMLButtonElement>('env-prelaunch-direnv');
+  /** Проект, чья команда в поле, и её сохранённый текст; null - проект не выбран. */
+  private prelaunchOf: { project: string; saved: string; direnv: string } | null = null;
   private shownNames: string[] = [];
   private activeName = -1;
   private view: EnvView = { vars: [], problems: [], starting: false };
@@ -69,16 +77,27 @@ export class EnvDialog {
   /** Карточки с раскрытой строкой «+ значение»: переживают перерисовку, сворачиваются добавлением или Escape. */
   private readonly adding = new Set<string>();
 
-  constructor(private readonly api: EnvApi) {
+  constructor(
+    private readonly api: EnvApi,
+    private readonly project: () => { id: string; name: string } | null = () => null,
+  ) {
     byId('env-close').addEventListener('click', () => this.dialog.close());
     this.dialog.addEventListener('close', () => {
       if (this.dialog.open) return;
+      void this.savePrelaunch();
       this.revealed.clear();
       this.adding.clear();
       this.body.replaceChildren();
     });
     byId('env-add').addEventListener('click', () => void this.addVar(this.nameInput));
     byId('env-unset-new').addEventListener('click', () => void this.unsetNew(this.nameInput));
+    this.prelaunchCommand.addEventListener('input', () => this.syncDirenv());
+    this.prelaunchCommand.addEventListener('change', () => void this.savePrelaunch());
+    this.prelaunchDirenv.addEventListener('click', () => {
+      this.prelaunchCommand.value = this.prelaunchOf?.direnv ?? '';
+      this.syncDirenv();
+      void this.savePrelaunch();
+    });
     this.nameInput.addEventListener('input', () => this.suggest());
     this.nameInput.addEventListener('blur', () => this.hideSuggest());
     this.nameInput.addEventListener('keydown', (e) => this.suggestKey(e));
@@ -165,9 +184,49 @@ export class EnvDialog {
     this.outputs.clear();
     this.showError('');
     [this.view, this.inheritedNames] = await Promise.all([this.api.envView(), this.api.envNames().catch(() => [])]);
+    await this.loadPrelaunch();
     this.hideSuggest();
     this.render();
     this.dialog.showModal();
+  }
+
+  private async loadPrelaunch(): Promise<void> {
+    const project = this.project();
+    this.prelaunchOf = null;
+    this.prelaunchCommand.value = '';
+    this.prelaunch.hidden = !project;
+    if (!project) return;
+    byId('env-prelaunch-title').textContent = `Команда перед запуском Claude · ${project.name}`;
+    try {
+      const { command, direnv } = await this.api.prelaunchView(project.id);
+      this.prelaunchOf = { project: project.id, saved: command, direnv };
+      this.prelaunchCommand.value = command;
+    } catch (error) {
+      // Поле остаётся рабочим: сохранение новой команды чинит повреждённый файл.
+      this.prelaunchOf = { project: project.id, saved: '', direnv: '' };
+      this.showError(ipcErrorText(error));
+    }
+    this.syncDirenv();
+  }
+
+  /** Кнопка подставляет команду только в пустое поле: свою команду она не затирает. */
+  private syncDirenv(): void {
+    this.prelaunchDirenv.hidden = !this.prelaunchOf?.direnv || !!this.prelaunchCommand.value.trim();
+  }
+
+  private async savePrelaunch(): Promise<void> {
+    const of = this.prelaunchOf;
+    const command = this.prelaunchCommand.value;
+    if (!of || command === of.saved) return;
+    const before = of.saved;
+    of.saved = command;
+    try {
+      await this.api.prelaunchSave(of.project, command);
+      this.showError('');
+    } catch (error) {
+      of.saved = before;
+      this.showError(ipcErrorText(error));
+    }
   }
 
   /** Главный процесс прислал состояние: окно перерисовывается, пока открыто. */
