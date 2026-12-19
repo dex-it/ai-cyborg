@@ -931,7 +931,30 @@ async function main() {
   await send('Input.insertText', { text: 'env SMOKE_PRE' });
   await combo(0, 'Enter', 'Enter', 13);
   await waitFor('новая сессия видит переменную команды перед запуском', async () => (await visibleTerminal()).replace(/\s+/g, '').includes('envvalSMOKE_PRE=[pre-smoke-secret]'));
-  log('окружение: команда перед запуском Claude, окно, выбор значения выражения, пометка прежних вкладок, значение в новой сессии, не на диске');
+  // Без подтверждения - как у чужого воркспейса с тем же номером проекта; системное окно в xvfb не нажать, ответ «Запустить без команды» подставлен.
+  await mainEv(`(() => {
+    const { dialog } = process.mainModule.require('electron');
+    globalThis.__prelaunch = { box: dialog.showMessageBox, asked: [] };
+    dialog.showMessageBox = async (w, o) => { globalThis.__prelaunch.asked.push((o ?? w).detail); return { response: 2, checkboxChecked: false }; };
+    return 1;
+  })()`);
+  const askedPrelaunch = () => mainEv('JSON.stringify(globalThis.__prelaunch.asked)').then(JSON.parse);
+  const approvalsFile = join(userData, 'prelaunch-approvals.json');
+  assert.ok(existsSync(approvalsFile) && !readFileSync(approvalsFile, 'utf8').includes('SMOKE_PRE'), 'подтверждение не записано либо хранит текст команды');
+  rmSync(approvalsFile);
+  for (const launch of ['первый', 'повторный']) {
+    const before = await tabs();
+    await combo(commandModifier | SHIFT, 'N', 'KeyN', 78);
+    await waitFor('вкладка сессии после вопроса о команде', async () => (await tabs()) === before + 1);
+    await waitFor('сессия после вопроса запущена', async () => /fake-claude ready|ARGS: --settings/.test(await terminalText()));
+    await send('Input.insertText', { text: 'env SMOKE_PRE' });
+    await combo(0, 'Enter', 'Enter', 13);
+    await waitFor(`${launch} запуск без команды`, async () => (await visibleTerminal()).replace(/\s+/g, '').includes('envvalSMOKE_PRE=[UNSET]'));
+    assert.equal((await askedPrelaunch()).length, 1, `${launch} запуск: вопрос о команде задан не один раз`);
+  }
+  assert.match((await askedPrelaunch())[0], /Команда: export SMOKE_PRE[\s\S]*Воркспейс: [\s\S]*Репозитории:/);
+  await mainEv("(() => { process.mainModule.require('electron').dialog.showMessageBox = globalThis.__prelaunch.box; return 1; })()");
+  log('окружение: команда перед запуском Claude и вопрос о ней в неподтверждённом месте, окно, выбор значения выражения, пометка прежних вкладок, значение в новой сессии, не на диске');
 
   await terminate(app, () => stderrOfMain());
   assert.ok(!existsSync(`${legacyFile}.lock`), 'замок остался после SIGTERM');

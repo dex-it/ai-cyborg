@@ -50,7 +50,7 @@ import { mrUrl, validateMrDetailsArgs, validateMrListArgs, validateSessionStart 
 import { PassportService, systemClaudeAvailable } from './passport';
 import { ProjectStore } from './projects';
 import { MachineConfig } from './machine-config';
-import { direnvCommand, PrelaunchStore } from './prelaunch';
+import { direnvCommand, prelaunchDialog, PrelaunchGate, PrelaunchStore, type PrelaunchAnswer } from './prelaunch';
 import { SessionManager, sessionEnv } from './sessions';
 import { resumeSession } from './session-resume';
 import { McpServer } from './mcp';
@@ -134,7 +134,19 @@ const markEntries = (projectId: string, entries: HistoryEntry[], favorites = ses
 const builtinPlugins = new BuiltinPlugins(path.join(__dirname, 'plugins'), path.join(app.getPath('userData'), 'builtin-plugins.json'));
 sessions.plugins = () => builtinPlugins.forSession();
 const prelaunch = new PrelaunchStore(path.join(app.getPath('userData'), 'session-prelaunch.json'));
-sessions.prelaunch = (project) => prelaunch.of(project);
+const prelaunchGate = new PrelaunchGate(
+  prelaunch,
+  new ActionApprovals(path.join(app.getPath('userData'), 'prelaunch-approvals.json')),
+  (projectId) => {
+    const project = projects.load().projects.find((p) => p.id === projectId);
+    return project && current.file ? { name: project.name, workspace: current.file, repos: project.repos } : null;
+  },
+  async (command, place) => {
+    const answers: PrelaunchAnswer[] = ['cancel', 'run', 'skip'];
+    return answers[await askConsent(prelaunchDialog(command, place))] ?? 'cancel';
+  },
+);
+sessions.prelaunch = (project, cwd) => prelaunchGate.command(project, cwd);
 if (fs.existsSync(path.join(__dirname, 'agentd.js'))) sessions.agentd = path.join(__dirname, 'agentd.js');
 const handoffs = new Handoffs((request) => {
   if (!win || win.isDestroyed()) return false;
@@ -385,18 +397,20 @@ const consents = new Set<AbortController>();
 app.on('before-quit', () => {
   for (const c of consents) c.abort();
 });
-async function confirmConsent(info: ConsentInfo): Promise<boolean> {
-  if (quitting) return false;
+/** Номер нажатой кнопки; выход из Cyborg - «Отмена» (0). */
+async function askConsent(question: Electron.MessageBoxOptions): Promise<number> {
+  if (quitting) return 0;
   const controller = new AbortController();
   consents.add(controller);
   try {
-    const options: Electron.MessageBoxOptions = { type: 'warning', ...consentDialog(info), signal: controller.signal };
+    const options: Electron.MessageBoxOptions = { type: 'warning', ...question, signal: controller.signal };
     const { response } = win && !win.isDestroyed() ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
-    return !controller.signal.aborted && response === 1;
+    return controller.signal.aborted ? 0 : response;
   } finally {
     consents.delete(controller);
   }
 }
+const confirmConsent = async (info: ConsentInfo): Promise<boolean> => (await askConsent(consentDialog(info))) === 1;
 
 const terminalLauncher = launcherFor(process.platform, (cmd, args, options) => launchInstance(spawn as unknown as SpawnFn, cmd, args, options));
 const actionTerminal = actionTerminalPort({ processEnv: process.env, platform: process.platform, managed: { overlay: currentOverlay, ready: envReady }, runEnvDir, launch: terminalLauncher });
@@ -628,6 +642,9 @@ ipcMain.handle('session:create', async (_event, projectId: unknown, cwd: unknown
   await envReady();
   const project = sessionProject(projects.load(), projectId, cwd, addDirs)?.id;
   if (!project) throw new Error('Каталог не входит в репозитории проекта');
+  const handedOff = typeof start === 'object' && start !== null && 'handoff' in start;
+  // Срок передачи идёт, пока её не забрали: вопрос о команде для неё - после take.
+  if (!handedOff) await prelaunchGate.ready(project);
   if (start === undefined) return sessions.create(project, cwd as string, addDirs as string[]);
   if (typeof start === 'object' && start !== null && 'passport' in start) {
     // Промпты паспорта строит главный процесс: из окна идут только вид и способность.
@@ -649,6 +666,7 @@ ipcMain.handle('session:create', async (_event, projectId: unknown, cwd: unknown
     const handoff = handoffs.take(start.handoff, cwd);
     if (!handoff) throw new Error('Переданная задача не найдена или устарела');
     try {
+      await prelaunchGate.ready(project);
       const id = sessions.create(project, cwd as string, addDirs as string[], handoff.prompt, undefined, handoff.from, handoff.choice);
       handoff.resolve(id);
       return id;
@@ -762,7 +780,7 @@ const prelaunchProject = (projectId: unknown): string => {
   return project.id;
 };
 ipcMain.handle('prelaunch:view', (_event, projectId: unknown) => ({ command: prelaunch.of(prelaunchProject(projectId)), direnv: direnvCommand(loginShell('/bin/bash')) }));
-ipcMain.handle('prelaunch:save', (_event, projectId: unknown, command: unknown) => prelaunch.set(prelaunchProject(projectId), command));
+ipcMain.handle('prelaunch:save', (_event, projectId: unknown, command: unknown) => prelaunchGate.save(prelaunchProject(projectId), command));
 ipcMain.handle('env:stale', () => sessions.staleSessions());
 // Перезапуск с новым окружением: локальная продолжается с --resume, удалённая засыпает и просыпается на хосте.
 ipcMain.handle('session:restart', async (_event, projectId: unknown, id: unknown) => {
@@ -773,6 +791,9 @@ ipcMain.handle('session:restart', async (_event, projectId: unknown, id: unknown
     if (!project) throw new Error('Проект не найден');
     return { remote: noteRemote(await remote.restart(project, id)) };
   }
+  // Вопрос до остановки процесса: отказ не должен оставить вкладку без сессии.
+  const own = sessions.restartInfo(id)?.project;
+  if (own) await prelaunchGate.ready(own);
   return sessions.restart(id);
 });
 ipcMain.handle('remote:claude-token:status', () => claudeToken.status());
@@ -791,7 +812,7 @@ ipcMain.handle('history:cwd', (_event, projectId: unknown, repo: unknown, id: un
 });
 ipcMain.handle('session:resume', (_event, projectId: unknown, cwd: unknown, addDirs: unknown, id: unknown, parent?: unknown) =>
   resumeSession(
-    { envReady, projects: () => projects.load(), historyExists, isSessionId, projectOf: (n) => sessions.projectOf(n), create: (...args) => sessions.create(...args) },
+    { envReady, prelaunchReady: (project) => prelaunchGate.ready(project), projects: () => projects.load(), historyExists, isSessionId, projectOf: (n) => sessions.projectOf(n), create: (...args) => sessions.create(...args) },
     projectId,
     cwd,
     addDirs,

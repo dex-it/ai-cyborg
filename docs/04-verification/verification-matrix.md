@@ -255,7 +255,7 @@ date: 2026-10-26
 | FR-21015 | Показ вычисленного значения | 21-managed-env | автотест + smoke | `test/managed-env.test.ts`, `test/env-vars.test.ts`, `test/env-dialog.test.ts`, `scripts/smoke.mjs` |
 | FR-21016 | Пометка устаревших сессий и перезапуск | 21-managed-env | автотест + smoke | `test/managed-env.test.ts`, `src/main/sessions.test.ts`, `test/session-resume.test.ts`, `test/remote-link.test.ts`, `test/agentd.test.ts`, `test/static-guards.test.ts`, `scripts/smoke.mjs` |
 | FR-21017 | Пометки, где значение переменной не действует | 21-managed-env | автотест | `test/managed-env.test.ts`, `test/static-guards.test.ts` |
-| FR-21018 | Команда проекта перед запуском Claude | 21-managed-env | автотест + smoke | `test/prelaunch.test.ts`, `src/main/sessions.test.ts`, `test/env-dialog.test.ts`, `scripts/smoke.mjs` |
+| FR-21018 | Команда проекта перед запуском Claude | 21-managed-env | автотест + smoke | `test/prelaunch.test.ts`, `test/session-resume.test.ts`, `src/main/sessions.test.ts`, `test/env-dialog.test.ts`, `scripts/smoke.mjs` |
 | FR-22001 | Запись действия: вид, режим, место, применимость, маска, жест | 22-actions | осмотр и демонстрация | - |
 | NFR-22001 | Значения подстановок не исполняются оболочкой | 22-actions | осмотр и демонстрация | - |
 | FR-22002 | Слои мест и предел 30 записей на место | 22-actions | осмотр и демонстрация | - |

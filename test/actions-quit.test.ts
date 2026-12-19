@@ -93,6 +93,7 @@ describe('выход из Cyborg и фоновые команды', () => {
   it('цель п.7.5: выход закрывает открытые окна согласия как «Отмена»', () => {
     const src = mainSource();
     assert.match(src, /app\.on\('before-quit', \(\) => \{\s*for \(const c of consents\) c\.abort\(\);/);
-    assert.match(src, /return !controller\.signal\.aborted && response === 1;/);
+    assert.match(src, /return controller\.signal\.aborted \? 0 : response;/);
+    assert.match(src, /\(await askConsent\(consentDialog\(info\)\)\) === 1;/);
   });
 });

@@ -205,7 +205,7 @@ export class SessionManager {
   /** Включённые встроенные плагины: каталоги идут ключами --plugin-dir только на время сессии; core - включено ядро. */
   plugins: () => { dirs: string[]; core: boolean } = () => ({ dirs: [], core: false });
   /** Команда проекта перед запуском claude; пусто - запуск без неё. */
-  prelaunch: (project: string) => string = () => '';
+  prelaunch: (project: string, cwd: string) => string = () => '';
   /** dist/agentd.js: им хук MessageDisplay прячет комментарий кнопок; нет файла - комментарий виден. */
   agentd: string | null = null;
   outboxDelayMs = 2000;
@@ -247,7 +247,7 @@ export class SessionManager {
 
   create(project: string, cwd: string, addDirs: string[], prompt?: string, resume?: string, parent?: number, choice?: ModelChoice): number {
     this.checkParent(project, parent);
-    const prelaunch = this.prelaunch(project);
+    const prelaunch = this.prelaunch(project, cwd);
     this.writeSettings();
     const id = this.nextId++;
     const eventsFile = path.join(this.eventsDir, `${process.pid}-${id}.jsonl`);
