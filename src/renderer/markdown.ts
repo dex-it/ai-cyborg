@@ -17,7 +17,7 @@ export const anchorId = (slug: string): string => `md-${slug}`;
 /** Документ Markdown в разметку окна: санитизированный, картинки из сети не грузятся, заголовкам даны якоря. */
 export function renderMarkdown(source: string, file: string, root: string): DocumentFragment {
   const html = marked.parse(source, { async: false }) as string;
-  const fragment = DOMPurify.sanitize(html, PURIFY);
+  const fragment = DOMPurify.sanitize(html, PURIFY) ?? new DocumentFragment();
   const slug = slugger();
   for (const heading of fragment.querySelectorAll('h1, h2, h3, h4, h5, h6')) heading.id = anchorId(slug(heading.textContent ?? ''));
   for (const img of fragment.querySelectorAll('img')) {

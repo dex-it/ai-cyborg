@@ -2900,6 +2900,22 @@ label.disabled .hint {
   margin: 0 0 12px;
 }
 
+.env-prelaunch {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.env-prelaunch .env-head strong {
+  font-family: inherit;
+}
+
+.env-prelaunch textarea {
+  width: 100%;
+  resize: vertical;
+  font-family: var(--font-mono);
+}
+
 .env-var {
   margin: 0 0 10px;
   padding: 10px 12px;

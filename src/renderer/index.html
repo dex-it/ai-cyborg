@@ -120,6 +120,15 @@
           <button type="button" id="env-add" title="Добавить переменную">Добавить</button>
           <button type="button" id="env-unset-new" title="Снять унаследованную переменную">Снять</button>
         </div>
+        <section id="env-prelaunch" class="env-prelaunch" aria-labelledby="env-prelaunch-title" hidden>
+          <div class="env-head">
+            <strong id="env-prelaunch-title"></strong>
+            <span class="spacer"></span>
+            <button type="button" id="env-prelaunch-direnv" class="env-small" title="Подставить команду, которая загружает .envrc каталога сессии">direnv</button>
+          </div>
+          <textarea id="env-prelaunch-command" rows="2" spellcheck="false" autocomplete="off" placeholder=". ~/.config/provider.env" aria-labelledby="env-prelaunch-title" aria-describedby="env-prelaunch-hint"></textarea>
+          <p id="env-prelaunch-hint" class="hint">Выполняется в каталоге сессии, её переменные сильнее заданных выше. Действует на локальные сессии проекта при запуске, продолжении и перезапуске; пусто - ничего не выполняется.</p>
+        </section>
         <footer>
           <span class="spacer"></span>
           <button type="button" id="env-close">Закрыть</button>

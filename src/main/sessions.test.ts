@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { LOGIN_GATE, MCP_SESSION_PROMPT, SESSION_PROMPT } from './claude-args.ts';
+import { LOGIN_GATE, MCP_SESSION_PROMPT, PRELAUNCH_GATE, SESSION_PROMPT } from './claude-args.ts';
 import { useManagedEnv, type EnvPort, type Overlay } from './child-env.ts';
 import { prepareEventsDir, createEventsFile } from './events-store.ts';
 import { SessionManager, SETTINGS_TTL_MS, SUBMIT_DELAY_MS, waitingReason } from './sessions.ts';
@@ -539,6 +539,29 @@ test('SessionManager без MCP запускает claude без --mcp-config', 
   assert.equal(box.call.args[4], SESSION_PROMPT);
   assert.equal('CYBORG_MCP' in box.call.env, false);
   assert.equal('CYBORG_PLUGIN' in box.call.env, false);
+});
+
+test('SessionManager: команда проекта перед запуском идёт до проверки входа и только окружением, у прочих проектов запуск прежний', (t) => {
+  const { manager, box } = spawningManager(t);
+  manager.prelaunch = (project) => (project === 'p' ? 'export KEY=secret' : '');
+  manager.create('p', os.tmpdir(), [], undefined, 'sid');
+  assert.equal(box.call.args[1], `${PRELAUNCH_GATE}\n${LOGIN_GATE}\nexec claude --settings "$CYBORG_SETTINGS" "$@"`);
+  assert.equal(box.call.env.CYBORG_PRELAUNCH, 'export KEY=secret');
+  assert.ok(!box.call.args.join(' ').includes('secret'));
+  const other = spawningManager(t);
+  other.manager.prelaunch = manager.prelaunch;
+  other.manager.create('q', os.tmpdir(), []);
+  assert.equal(other.box.call.args[1], `${LOGIN_GATE}\nexec claude --settings "$CYBORG_SETTINGS" "$@"`);
+  assert.equal('CYBORG_PRELAUNCH' in other.box.call.env, false);
+});
+
+test('SessionManager: команда перед запуском не прочитана - сессия не создаётся', (t) => {
+  const { manager, box } = spawningManager(t);
+  manager.prelaunch = () => {
+    throw new Error('повреждён');
+  };
+  assert.throws(() => manager.create('p', os.tmpdir(), []), /повреждён/);
+  assert.deepEqual(box.call.args, []);
 });
 
 test('SessionManager без MCP и плагина не наследует их у родительской сессии Cyborg', (t) => {

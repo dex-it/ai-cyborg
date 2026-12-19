@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type * as pty from 'node-pty';
 import { createEventsFile, prepareEventsDir } from './events-store.ts';
-import { claudeArgs, LOGIN_GATE, MCP_CHILD_PROMPT, MCP_SESSION_PROMPT, modelArgs, SESSION_PROMPT, type ModelChoice } from './claude-args.ts';
+import { claudeArgs, LOGIN_GATE, MCP_CHILD_PROMPT, MCP_SESSION_PROMPT, modelArgs, PRELAUNCH_GATE, SESSION_PROMPT, type ModelChoice } from './claude-args.ts';
 import { childEnvNow, envStampNow, loginShell, staleNames, type EnvStamp } from './child-env.ts';
 import { cleanMessage } from './clean-text.ts';
 import { parseSuggestions } from './suggestions.ts';
@@ -204,6 +204,8 @@ export class SessionManager {
   mcp: McpLink | null = null;
   /** Включённые встроенные плагины: каталоги идут ключами --plugin-dir только на время сессии; core - включено ядро. */
   plugins: () => { dirs: string[]; core: boolean } = () => ({ dirs: [], core: false });
+  /** Команда проекта перед запуском claude; пусто - запуск без неё. */
+  prelaunch: (project: string) => string = () => '';
   /** dist/agentd.js: им хук MessageDisplay прячет комментарий кнопок; нет файла - комментарий виден. */
   agentd: string | null = null;
   outboxDelayMs = 2000;
@@ -245,6 +247,7 @@ export class SessionManager {
 
   create(project: string, cwd: string, addDirs: string[], prompt?: string, resume?: string, parent?: number, choice?: ModelChoice): number {
     this.checkParent(project, parent);
+    const prelaunch = this.prelaunch(project);
     this.writeSettings();
     const id = this.nextId++;
     const eventsFile = path.join(this.eventsDir, `${process.pid}-${id}.jsonl`);
@@ -254,6 +257,7 @@ export class SessionManager {
       COLORTERM: 'truecolor',
       CYBORG_EVENTS: eventsFile,
       CYBORG_SETTINGS: this.settingsFile,
+      ...(prelaunch ? { CYBORG_PRELAUNCH: prelaunch } : {}),
       ...(this.agentd ? { CYBORG_NODE: process.execPath, CYBORG_AGENTD: this.agentd } : {}),
     });
     const shell = loginShell('/bin/bash');
@@ -264,7 +268,7 @@ export class SessionManager {
     const mcpFile = mcp ? path.join(this.eventsDir, `${process.pid}-${id}.mcp.json`) : undefined;
     if (mcp && mcpFile) createEventsFile(mcpFile, JSON.stringify(mcp.connect(id)));
     // --mcp-config вариадический: за ним в args всегда идёт ключ (--plugin-dir, --model, --effort, --resume или --append-system-prompt).
-    const command = `${LOGIN_GATE}\nexec claude --settings "$CYBORG_SETTINGS"${mcpFile ? ' --mcp-config "$CYBORG_MCP"' : ''} "$@"`;
+    const command = `${prelaunch ? `${PRELAUNCH_GATE}\n` : ''}${LOGIN_GATE}\nexec claude --settings "$CYBORG_SETTINGS"${mcpFile ? ' --mcp-config "$CYBORG_MCP"' : ''} "$@"`;
     // Логин-шелл даёт PATH пользователя: из меню приложений Electron стартует без ~/.local/bin.
     const proc = this.spawn(shell, ['-lc', command, 'cyborg', ...args], {
       name: 'xterm-256color',
