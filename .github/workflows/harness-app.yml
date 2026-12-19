@@ -28,7 +28,6 @@ jobs:
         os: [macos-latest, ubuntu-latest]
     env:
       CYBORG_HARNESS_DIR: ${{ github.workspace }}/.harness
-      CYBORG_PLUGINS_DIR: ${{ github.workspace }}/.plugins
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,7 +43,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: dex-it/cyborg-plugins
-          ref: ${{ vars.HARNESS_APP_PLUGINS_REF || 'a3061fa38c181bd27263d461ad1c6d6aaddf1f75' }}
+          ref: ${{ vars.HARNESS_APP_PLUGINS_REF || '8ff5b2c7282e7d405aecfba854cf29c4404faeb3' }}
           path: .plugins
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -60,11 +59,17 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run build:packages
-      - name: Плагины (зависимости)
+      # Приложение собирается из распакованного архива бандла - так же, как из выпуска cyborg-plugins (CYBORG_BUNDLE_DIR).
+      - name: Плагины (архив бандла из app.config.json)
         working-directory: .plugins
         run: |
           npm ci
           npm run harness:link -- "$CYBORG_HARNESS_DIR"
+          bundle="$(node -p "require('../harness-app/app.config.json').bundle")"
+          npm run bundle -- "$bundle" --pack
+          mkdir "$RUNNER_TEMP/bundle"
+          tar -xzf dist/bundles/"$bundle"-*.tgz -C "$RUNNER_TEMP/bundle"
+          echo "CYBORG_BUNDLE_DIR=$RUNNER_TEMP/bundle/$bundle" >> "$GITHUB_ENV"
       - run: npm ci
         working-directory: harness-app
       - run: npm run build
