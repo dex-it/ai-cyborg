@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { buildDelivery, readJson } from '../scripts/lib/delivery.mjs';
 import { planEnabled } from '../src/main/enabled.ts';
 import { mergePath, parseShellPath, readShellPath } from '../src/main/shell-path.ts';
-import { CREATE_FILTERS, defaultWorkspaceFile, newWorkspaceProblem, OPEN_FILTERS } from '../src/main/workspace-files.ts';
+import { CREATE_FILTERS, defaultWorkspaceFile, newWorkspaceProblem, OPEN_FILTERS, startupWorkspace, windowTitle } from '../src/main/workspace-files.ts';
 
 const app = join(import.meta.dirname, '..');
 
@@ -61,6 +61,35 @@ test('воркспейс: новый - только .cyws, прежний .json 
   assert.equal(newWorkspaceProblem('/a/team.cyws'), undefined);
   assert.equal(newWorkspaceProblem('/a/A.CYWS'), undefined);
   for (const file of ['/a/team.json', '/a/team', '/a/team.cyws.json']) assert.match(newWorkspaceProblem(file) ?? '', /расширение \.cyws/, file);
+});
+
+test('запуск без аргументов: «Недавние», прежний файл каталога данных, ~/workspace.cyws; файл прежнего Cyborg пропускается', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cyborg-app-start-'));
+  try {
+    const fallback = join(dir, 'workspace.cyws');
+    const previous = join(dir, 'workspace.cyborg.json');
+    const foreign = join(dir, 'foreign.cyws');
+    const own = join(dir, 'own.cyws');
+    const old = JSON.stringify({ projects: [], lastProjectId: null });
+    writeFileSync(foreign, old);
+    writeFileSync(own, '{}');
+    assert.equal(startupWorkspace([], dir, dir), fallback);
+    assert.equal(startupWorkspace([own], dir, dir), own);
+    assert.equal(startupWorkspace([foreign, own], dir, dir), own);
+    writeFileSync(fallback, old);
+    assert.equal(startupWorkspace([foreign], dir, dir), undefined);
+    writeFileSync(previous, '{}');
+    assert.equal(startupWorkspace([], dir, dir), previous);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('заголовок окна: расширение убирается только у имени воркспейса', () => {
+  assert.equal(windowTitle('team.cyws - ветка - App', '/a/team.cyws'), 'team - ветка - App');
+  assert.equal(windowTitle('team.json - App', '/a/team.json'), 'team - App');
+  assert.equal(windowTitle('App', '/a/team.cyws'), 'App');
+  assert.equal(windowTitle('App', undefined), 'App');
 });
 
 test('в коде приложения нет alert, confirm и prompt: сообщения и вопросы идут диалогами окна', () => {

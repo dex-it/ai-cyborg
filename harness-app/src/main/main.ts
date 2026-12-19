@@ -39,7 +39,7 @@ import {
 import { planEnabled } from './enabled.ts';
 import { describeMenu, menuTemplate, type MenuActions, type PluginMenuEntry } from './menu.ts';
 import { mergePath, readShellPath } from './shell-path.ts';
-import { CREATE_FILTERS, defaultWorkspaceFile, newWorkspaceProblem, OPEN_FILTERS } from './workspace-files.ts';
+import { CREATE_FILTERS, defaultWorkspaceFile, foreignWorkspaceProblem, newWorkspaceProblem, OPEN_FILTERS, OpenableWorkspaces, startupWorkspace, windowTitle } from './workspace-files.ts';
 
 // Своё имя, а значит и своя папка данных: приложение в корне репозитория зовётся `cyborg`, и на macOS без учёта регистра имя «Cyborg» легло бы в его папку.
 const APP_NAME = 'Cyborg Harness';
@@ -78,13 +78,15 @@ process.on('uncaughtException', (error) => reportError('uncaughtException', erro
 process.on('unhandledRejection', (reason) => reportError('unhandledRejection', reason));
 
 const argument = (prefix: string) => process.argv.find((a) => a.startsWith(prefix))?.slice(prefix.length);
-const recent = new RecentWorkspaces(path.join(userData, 'recent.json'));
+const recentFile = path.join(userData, 'recent.json');
+const recent = new RecentWorkspaces(recentFile);
+const openable = new OpenableWorkspaces(recentFile);
 const workspaceArg = argument('--workspace=');
 const workspaceFile = process.argv.includes('--no-workspace')
   ? undefined
   : workspaceArg !== undefined
     ? path.resolve(workspaceArg)
-    : (recent.list()[0] ?? path.join(userData, 'workspace.cyborg.json'));
+    : startupWorkspace(recent.list(), userData, os.homedir());
 const safeMode = process.argv.includes('--safe-mode');
 const userPlugins = process.argv.includes(USER_PLUGINS_FLAG);
 const traceArgs = process.argv.includes(TRACE_ARGS_FLAG);
@@ -93,7 +95,8 @@ let win: BrowserWindow | undefined;
 
 isolateSession(userData, workspaceFile);
 
-const plugins = new PluginsService(windowEvents(() => win));
+const events = windowEvents(() => win);
+const plugins = new PluginsService({ ...events, title: (title) => events.title?.(windowTitle(title, workspaceFile)) });
 const claim = workspaceInstance(
   userData,
   workspaceFile,
@@ -108,7 +111,7 @@ registerWindowChannels({ plugins, window: () => win });
 const dragRoot = path.join(userData, 'drag-root');
 registerViewChannels({ plugins, dragRoot: () => dragRoot });
 
-const control = restarts({ plugins, window: () => win, recent, workspaceFile, safeMode });
+const control = restarts({ plugins, window: () => win, recent: openable, workspaceFile, safeMode });
 windowChannel('workspace:open', (file) => openWorkspace(file));
 windowChannel('workspace:open-new', (file) => openWorkspaceInNewWindow(file));
 windowChannel('workspace:create', () => createWorkspace());
@@ -122,13 +125,13 @@ async function createWorkspace(): Promise<void> {
   const problem = newWorkspaceProblem(picked.filePath);
   if (problem !== undefined) throw new Error(problem);
   if (!fs.existsSync(picked.filePath)) writeFileAtomic(picked.filePath, '{}\n', { mode: PRIVATE_FILE_MODE });
-  await control.openWorkspace(remember(picked.filePath));
+  refuseForeign(picked.filePath);
+  await control.openWorkspace(openable.pick(picked.filePath));
 }
 
-/** Ядро открывает по пути только воркспейс из «Недавних», поэтому выбранный здесь файл сначала попадает туда. */
-function remember(file: string): string {
-  recent.add(file);
-  return fs.realpathSync(file);
+function refuseForeign(file: string): void {
+  const problem = foreignWorkspaceProblem(file);
+  if (problem !== undefined) throw new Error(problem);
 }
 
 /**
@@ -136,11 +139,14 @@ function remember(file: string): string {
  * (`restarts` в @cyborg-harness/electron), и файл `.cyws` в нём не выбрать.
  */
 async function chosenWorkspace(arg: unknown): Promise<unknown> {
+  if (typeof arg === 'string') refuseForeign(arg);
   if (arg !== undefined) return arg;
   const options = { title: 'Открыть воркспейс', filters: OPEN_FILTERS, properties: ['openFile' as const] };
   const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
   const file = picked.canceled ? undefined : picked.filePaths[0];
-  return file === undefined ? undefined : remember(file);
+  if (file === undefined) return undefined;
+  refuseForeign(file);
+  return openable.pick(file);
 }
 
 async function openWorkspace(arg: unknown): Promise<void> {
@@ -258,6 +264,12 @@ async function takeShellPath(): Promise<void> {
 }
 
 async function start(): Promise<void> {
+  const foreign = workspaceFile === undefined ? undefined : foreignWorkspaceProblem(workspaceFile);
+  if (foreign !== undefined) {
+    dialog.showErrorBox(APP_NAME, foreign);
+    app.exit(2);
+    return;
+  }
   guardMicrophone(session.defaultSession, plugins.microphone, plugins);
   serveViews((url) => resolveViewRequest(url, (id) => plugins.uiOf(id), (id) => plugins.wake(id)), path.join(__dirname, 'renderer', 'shell'));
   watchTheme(() => win);
