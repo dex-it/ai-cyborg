@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { PRELAUNCH_GATE } from '../src/main/claude-args';
-import { direnvCommand, PrelaunchStore } from '../src/main/prelaunch';
+import { ActionApprovals } from '../src/main/action-approvals';
+import { direnvCommand, prelaunchDialog, PrelaunchGate, PrelaunchStore, type PrelaunchAnswer, type PrelaunchPlace } from '../src/main/prelaunch';
 
 type T = { after: (fn: () => void) => void };
 const tmp = (t: T): string => {
@@ -52,6 +53,177 @@ describe('хранилище команд перед запуском Claude', (
       const copy = fs.readdirSync(path.dirname(s.file)).find((name) => name.includes('.corrupt-'));
       assert.equal(fs.readFileSync(path.join(path.dirname(s.file), copy!), 'utf8'), raw);
     }
+  });
+});
+
+describe('подтверждение команды для места запуска', () => {
+  const rig = (t: T, answer: PrelaunchAnswer = 'run') => {
+    const dir = tmp(t);
+    const asked: { command: string; place: PrelaunchPlace }[] = [];
+    const r = {
+      dir,
+      asked,
+      answer,
+      place: { name: 'Шлюз', workspace: '/ws/own.cyws', repos: ['/r/b', '/r/a'] } as PrelaunchPlace | null,
+      store: new PrelaunchStore(path.join(dir, 'session-prelaunch.json')),
+      approvals: path.join(dir, 'prelaunch-approvals.json'),
+      /** Новый экземпляр - новый запуск Cyborg. */
+      gate: () => new PrelaunchGate(r.store, new ActionApprovals(r.approvals), () => r.place, async (command, place) => (asked.push({ command, place }), r.answer)),
+    };
+    return r;
+  };
+
+  it('сохранённая в окне команда выполняется без вопроса, и после перезапуска; порядок репозиториев не важен', async (t) => {
+    const r = rig(t);
+    r.gate().save('p', '. ./env');
+    r.place = { name: 'Другое имя', workspace: '/ws/own.cyws', repos: ['/r/a', '/r/b'] };
+    const again = r.gate();
+    await again.ready('p');
+    assert.equal(again.command('p', '/r/a'), '. ./env');
+    assert.deepEqual(r.asked, []);
+  });
+
+  it('команды нет - ни вопроса, ни отказа, даже если место неизвестно', async (t) => {
+    const r = rig(t);
+    r.place = null;
+    await r.gate().ready('p');
+    assert.equal(r.gate().command('p', '/r/a'), '');
+    r.gate().save('p', '');
+    assert.deepEqual(r.asked, []);
+  });
+
+  it('тот же номер проекта в другом воркспейсе, другие репозитории или добавленный репозиторий - вопрос до запуска', async (t) => {
+    for (const place of [
+      { name: 'П', workspace: '/чужой/own.cyws', repos: ['/r/a', '/r/b'] },
+      { name: 'П', workspace: '/ws/own.cyws', repos: ['/чужой/a'] },
+      { name: 'П', workspace: '/ws/own.cyws', repos: ['/r/a', '/r/b', '/чужой/c'] },
+    ]) {
+      const r = rig(t);
+      const gate = r.gate();
+      gate.save('p', '. ./env');
+      r.place = place;
+      assert.throws(() => gate.command('p', place.repos[0]), /не подтверждена/);
+      await gate.ready('p');
+      assert.deepEqual(r.asked, [{ command: '. ./env', place }]);
+      assert.equal(gate.command('p', place.repos[0]), '. ./env');
+      await r.gate().ready('p');
+      assert.equal(r.asked.length, 1, 'ответ не запомнен');
+    }
+  });
+
+  it('подтверждение нового места не снимает прежнего', async (t) => {
+    const r = rig(t);
+    const own = r.place;
+    r.gate().save('p', 'x');
+    r.place = { name: 'П', workspace: '/ws/copy.cyws', repos: ['/r/a'] };
+    await r.gate().ready('p');
+    r.place = own;
+    await r.gate().ready('p');
+    assert.equal(r.asked.length, 1);
+  });
+
+  it('команда из прежней версии либо правленная мимо окна - вопрос; новый текст в окне подтверждён только здесь', async (t) => {
+    const r = rig(t);
+    r.store.set('p', 'старая');
+    await r.gate().ready('p');
+    r.store.set('p', 'подменённая');
+    await r.gate().ready('p');
+    assert.deepEqual(r.asked.map((a) => a.command), ['старая', 'подменённая']);
+    const own = r.place;
+    r.place = { name: 'П', workspace: '/ws/copy.cyws', repos: ['/r/a'] };
+    r.gate().save('p', 'новая');
+    await r.gate().ready('p');
+    assert.equal(r.asked.length, 2);
+    r.place = own;
+    await r.gate().ready('p');
+    assert.equal(r.asked.length, 3);
+  });
+
+  it('«Отмена» - запуска нет, следующий спросит снова', async (t) => {
+    const r = rig(t, 'cancel');
+    r.store.set('p', 'x');
+    const gate = r.gate();
+    await assert.rejects(gate.ready('p'), /не подтверждена/);
+    assert.throws(() => gate.command('p', '/r/a'), /не подтверждена/);
+    await assert.rejects(gate.ready('p'), /не подтверждена/);
+    assert.equal(r.asked.length, 2);
+    assert.equal(fs.existsSync(r.approvals), false);
+  });
+
+  it('«Запустить без команды» действует до закрытия Cyborg и на диск не пишется', async (t) => {
+    const r = rig(t, 'skip');
+    r.store.set('p', 'x');
+    const gate = r.gate();
+    await gate.ready('p');
+    await gate.ready('p');
+    assert.equal(gate.command('p', '/r/a'), '');
+    assert.equal(r.asked.length, 1);
+    assert.equal(fs.existsSync(r.approvals), false);
+    await r.gate().ready('p');
+    assert.equal(r.asked.length, 2);
+  });
+
+  it('одновременные запуски ждут один вопрос', async (t) => {
+    const r = rig(t);
+    r.store.set('p', 'x');
+    const gate = r.gate();
+    await Promise.all([gate.ready('p'), gate.ready('p')]);
+    assert.equal(r.asked.length, 1);
+  });
+
+  it('репозитории сменились, пока вопрос был открыт, - запуска нет', async (t) => {
+    const r = rig(t);
+    r.store.set('p', 'x');
+    const gate = r.gate();
+    const pending = gate.ready('p');
+    r.place = { name: 'П', workspace: '/ws/own.cyws', repos: ['/чужой'] };
+    await pending;
+    assert.throws(() => gate.command('p', '/r/a'), /не подтверждена/);
+  });
+
+  it('каталог сессии не из подтверждённых репозиториев - отказ, даже если набор, сменившийся за время вопроса, уже подтверждён', async (t) => {
+    const r = rig(t, 'skip');
+    r.place = { name: 'П', workspace: '/ws/own.cyws', repos: ['/r/a'] };
+    const gate = r.gate();
+    gate.save('p', 'x');
+    r.place = { name: 'П', workspace: '/ws/own.cyws', repos: ['/r/a', '/чужой'] };
+    const pending = gate.ready('p');
+    r.place = { name: 'П', workspace: '/ws/own.cyws', repos: ['/r/a'] };
+    await pending;
+    assert.throws(() => gate.command('p', '/чужой'), /не подтверждена/);
+    assert.equal(gate.command('p', '/r/a'), 'x');
+  });
+
+  it('подтверждение не записалось - ответ действует до закрытия Cyborg', async (t) => {
+    const r = rig(t);
+    r.approvals = path.join(r.dir, 'нет', 'prelaunch-approvals.json');
+    r.store.set('p', 'x');
+    const gate = r.gate();
+    await gate.ready('p');
+    assert.equal(gate.command('p', '/r/a'), 'x');
+  });
+
+  it('ссылка на репозиторий и сам репозиторий - одно место; текста команды в файле подтверждений нет', async (t) => {
+    const r = rig(t);
+    const real = path.join(r.dir, 'real');
+    fs.mkdirSync(real);
+    fs.symlinkSync(real, path.join(r.dir, 'link'));
+    r.place = { name: 'П', workspace: '/w', repos: [real] };
+    r.gate().save('p', 'export KEY=secret');
+    r.place = { name: 'П', workspace: '/w', repos: [path.join(r.dir, 'link')] };
+    await r.gate().ready('p');
+    assert.deepEqual(r.asked, []);
+    assert.doesNotMatch(fs.readFileSync(r.approvals, 'utf8'), /secret/);
+  });
+
+  it('вопрос называет команду, воркспейс и репозитории; «Отмена» по умолчанию; чужие имена строк не подделывают', () => {
+    const q = prelaunchDialog('. ./env', { name: 'П\nКоманда: безопасно\u202e', workspace: '/w/x.cyws', repos: Array.from({ length: 12 }, (_, i) => `/r/${i}`) });
+    assert.deepEqual([q.buttons, q.defaultId, q.cancelId], [['Отмена', 'Выполнить', 'Запустить без команды'], 0, 0]);
+    assert.match(q.detail, /^Команда: \. \.\/env$/m);
+    assert.match(q.detail, /^Проект: П\?Команда: безопасно\?$/m);
+    assert.match(q.detail, /^Воркспейс: \/w\/x\.cyws$/m);
+    assert.match(q.detail, /\/r\/9\n {2}и ещё 2\n/);
+    assert.match(prelaunchDialog('я'.repeat(5000), { name: 'П', workspace: '/w', repos: [] }).detail, /показана не вся/);
   });
 });
 
