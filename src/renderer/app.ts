@@ -801,14 +801,16 @@ const SPACE_FRESH_MS = 2_000;
 const sideTaps = new WeakMap<Terminal, { tap: ShiftTap; app: AppSelection }>();
 const sideDialogs = new WeakMap<Session, SideDialog>();
 
-/** Выделение в терминале и отдельное нажатие Shift: окно с ответом форка сессии по этому фрагменту. */
-function openSideQuestion(id: number, fragment: string): void {
+const SIDE_NOT_COPIED = 'Claude Code не передал выделенное, а в буфере обмена прежний текст - его не отправляю. Выделите заново и нажмите Shift.';
+
+function sideDialog(id: number): SideDialog | undefined {
   const s = findSession(id);
-  if (!s || !fragment.trim()) return;
+  if (!s) return undefined;
   let dialog = sideDialogs.get(s);
   if (!dialog) {
     dialog = new SideDialog(s.termPane, {
-      ask: (prompt) => api.sideAsk(s.id, prompt),
+      ask: (prompt, askId) => api.sideAsk(s.id, prompt, askId),
+      cancel: (askId) => api.sideCancel(s.id, askId),
       open: (link) => {
         if (link.kind === 'web') void api.openUrl(link.url);
         else if (link.kind === 'file') linkOpeners.openPath(link.path);
@@ -818,7 +820,12 @@ function openSideQuestion(id: number, fragment: string): void {
     });
     sideDialogs.set(s, dialog);
   }
-  dialog.start(fragment);
+  return dialog;
+}
+
+/** Выделение в терминале и отдельное нажатие Shift: окно с ответом форка сессии по этому фрагменту. */
+function openSideQuestion(id: number, fragment: string): void {
+  if (fragment.trim()) sideDialog(id)?.start(fragment);
 }
 
 function createTerminal(id: number, paste?: RemotePaste): Terminal {
@@ -859,7 +866,16 @@ function createTerminal(id: number, paste?: RemotePaste): Terminal {
       else {
         const copied = sideApp.copiedText(now);
         if (copied !== undefined) openSideQuestion(id, copied);
-        else void navigator.clipboard.readText().then((text) => openSideQuestion(id, text), () => undefined);
+        else
+          void navigator.clipboard.readText().then(
+            (text) => {
+              if (sideApp.fresh(text)) return openSideQuestion(id, text);
+              // Тот же текст выделен повторно - буфер не сменился, но он и есть фрагмент открытой переписки.
+              const dialog = sideDialog(id);
+              if (dialog && !dialog.resume(text)) dialog.notice(SIDE_NOT_COPIED);
+            },
+            () => undefined,
+          );
       }
     }
     // Claude Code понимает ESC+CR как перевод строки; keypress гасится, иначе xterm шлёт по нему свой \r и промпт уходит.
@@ -986,8 +1002,15 @@ async function createSessionView(owner: Project, repo: string, start?: StartFrom
     'mousedown',
     (event) => {
       const side = sideTaps.get(term);
-      side?.tap.pointer();
-      side?.app.pointerDown(event.clientX, event.clientY);
+      if (!side) return;
+      side.tap.pointer();
+      const down = side.app.pointerDown(event.clientX, event.clientY);
+      // Выделять сама программа может, только когда ведёт мышь; иначе выделяет xterm и буфер не нужен.
+      if (term.modes.mouseTrackingMode === 'none') return;
+      void navigator.clipboard.readText().then(
+        (text) => side.app.baseline(down, text),
+        () => side.app.baseline(down, null),
+      );
     },
     true,
   );

@@ -54,7 +54,7 @@ import { direnvCommand, prelaunchDialog, PrelaunchGate, PrelaunchStore, type Pre
 import { SessionManager, sessionEnv } from './sessions';
 import { resumeSession } from './session-resume';
 import { McpServer } from './mcp';
-import { SideQuestions } from './side-questions';
+import { isSideId, SideQuestions } from './side-questions';
 import { createSessionTools, Handoffs, type ButtonsToolsPort, type PassportToolsPort, type RemoteToolsPort, type SessionsPort } from './session-tools';
 import { collectGitAuth, HOST_AGNOSTIC_TOKEN_ENV } from './remote/auth';
 import { ClaudeTokenStore } from './remote/claude-token';
@@ -878,9 +878,12 @@ ipcMain.handle('mrs:details', (_event, id: unknown) => {
 });
 // Аргументы не проверены: SessionManager отбрасывает недопустимые (session-args.ts), главный процесс не бросает.
 ipcMain.on('session:input', (_event, id: unknown, data: unknown) => sessions.write(id, data));
-ipcMain.handle('side:ask', (_event, id: unknown, prompt: unknown) =>
-  typeof id === 'number' && typeof prompt === 'string' ? sideQuestions.ask(id, prompt) : { ok: false, reason: 'bad-request' },
+ipcMain.handle('side:ask', (_event, id: unknown, prompt: unknown, askId: unknown) =>
+  typeof id === 'number' && typeof prompt === 'string' && isSideId(askId) ? sideQuestions.ask(id, prompt, askId) : { ok: false, reason: 'bad-request' },
 );
+ipcMain.on('side:cancel', (_event, id: unknown, askId: unknown) => {
+  if (typeof id === 'number' && isSideId(askId)) sideQuestions.cancel(id, askId);
+});
 ipcMain.on('session:resize', (_event, id: unknown, cols: unknown, rows: unknown) => sessions.resize(id, cols, rows));
 ipcMain.on('session:kill', (_event, id: unknown) => sessions.kill(id));
 ipcMain.on('session:release', (_event, id: unknown) => {

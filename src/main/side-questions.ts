@@ -17,7 +17,12 @@ interface Pending {
   caller: number;
   resolve: (answer: SideAnswer) => void;
   timer: ReturnType<typeof setTimeout>;
+  /** Мод забрал вопрос и задаёт его форку: опрос он не ведёт, пока не ответит. */
+  handed: boolean;
 }
+
+/** Номер вопроса от окна: окно знает его заранее, чтобы снять вопрос. */
+export const isSideId = (id: unknown): id is string => typeof id === 'string' && /^[\w-]{1,64}$/.test(id);
 
 /** Вопросы к модам cyborg-ask: мод забирает их долгим опросом, задаёт форку своей сессии и присылает ответ. */
 export class SideQuestions {
@@ -32,27 +37,47 @@ export class SideQuestions {
     private readonly answerMs = SIDE_ANSWER_MS,
   ) {}
 
-  /** Мод сессии на связи: ждёт вопроса или спрашивал недавно. */
+  /** Мод сессии на связи: ждёт вопроса, спрашивал недавно или занят форком. */
   ready(caller: number): boolean {
     const at = this.seen.get(caller);
-    return this.waiters.has(caller) || (at !== undefined && this.now() - at < SIDE_ALIVE_MS);
+    if (this.waiters.has(caller) || (at !== undefined && this.now() - at < SIDE_ALIVE_MS)) return true;
+    for (const p of this.pending.values()) if (p.caller === caller && p.handed) return true;
+    return false;
   }
 
-  ask(caller: number, prompt: string): Promise<SideAnswer> {
+  ask(caller: number, prompt: string, id: string = randomUUID()): Promise<SideAnswer> {
+    if (this.pending.has(id)) return Promise.resolve({ ok: false, reason: 'bad-request' });
     if (!this.ready(caller)) return Promise.resolve({ ok: false, reason: 'no-mod' });
-    const ask: SideAsk = { id: randomUUID(), prompt };
+    const ask: SideAsk = { id, prompt };
     return new Promise((resolve) => {
       const timer = setTimeout(() => this.settle(ask.id, { ok: false, reason: 'timeout' }), this.answerMs);
-      this.pending.set(ask.id, { caller, resolve, timer });
+      this.pending.set(ask.id, { caller, resolve, timer, handed: false });
       this.hand(caller, ask);
     });
+  }
+
+  /** Окно сняло вопрос: из очереди он уходит сразу, форк мод прервёт по ответу alive. */
+  cancel(caller: number, id: string): boolean {
+    const p = this.pending.get(id);
+    if (!p || p.caller !== caller) return false;
+    this.settle(id, { ok: false, reason: 'cancelled' });
+    return true;
+  }
+
+  /** Мод во время форка: нужен ли ещё ответ на вопрос id. */
+  alive(caller: number, id: string): boolean {
+    this.seen.set(caller, this.now());
+    return this.pending.get(id)?.caller === caller;
   }
 
   /** Долгий опрос мода: вопрос, как только он есть, либо null по истечении ожидания или по signal. */
   next(caller: number, signal?: AbortSignal): Promise<SideAsk | null> {
     this.seen.set(caller, this.now());
     const queued = this.queues.get(caller)?.shift();
-    if (queued) return Promise.resolve(queued);
+    if (queued) {
+      this.mark(queued.id, true);
+      return Promise.resolve(queued);
+    }
     this.waiters.get(caller)?.(null);
     return new Promise((resolve) => {
       const done = (ask: SideAsk | null): void => {
@@ -72,6 +97,7 @@ export class SideQuestions {
   /** Вопрос не дошёл до мода (соединение оборвалось): вернуть его в начало очереди. */
   requeue(caller: number, ask: SideAsk): void {
     if (!this.pending.has(ask.id)) return;
+    this.mark(ask.id, false);
     this.queues.set(caller, [ask, ...(this.queues.get(caller) ?? [])]);
   }
 
@@ -93,8 +119,15 @@ export class SideQuestions {
 
   private hand(caller: number, ask: SideAsk): void {
     const waiter = this.waiters.get(caller);
-    if (waiter) waiter(ask);
-    else this.queues.set(caller, [...(this.queues.get(caller) ?? []), ask]);
+    if (waiter) {
+      this.mark(ask.id, true);
+      waiter(ask);
+    } else this.queues.set(caller, [...(this.queues.get(caller) ?? []), ask]);
+  }
+
+  private mark(id: string, handed: boolean): void {
+    const p = this.pending.get(id);
+    if (p) p.handed = handed;
   }
 
   private settle(id: string, answer: SideAnswer): void {
