@@ -445,7 +445,7 @@ function popupActions(items: MenuItem[]): Promise<string | null> {
     };
     const mac = process.platform === 'darwin';
     const menu = Menu.buildFromTemplate(
-      items.map((item) => ({
+      items.map((item) => item.separator ? { type: 'separator' as const } : ({
         label: mac ? item.text : item.text.replace(/&/g, '&&'),
         enabled: item.enabled,
         // Подсказка пункта есть только на macOS; на Linux сочетание и жест видны в окне «Кнопки».
