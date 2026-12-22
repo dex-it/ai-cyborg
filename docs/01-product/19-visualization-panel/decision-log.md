@@ -1,6 +1,6 @@
 ---
 feature: 19-visualization-panel
-status: review
+status: approved
 date: 2026-11-20
 ---
 

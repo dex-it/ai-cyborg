@@ -1,7 +1,7 @@
 ---
 id: ST-19002
 feature: 19-visualization-panel
-status: review
+status: approved
 date: 2026-12-22
 origin: derived
 quality-checks: входных записей нет

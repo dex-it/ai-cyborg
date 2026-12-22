@@ -1,6 +1,6 @@
 ---
 feature: 19-visualization-panel
-status: review
+status: approved
 date: 2026-11-20
 origin: source
 quality-checks: входных записей нет
@@ -198,5 +198,4 @@ HTML и CSS - в объёме встроенного движка Electron, от
 
 ### Незакрытые пункты
 
-- Предел 200 символов у `save_dir` - допущение составителя (D-17).
 - ADR по изолированному виду и каналу записи - шаг разработки (D-12).

@@ -1,7 +1,7 @@
 ---
 level: feature
 feature: 19-visualization-panel
-status: review
+status: approved
 date: 2026-11-20
 origin: source
 quality-checks: входных записей нет
@@ -84,7 +84,7 @@ quality-checks: входных записей нет
 
 ### Допущения
 
-Предел 200 символов у `save_dir` (D-17).
+Нет: предел 200 символов у `save_dir` (D-17) принят владельцем вместе с требованиями 2026-12-22.
 
 ### Открытые вопросы
 
