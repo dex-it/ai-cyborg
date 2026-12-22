@@ -8,6 +8,7 @@ import type { ChildProcess } from 'node:child_process';
 import { ActionJobs, EXIT_SETTLE_MS, JOBS_CHANNEL, JOB_PREFIX, windowJobs, STOP_GRACE_MS, jobArgv, nodeSpawnPort, systemJobsDeps, type JobView, type JobsDeps, type SpawnPort } from '../src/main/action-jobs';
 import { toShellScript } from '../src/main/action-shell';
 import { initJobNotices } from '../src/renderer/action-jobs';
+import { alive } from './helpers';
 
 class FakeChild extends EventEmitter {
   stdout = new EventEmitter();
@@ -315,7 +316,6 @@ function home(): string {
   return d;
 }
 
-const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const waitDead = async (pid: number, ms: number): Promise<boolean> => {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (!alive(pid)) return true; await new Promise((r) => setTimeout(r, 50)); }

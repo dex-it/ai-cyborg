@@ -313,16 +313,15 @@ describe('Кнопки: сжатие слоя', () => {
     return compactLayer(parsed.entries, below, false);
   };
 
-  it('правка одного сочетания пишет только его', () => {
-    assert.deepEqual(compact([{ label: 'Мердж', text: DEFAULT_COMMANDS[2].text, submit: false, hotkey: 'Alt+M', description: DEFAULT_COMMANDS[2].description }]), [{ label: 'Мердж', hotkey: 'Alt+M' }]);
-  });
+  const written: [name: string, entry: object, want: object][] = [
+    ['правка одного сочетания пишет только его', { label: 'Мердж', text: DEFAULT_COMMANDS[2].text, submit: false, hotkey: 'Alt+M', description: DEFAULT_COMMANDS[2].description }, { label: 'Мердж', hotkey: 'Alt+M' }],
+    ['запись, дающая тот же текст, но другой Enter, пишет submit', { label: 'Сливай', text: 'сливай', submit: false }, { label: 'Сливай', submit: false }],
+    ['своя кнопка слоя не сжимается', { label: 'Моя', text: 'м', submit: true }, { label: 'Моя', text: 'м', submit: true }],
+  ];
+  for (const [name, entry, want] of written) it(name, () => assert.deepEqual(compact([entry]), [want]));
 
   it('полная копия встроенной сворачивается и не держится без нужды', () => {
     assert.deepEqual(compact(DEFAULT_COMMANDS.map((d) => ({ ...d }))), []);
-  });
-
-  it('запись, дающая тот же текст, но другой Enter, пишет submit', () => {
-    assert.deepEqual(compact([{ label: 'Сливай', text: 'сливай', submit: false }]), [{ label: 'Сливай', submit: false }]);
   });
 
   it('hotkey null у кнопки без сочетания не пишется; у кнопки с сочетанием остаётся', () => {
@@ -339,10 +338,6 @@ describe('Кнопки: сжатие слоя', () => {
   it('место держится, только если без него сменится порядок', () => {
     assert.deepEqual(compact([{ label: 'Приберись' }, { label: 'Сливай' }]), [{ label: 'Приберись' }, { label: 'Сливай' }]);
     assert.deepEqual(compact([{ label: 'Сливай' }, { label: 'Сделай PR' }]), []);
-  });
-
-  it('своя кнопка слоя не сжимается', () => {
-    assert.deepEqual(compact([{ label: 'Моя', text: 'м', submit: true }]), [{ label: 'Моя', text: 'м', submit: true }]);
   });
 });
 

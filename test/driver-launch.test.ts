@@ -4,17 +4,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { alive } from './helpers';
 
 const driver = resolve(process.cwd(), 'scripts', 'lib', 'driver.mjs');
-
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 describe('scripts/lib/driver.mjs: запуск Electron', () => {
   it('запуск, не дошедший до порта DevTools, не оставляет процесс Electron', async () => {

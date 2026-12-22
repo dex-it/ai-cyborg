@@ -16,12 +16,9 @@ import {
   readSettings,
   readSyncedSkills,
 } from '../src/main/extensions-read';
+import { write } from './helpers';
 
 const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-ext-')));
-const write = (dir: string, rel: string, text: string) => {
-  fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-  fs.writeFileSync(path.join(dir, rel), text);
-};
 
 describe('parseFrontmatter', () => {
   it('имя и описание в одной строке, в кавычках и с BOM', () => {

@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { McpServer, type McpBackend } from '../src/main/mcp';
 import { isSideId, parseSideAnswer, SIDE_ALIVE_MS, SideQuestions } from '../src/main/side-questions';
 import { DEFAULT_SIDE_QUESTION, MAX_HISTORY_TURNS, sideFailure, sidePrompt, sideStartAction, sideUsageLine } from '../src/shared/side-question';
+import { until } from './helpers';
 
 describe('очередь вопросов к моду сессии', () => {
   it('без опроса мода вопрос сразу получает no-mod', async () => {
@@ -130,7 +131,7 @@ describe('маршруты /side сервера Cyborg', () => {
       fetch(base + path, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     assert.equal((await post('/next', {}, { Authorization: 'Bearer wrong' })).status, 401);
     const polled = post('/next', {});
-    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(await until(() => side.ready(7)), 'опрос мода не дошёл до сервера');
     const answered = side.ask(7, 'вопрос');
     const asked = await polled;
     assert.equal(asked.status, 200);

@@ -14,7 +14,7 @@ import type { Project } from '../src/main/projects';
 import { SessionManager } from '../src/main/sessions';
 import { projectDirName } from '../src/main/history';
 import { rig, until, type Rig } from './daemon-rig';
-import { literal, managed, selected } from './env-rig';
+import { literal, managed, selected, type Def } from './env-rig';
 import { useManagedEnv } from '../src/main/child-env';
 
 const BUNDLE = bundleOf('// agentd stub\n');
@@ -1214,27 +1214,25 @@ describe('удалённые сессии и окружение Cyborg', () => {
     };
     const noToken = (msg: any): boolean => !(token in msg.vars.set) && !msg.vars.unset.includes(token);
 
-    it('сохранённый во «Входе Claude» сильнее выбранного в «Окружении»; переменная на хост не уходит отдельно', async (t) => {
-      const { r, ssh } = world(t);
-      loggedOut(ssh);
-      const { env } = managed(t, [lit(token, 'sk-ant-oat01-SELECTED')]);
-      await side(t, ssh, { deps: { env, claudeToken: () => 'sk-ant-oat01-SAVED' } }).remote.create(project, human, { origin: 'human' });
-      assert.equal(spawnOf(ssh).auth.claude, 'sk-ant-oat01-SAVED');
-      assert.ok(noToken(spawnOf(ssh)));
-      await until(() => r.spawned.length === 1);
-      assert.equal(r.spawned[0].env[token], 'sk-ant-oat01-SAVED');
-    });
-
-    it('без сохранённого - выбранный в «Окружении»', async (t) => {
-      const { r, ssh } = world(t);
-      loggedOut(ssh);
-      const { env } = managed(t, [lit(token, 'sk-ant-oat01-SELECTED')]);
-      await side(t, ssh, { deps: { env, claudeToken: () => null } }).remote.create(project, human, { origin: 'human' });
-      assert.equal(spawnOf(ssh).auth.claude, 'sk-ant-oat01-SELECTED');
-      assert.ok(noToken(spawnOf(ssh)));
-      await until(() => r.spawned.length === 1);
-      assert.equal(r.spawned[0].env[token], 'sk-ant-oat01-SELECTED');
-    });
+    const SAVED = 'sk-ant-oat01-SAVED';
+    const SELECTED = 'sk-ant-oat01-SELECTED';
+    const sources: [name: string, def: Def, saved: string | null, want: string][] = [
+      ['сохранённый во «Входе Claude» сильнее выбранного в «Окружении»; переменная на хост не уходит отдельно', lit(token, SELECTED), SAVED, SAVED],
+      ['без сохранённого - выбранный в «Окружении»', lit(token, SELECTED), null, SELECTED],
+      ['снятый не мешает сохранённому: агент на хосте без входа получает его', unsetDef(token), SAVED, SAVED],
+    ];
+    for (const [name, def, saved, want] of sources) {
+      it(name, async (t) => {
+        const { r, ssh } = world(t);
+        loggedOut(ssh);
+        const { env } = managed(t, [def]);
+        await side(t, ssh, { deps: { env, claudeToken: () => saved } }).remote.create(project, human, { origin: 'human' });
+        assert.equal(spawnOf(ssh).auth.claude, want);
+        assert.ok(noToken(spawnOf(ssh)));
+        await until(() => r.spawned.length === 1);
+        assert.equal(r.spawned[0].env[token], want);
+      });
+    }
 
     it('без сохранённого и выбора - унаследованный Cyborg', async (t) => {
       const { ssh } = world(t);
@@ -1243,17 +1241,6 @@ describe('удалённые сессии и окружение Cyborg', () => {
       const { env } = managed(t, [{ name: token, candidates: [literal(1, 'sk-ant-oat01-SELECTED')] }]);
       await side(t, ssh, { deps: { env, claudeToken: () => null } }).remote.create(project, human, { origin: 'human' });
       assert.equal(spawnOf(ssh).auth.claude, 'sk-ant-oat01-INHERITED');
-    });
-
-    it('снятый не мешает сохранённому: агент на хосте без входа получает его', async (t) => {
-      const { r, ssh } = world(t);
-      loggedOut(ssh);
-      const { env } = managed(t, [unsetDef(token)]);
-      await side(t, ssh, { deps: { env, claudeToken: () => 'sk-ant-oat01-SAVED' } }).remote.create(project, human, { origin: 'human' });
-      assert.equal(spawnOf(ssh).auth.claude, 'sk-ant-oat01-SAVED');
-      assert.ok(noToken(spawnOf(ssh)));
-      await until(() => r.spawned.length === 1);
-      assert.equal(r.spawned[0].env[token], 'sk-ant-oat01-SAVED');
     });
 
     it('снятый без сохранённого прячет и унаследованный: хост без входа отвергается при подключении с отсылкой ко «Входу Claude»', async (t) => {

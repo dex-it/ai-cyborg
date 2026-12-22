@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
-import { childEnv, childEnvNow, composeEnv, envReady, loginShell, useManagedEnv, withLoginShell, type EnvPort, type Overlay } from '../src/main/child-env';
+import { childEnv, childEnvNow, composeEnv, envReady, loginShell, useManagedEnv, withLoginShell } from '../src/main/child-env';
+import { envPort as port, overlay } from './helpers';
 
-const overlay = (set: Record<string, string> = {}, unset: string[] = []): Overlay => ({ set: new Map(Object.entries(set)), unset: new Set(unset) });
-const port = (o: Overlay, ready: Promise<void> = Promise.resolve()): EnvPort => ({ overlay: () => o, ready: () => ready, stamp: (remote) => ({ digests: new Map(), remote }), stale: () => [] });
 
 afterEach(() => useManagedEnv(null));
 

@@ -7,22 +7,14 @@ import { composeEnv } from '../src/main/child-env';
 import type { EvalResult } from '../src/main/env-eval';
 import { ManagedEnv, OWN_NAMES_LOCAL, OWN_NAMES_REMOTE, ownNotes, reservedName } from '../src/main/managed-env';
 import { ID, expr, literal, managed, selected } from './env-rig';
+import { alive, sleep } from './helpers';
 
 const mode = (p: string) => fs.statSync(p).mode & 0o777;
 const read = (file: string) => JSON.parse(fs.readFileSync(file, 'utf8'));
 const fakeBin = path.resolve('fixtures', 'fake-bin');
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const until = async (cond: () => boolean, ms = 3000) => {
   for (let i = 0; i < ms / 10 && !cond(); i++) await sleep(10);
   assert.ok(cond(), 'условие не наступило');
-};
-const alive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
 };
 
 /** Хранилище подставного pass на временном каталоге и менеджер, который вычисляет выражения настоящей оболочкой с ним. */
