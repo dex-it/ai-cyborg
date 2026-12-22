@@ -97,7 +97,7 @@ export function displaySuggestions(delta: string): string | null {
     const buttons = parseSuggestions(body);
     if (!buttons.length) return line;
     changed = true;
-    return `*✦ Кнопки на полосе: ${buttons.map((b) => `«${escapeMarkdown(b.label)}»`).join(', ')}*${line.slice(body.length)}`;
+    return `*✦ Дальше: ${buttons.map((b) => `«${escapeMarkdown(b.label)}»`).join(', ')}*${line.slice(body.length)}`;
   });
   return changed ? lines.join('') : null;
 }

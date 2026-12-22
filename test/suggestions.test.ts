@@ -198,8 +198,8 @@ describe('Кнопки модели на экране: хук MessageDisplay', (
   const comment = '<!-- cyborg-buttons: [{"label":"Тесты","text":"npm test","submit":true},{"label":"Ревью","text":"сделай ревью"}] -->';
 
   it('строка комментария заменяется подписями годных кнопок, перевод строки остаётся', () => {
-    assert.equal(displaySuggestions(`Готово.\n\n${comment}\n`), 'Готово.\n\n*✦ Кнопки на полосе: «Тесты», «Ревью»*\n');
-    assert.equal(displaySuggestions(comment), '*✦ Кнопки на полосе: «Тесты», «Ревью»*');
+    assert.equal(displaySuggestions(`Готово.\n\n${comment}\n`), 'Готово.\n\n*✦ Дальше: «Тесты», «Ревью»*\n');
+    assert.equal(displaySuggestions(comment), '*✦ Дальше: «Тесты», «Ревью»*');
   });
 
   it('в строке нет управляющих символов: Claude Code печатает их знаками ␛[2m', () => {
@@ -209,7 +209,7 @@ describe('Кнопки модели на экране: хук MessageDisplay', (
   it('разметка markdown в подписи экранируется', () => {
     assert.equal(
       displaySuggestions('<!-- cyborg-buttons: [{"label":"a*b_c [x](y) `z` <i> ~~s~~","text":"a"}] -->'),
-      '*✦ Кнопки на полосе: «a\\*b\\_c \\[x\\](y) \\`z\\` \\<i\\> \\~\\~s\\~\\~»*',
+      '*✦ Дальше: «a\\*b\\_c \\[x\\](y) \\`z\\` \\<i\\> \\~\\~s\\~\\~»*',
     );
   });
 
@@ -224,12 +224,12 @@ describe('Кнопки модели на экране: хук MessageDisplay', (
   });
 
   it('точка у комментария не мешает ни экрану, ни ответу без комментария', () => {
-    assert.equal(displaySuggestions('<!-- cyborg-buttons: [{"label":"Тесты","text":"npm test"}]. -->.\n'), '*✦ Кнопки на полосе: «Тесты»*\n');
+    assert.equal(displaySuggestions('<!-- cyborg-buttons: [{"label":"Тесты","text":"npm test"}]. -->.\n'), '*✦ Дальше: «Тесты»*\n');
     assert.equal(withoutSuggestions('Готово.\n\n<!-- cyborg-buttons: [{"label":"A","text":"a"}]. -->.'), 'Готово.');
     assert.equal(withoutSuggestions('Готово.'), 'Готово.');
   });
 
   it('отброшенная кнопка не называется на экране', () => {
-    assert.equal(displaySuggestions('<!-- cyborg-buttons: [{"label":"Шелл","text":"!ls"},{"label":"Тесты","text":"npm test"}] -->'), '*✦ Кнопки на полосе: «Тесты»*');
+    assert.equal(displaySuggestions('<!-- cyborg-buttons: [{"label":"Шелл","text":"!ls"},{"label":"Тесты","text":"npm test"}] -->'), '*✦ Дальше: «Тесты»*');
   });
 });
