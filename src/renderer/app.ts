@@ -8,10 +8,15 @@ import type { Mr, MrIntent, MrListResult, MrRef } from '../main/mrs';
 import type { Task, TaskRef, TasksResult } from '../main/trackers';
 import { basename, byId, el } from './dom';
 import { ago } from './ago';
-import { acceptsDrop, dropIntoSession } from './drop-path';
+import { acceptsDrop, dropIntoSession, pastePaths } from './drop-path';
+import { bindTreeActions } from './tree-actions';
+import { initJobNotices } from './action-jobs';
+import { resolveActions, type ActionsView } from '../main/action-layers';
+import type { RowRef } from '../shared/actions';
 import { childSlot, moveItem } from './reorder';
 import { addRunButton } from './run-button';
 import { clickSelection, sessionsCount } from './selection';
+import { historyMatch, historyOrder } from './history-model';
 import { windowTitle } from './title';
 import { canCreateWorkspace, fileAfterDir, fileAfterEdit, fileAfterName, initialFileField, projectsProblemText, type FileField } from './workspace-text';
 import { initSourcesSection } from './sources';
@@ -30,6 +35,9 @@ import { RenderTickets } from './render-ticket';
 import { asMenuItem, bindList, rove } from './list-keys';
 import { bindTabDrag, bindTablist, markTab, selectTab } from './tabs';
 import { ExtensionsDialog, type ExtensionsTab } from './extensions-dialog';
+import { PassportUi } from './passport-dialog';
+import { EnvDialog } from './env-dialog';
+import { staleTitle, type EnvView } from '../shared/env-vars';
 import { SearchDialog, type SearchMode } from './search-dialog';
 import { TrackerPanel } from './panel';
 import { StatusHub } from './status';
@@ -54,6 +62,9 @@ import { OutputGate } from './output-gate';
 import { RemotePaste } from './remote-paste';
 import { osc8Handler, termLinkProvider, type LinkOpeners } from './term-links';
 import { initMic } from './mic';
+import { restartPlan } from './restart-plan';
+import { AppSelection, ShiftTap } from './shift-tap';
+import { SideDialog } from './side-dialog';
 
 interface FileTab {
   viewer: Viewer;
@@ -78,6 +89,8 @@ interface Session {
   jira?: JiraIssue;
   /** Номер вкладки сессии, открывшей эту через MCP; цвет у них общий. */
   parent?: number;
+  /** Пояснение к отметке устаревшего окружения, когда перезапуск недоступен. */
+  envNote?: string;
   /** О чём сессия: название разговора, первый и последний запрос (session:context). */
   context?: SessionContext;
   color: string;
@@ -132,11 +145,30 @@ const commandBars = new CommandBars({
   send: (id, data) => api.input(id, data),
   layout: () => requestAnimationFrame(() => active && fitSession(active)),
   openButtons: (request) => void buttonsDialog.open(request),
-  workspaceOpen: () => workspaceFile !== null,
+  workspaceOpen: () => project !== null,
   disableButton: (layer, label) => api.applyButtons({ op: 'disable', place: 'bar', label, layer, disabled: true }).then((reply) => (reply.error ? reply : (void reloadCommands(), reply))),
   menu: (anchor, label, items) => showPickMenu(anchor, label, items.map(([text, run]) => pickItem(text, undefined, run))),
   undoButtons: (id) => api.undoButtons(id).then((reply) => (void reloadCommands(), void reloadLaunchButtons(), void buttonsDialog.refresh(), reply)),
+  runAction: (req) => api.runAction(req),
+  reveal: (job) => jobNotices.reveal(job),
 });
+const jobNotices = initJobNotices(byId('action-jobs'), api);
+// Действующий набор действий: строится при каждой загрузке кнопок; до первой - только встроенные пункты дерева.
+let actionsView: ActionsView = resolveActions({ global: undefined, workspace: undefined, globalActions: undefined, workspaceActions: undefined }, mac);
+// Отказ действия дерева: строка под заголовком дерева, гаснет сама, как сообщение у полосы кнопок.
+const treeNotice = el('div', 'command-notice warn tree-notice');
+treeNotice.setAttribute('role', 'status');
+treeNotice.hidden = true;
+let treeNoticeTimer: number | undefined;
+function sayTree(text: string): void {
+  window.clearTimeout(treeNoticeTimer);
+  treeNotice.textContent = text;
+  treeNotice.hidden = false;
+  treeNoticeTimer = window.setTimeout(() => {
+    treeNotice.hidden = true;
+    treeNotice.textContent = '';
+  }, 8000);
+}
 
 let state: ProjectsState = { projects: [], lastProjectId: null };
 let workspaceFile: string | null = null;
@@ -170,7 +202,7 @@ function renderProjectSelect(): void {
 function selectProject(next: Project | null, save = true): void {
   project = next;
   state.lastProjectId = next?.id ?? null;
-  if (save) persist();
+  if (save) void persist().then(reloadProjectLayer);
   renderProjectSelect();
   document.title = windowTitle(__APP_VERSION__, next?.name ?? null, workspaceName);
   api.projectSelected(!!next);
@@ -185,15 +217,26 @@ function selectProject(next: Project | null, save = true): void {
   updateBackButton(active);
   panel.onProjectChanged();
   statusHub.onProjectChanged();
+  passportUi.onProjectChanged();
   if (!historyEl.hidden) void loadHistory();
 }
 
 /** Отказ записи не откатывает состояние в памяти: оператор не теряет ввод, но знает, что на диск он не лёг. */
-function persist(): void {
-  if (!workspaceFile) return;
-  api.saveProjects(state).catch((error: Error) => {
-    alert(`Не удалось сохранить проекты: ${error.message}. Изменения действуют до закрытия приложения, на диск они не записаны.`);
-  });
+function persist(): Promise<void> {
+  if (!workspaceFile) return Promise.resolve();
+  return api.saveProjects(state).then(
+    () => undefined,
+    (error: Error) => {
+      alert(`Не удалось сохранить проекты: ${error.message}. Изменения действуют до закрытия приложения, на диск они не записаны.`);
+    },
+  );
+}
+
+// Слой кнопок - файл текущего проекта: после записи выбора его перечитывают полоса, кнопки запуска и окно «Кнопки».
+function reloadProjectLayer(): void {
+  void reloadCommands();
+  void reloadLaunchButtons();
+  void buttonsDialog.refresh();
 }
 
 const projectDialog = byId<HTMLDialogElement>('project-dialog');
@@ -517,7 +560,7 @@ function updateSessionLabels(s: Session): void {
   const source = s.mr ? mrTooltip(s.mr) : s.task ? taskTooltip(s.task) : s.jira ? `${s.jira.key} ${s.jira.summary}\nСтатус: ${s.jira.status || '—'}` : '';
   const tooltip = [source, contextTooltip(s.context ?? {})].filter(Boolean).join('\n');
   fillLabel(s.stripTab.querySelector('.label') as HTMLElement, s, label);
-  s.stripTab.title = [tooltip, parentNote(s), s.cwd].filter(Boolean).join('\n');
+  s.stripTab.title = [tooltip, parentNote(s), s.envNote, s.cwd].filter(Boolean).join('\n');
   s.stripTab.classList.toggle('exited', s.exited);
   s.stripTab.classList.toggle('remote', !!s.remote);
   s.stripTab.classList.toggle('offline', !!s.remote && !s.remote.online && !s.exited);
@@ -741,9 +784,49 @@ const linkOpeners: LinkOpeners = { openPath: (path) => void api.openPath(path), 
 
 let lastUserAt = -Infinity;
 for (const type of ['keydown', 'pointerup'] as const) window.addEventListener(type, () => (lastUserAt = performance.now()), true);
+// На Linux средняя кнопка над вкладкой или кнопкой вставляла бы выделение X11 в терминал с фокусом.
+window.addEventListener(
+  'mouseup',
+  (event) => {
+    if (event.button !== 1) return;
+    if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable], .xterm, .monaco-editor')) return;
+    event.preventDefault();
+  },
+  true,
+);
 /** Последнее нажатие пробела человеком в терминале вкладки: без него процесс хоста запись не начнёт. */
 let lastSpace = { id: -1, at: -Infinity };
 const SPACE_FRESH_MS = 2_000;
+
+const sideTaps = new WeakMap<Terminal, { tap: ShiftTap; app: AppSelection }>();
+const sideDialogs = new WeakMap<Session, SideDialog>();
+
+const SIDE_NOT_COPIED = 'Claude Code не передал выделенное, а в буфере обмена прежний текст - его не отправляю. Выделите заново и нажмите Shift.';
+
+function sideDialog(id: number): SideDialog | undefined {
+  const s = findSession(id);
+  if (!s) return undefined;
+  let dialog = sideDialogs.get(s);
+  if (!dialog) {
+    dialog = new SideDialog(s.termPane, {
+      ask: (prompt, askId) => api.sideAsk(s.id, prompt, askId),
+      cancel: (askId) => api.sideCancel(s.id, askId),
+      open: (link) => {
+        if (link.kind === 'web') void api.openUrl(link.url);
+        else if (link.kind === 'file') linkOpeners.openPath(link.path);
+      },
+      root: s.cwd,
+      focusTerminal: () => s.term.focus(),
+    });
+    sideDialogs.set(s, dialog);
+  }
+  return dialog;
+}
+
+/** Выделение в терминале и отдельное нажатие Shift: окно с ответом форка сессии по этому фрагменту. */
+function openSideQuestion(id: number, fragment: string): void {
+  if (fragment.trim()) sideDialog(id)?.start(fragment);
+}
 
 function createTerminal(id: number, paste?: RemotePaste): Terminal {
   const term = new Terminal({
@@ -757,10 +840,14 @@ function createTerminal(id: number, paste?: RemotePaste): Terminal {
   });
   term.registerLinkProvider(termLinkProvider(term, linkOpeners));
   // Claude без дисплея (на хосте по SSH) копирует выделение только через OSC 52; чтение буфера программе не даётся.
+  const sideTap = new ShiftTap();
+  const sideApp = new AppSelection();
+  sideTaps.set(term, { tap: sideTap, app: sideApp });
   term.parser.registerOscHandler(52, (data) => {
     const focused = document.hasFocus() && !!term.textarea && document.activeElement === term.textarea;
     const text = osc52Allowed(focused, performance.now(), lastUserAt) ? osc52Text(data) : undefined;
     if (text !== undefined) {
+      sideApp.copied(text, performance.now());
       paste?.copied();
       void navigator.clipboard.writeText(text).catch(() => undefined);
     }
@@ -772,6 +859,25 @@ function createTerminal(id: number, paste?: RemotePaste): Terminal {
     api.input(id, data);
   });
   term.attachCustomKeyEventHandler((event) => {
+    const now = performance.now();
+    if (event.type === 'keydown') sideApp.key(event.key);
+    if (sideTap.key(event, now, term.hasSelection() || sideApp.live(now))) {
+      if (term.hasSelection()) openSideQuestion(id, term.getSelection());
+      else {
+        const copied = sideApp.copiedText(now);
+        if (copied !== undefined) openSideQuestion(id, copied);
+        else
+          void navigator.clipboard.readText().then(
+            (text) => {
+              if (sideApp.fresh(text)) return openSideQuestion(id, text);
+              // Тот же текст выделен повторно - буфер не сменился, но он и есть фрагмент открытой переписки.
+              const dialog = sideDialog(id);
+              if (dialog && !dialog.resume(text)) dialog.notice(SIDE_NOT_COPIED);
+            },
+            () => undefined,
+          );
+      }
+    }
     // Claude Code понимает ESC+CR как перевод строки; keypress гасится, иначе xterm шлёт по нему свой \r и промпт уходит.
     if (event.key === 'Enter' && event.shiftKey && !event.ctrlKey && !event.altKey) {
       if (event.type === 'keydown') api.input(id, '\x1b\r');
@@ -808,7 +914,11 @@ function bindRemotePaste(term: Terminal, host: HTMLElement, paste: RemotePaste):
 
 type TrackerStart = { task: Task; button?: string } | { mr: Mr; intent: MrIntent } | { mr: Mr; button: string } | { jira: JiraIssue; button?: string };
 /** handoff - задача, переданная другой сессией через MCP Cyborg: её текст держит главный процесс. */
-type StartFrom = TrackerStart | { handoff: string; parent: Session };
+type StartFrom =
+  | TrackerStart
+  | { handoff: string; parent: Session }
+  | { passport: { kind: 'probe' } | { kind: 'fix'; capability: string } }
+  | { action: { label: string; row: RowRef } };
 
 const refOf = (x: MrRef): MrRef => ({ kind: x.kind, host: x.host, path: x.path, number: x.number });
 
@@ -830,19 +940,25 @@ async function newSession(repo: string, start?: TrackerStart): Promise<void> {
   }
 }
 
-async function createSessionView(owner: Project, repo: string, start?: StartFrom, resume?: string, remote?: RemoteInfo): Promise<void> {
+async function createSessionView(owner: Project, repo: string, start?: StartFrom, resume?: string, remote?: RemoteInfo, opener?: Session): Promise<void> {
   const addDirs = owner.repos.filter((r) => r !== repo);
+  // До запуска: продолженная сессия допишет в журнал записи с каталогом запуска.
+  const cwd = remote ? remote.cwd : resume ? ((await api.resumeCwd(owner.id, repo, resume).catch(() => null)) ?? repo) : repo;
   // В канал идут только ссылка и намерение: название, ветки и автор в первое сообщение не попадают.
   const id = remote
     ? remote.id
     : resume
-    ? await api.resumeSession(owner.id, repo, addDirs, resume)
+    ? await api.resumeSession(owner.id, repo, addDirs, resume, opener?.id)
     : await api.createSession(
         owner.id,
         repo,
         addDirs,
         start &&
-          ('handoff' in start
+          ('passport' in start
+            ? { passport: start.passport }
+            : 'action' in start
+            ? { action: start.action }
+            : 'handoff' in start
             ? { handoff: start.handoff }
             : 'task' in start
               ? { task: refOf(start.task), ...(start.button ? { button: start.button } : {}) }
@@ -852,8 +968,8 @@ async function createSessionView(owner: Project, repo: string, start?: StartFrom
                   : { mr: refOf(start.mr), intent: start.intent }
                 : { jira: { key: start.jira.key }, ...(start.button ? { button: start.button } : {}) }),
       );
-  const root = remote ? remote.cwd : ((await api.gitRoot(repo)) ?? repo);
-  const parent = start && 'handoff' in start ? start.parent : undefined;
+  const root = remote ? remote.cwd : ((await api.gitRoot(cwd)) ?? repo);
+  const parent = start && 'handoff' in start ? start.parent : opener;
   const color = parent?.color ?? sessionColor(colorIndex++);
   const paste = remote ? new RemotePaste() : undefined;
   const term = createTerminal(id, paste);
@@ -882,6 +998,23 @@ async function createSessionView(owner: Project, repo: string, start?: StartFrom
   container.append(innerTabs, innerPanes);
   sessionsEl.append(container);
   term.open(host);
+  host.addEventListener(
+    'mousedown',
+    (event) => {
+      const side = sideTaps.get(term);
+      if (!side) return;
+      side.tap.pointer();
+      const down = side.app.pointerDown(event.clientX, event.clientY);
+      // Выделять сама программа может, только когда ведёт мышь; иначе выделяет xterm и буфер не нужен.
+      if (term.modes.mouseTrackingMode === 'none') return;
+      void navigator.clipboard.readText().then(
+        (text) => side.app.baseline(down, text),
+        () => side.app.baseline(down, null),
+      );
+    },
+    true,
+  );
+  host.addEventListener('mouseup', (event) => sideTaps.get(term)?.app.pointerUp(event.clientX, event.clientY, performance.now(), term.hasSelection()), true);
   for (const note of remote?.notes ?? []) term.write(`\x1b[2mCyborg: ${note}\x1b[0m\r\n`);
 
   const stripTab = makeTab('session', '', () => closeSession(session, false));
@@ -894,7 +1027,7 @@ async function createSessionView(owner: Project, repo: string, start?: StartFrom
     id,
     project: owner,
     repo,
-    cwd: remote ? remote.cwd : repo,
+    cwd,
     root,
     exited: false,
     remote: remote && { host: remote.host, roots: remote.roots, online: true, reported: remote.reported === true, fs: remoteFs(id) },
@@ -944,7 +1077,7 @@ async function createSessionView(owner: Project, repo: string, start?: StartFrom
   if (project !== owner) {
     stripTab.hidden = true;
     alignHidden();
-  } else if (start && (panel.isOpen || 'handoff' in start)) {
+  } else if (start && !('passport' in start) && (panel.isOpen || 'handoff' in start)) {
     // Начатая из открытой панели сессия не уводит с панели, переданная другой сессией - от неё: человек переключается сам.
     if (!active) activateSession(session, true);
     else alignHidden();
@@ -1351,14 +1484,32 @@ function requestSession(anchor: HTMLElement = newSessionButton): void {
 
 // ---------- прошлые сессии ----------
 
+/** Запрос отбора «Сессий» живёт до закрытия приложения: перезагрузка списка его не сбрасывает. */
+let historyQuery = '';
+const HISTORY_ROW = '.history-item:not([hidden])';
+
 function renderHistory(owner: Project, entries: HistoryEntry[] | string, note = ''): void {
+  const typing = document.activeElement?.classList.contains('history-filter') ?? false;
   historyEl.classList.remove('selecting');
   const noteEl = note ? [el('div', 'history-note', note)] : [];
   if (typeof entries === 'string') {
     historyEl.replaceChildren(el('div', 'menu-title', entries), ...noteEl);
     return;
   }
+  const all = historyOrder(entries);
   const keyOf = (entry: HistoryEntry): string => `${entry.host ?? ''}\n${entry.repo}\n${entry.id}`;
+  const toggleFavorite = (entry: HistoryEntry): void => {
+    const on = !entry.favorite;
+    api
+      .favoriteHistory(owner.id, entry.id, on)
+      .then(() => {
+        if (project !== owner) return;
+        const next = all.filter((e) => rows.has(keyOf(e))).map((e) => (e === entry ? { ...e, favorite: on } : e));
+        renderHistory(owner, next, note);
+        historyEl.querySelector<HTMLElement>(`.history-item[data-key="${CSS.escape(keyOf(entry))}"]`)?.focus();
+      })
+      .catch((err) => alert(ipcErrorText(err)));
+  };
   // Спящая удалённая сессия убирается с клонами на хосте; отказ уборки (незапушенная работа) - окном.
   const removeEntry = async (entry: HistoryEntry): Promise<void> => {
     if (!entry.host) return api.deleteHistory(owner.id, entry.repo, entry.id);
@@ -1374,6 +1525,18 @@ function renderHistory(owner: Project, entries: HistoryEntry[] | string, note = 
   const cancel = el('button', '', 'Отмена');
   const bar = el('div', 'history-bar');
   bar.append(count, selectAll, removeSelected, cancel);
+  const filter = document.createElement('input');
+  filter.type = 'search';
+  filter.className = 'history-filter';
+  filter.placeholder = 'Поиск сессии';
+  filter.setAttribute('aria-label', 'Поиск по заголовку, репозиторию и хосту');
+  filter.spellcheck = false;
+  filter.value = historyQuery;
+  const empty = el('div', 'history-note', 'Ничего не найдено');
+  const favTitle = el('div', 'menu-title history-group', 'Избранное');
+  const restTitle = el('div', 'menu-title history-group', 'Остальные');
+  const head = el('div', 'history-head');
+  head.append(filter, bar);
   const sync = (): void => {
     bar.hidden = !selected.size;
     historyEl.classList.toggle('selecting', selected.size > 0);
@@ -1401,9 +1564,8 @@ function renderHistory(owner: Project, entries: HistoryEntry[] | string, note = 
     selected.delete(key);
   };
   const afterDelete = (): void => {
-    sync();
     if (!rows.size) renderHistory(owner, 'Прошлых сессий нет', note);
-    else rove(historyEl, '.history-item');
+    else applyFilter();
   };
   const deleteSelected = async (): Promise<void> => {
     const targets = [...rows].filter(([key]) => selected.has(key));
@@ -1423,16 +1585,53 @@ function renderHistory(owner: Project, entries: HistoryEntry[] | string, note = 
     afterDelete();
     if (failed.length) alert(`Не удалось удалить:\n${failed.join('\n')}`);
   };
+  const applyFilter = (): void => {
+    let favShown = 0;
+    let restShown = 0;
+    for (const [key, { entry, item }] of rows) {
+      item.hidden = !historyMatch(entry, historyQuery);
+      if (item.hidden) selected.delete(key);
+      else if (entry.favorite) favShown++;
+      else restShown++;
+    }
+    favTitle.hidden = !favShown;
+    restTitle.hidden = !favShown || !restShown;
+    empty.hidden = favShown + restShown > 0;
+    sync();
+    rove(historyEl, HISTORY_ROW);
+  };
+  filter.addEventListener('input', () => {
+    historyQuery = filter.value;
+    applyFilter();
+  });
+  filter.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && filter.value) {
+      event.preventDefault();
+      event.stopPropagation();
+      filter.value = historyQuery = '';
+      applyFilter();
+    }
+  });
   selectAll.addEventListener('click', () => {
-    selected = new Set(rows.keys());
+    selected = new Set([...rows].filter(([, { item }]) => !item.hidden).map(([key]) => key));
     sync();
   });
   removeSelected.addEventListener('click', () => void deleteSelected());
   cancel.addEventListener('click', clear);
-  for (const entry of entries) {
+  for (const entry of all) {
     const key = keyOf(entry);
     const item = asMenuItem(el('div', 'menu-item history-item'), 'option');
-    item.title = `${entry.host ? `Разбудить на ${entry.host}` : 'Продолжить'}: ${entry.title}\nВыделить: ${shortcut(mac, 'щелчок')}, диапазон: Shift+щелчок`;
+    item.dataset.key = key;
+    item.classList.toggle('favorite', !!entry.favorite);
+    item.title = `${entry.host ? `Разбудить на ${entry.host}` : 'Продолжить'}: ${entry.title}\nВыделить: ${shortcut(mac, 'щелчок')}, диапазон: Shift+щелчок\nИзбранное: звезда или *`;
+    const star = el('button', 'history-star', entry.favorite ? '★' : '☆');
+    star.title = entry.favorite ? 'Убрать из избранного (*)' : 'В избранное (*)';
+    star.setAttribute('aria-pressed', String(!!entry.favorite));
+    star.tabIndex = -1;
+    star.addEventListener('click', (event) => {
+      event.stopPropagation();
+      toggleFavorite(entry);
+    });
     const check = document.createElement('input');
     check.type = 'checkbox';
     check.className = 'history-check';
@@ -1463,6 +1662,7 @@ function renderHistory(owner: Project, entries: HistoryEntry[] | string, note = 
       check,
       el('span', 'history-title', entry.title),
       el('span', 'repo-path', `${basename(entry.repo)}${entry.host ? ` · ${entry.host} · спит` : ''}${entry.child ? ' · дочерняя' : ''} · ${ago(entry.updated, Date.now())}`),
+      star,
       remove,
     );
     item.addEventListener('click', (event) => {
@@ -1478,6 +1678,9 @@ function renderHistory(owner: Project, entries: HistoryEntry[] | string, note = 
         event.preventDefault();
         if (selected.size) void deleteSelected();
         else remove.click();
+      } else if (event.key === '*') {
+        event.preventDefault();
+        toggleFavorite(entry);
       } else if (event.key === 'Escape' && selected.size) {
         event.preventDefault();
         clear();
@@ -1485,9 +1688,15 @@ function renderHistory(owner: Project, entries: HistoryEntry[] | string, note = 
     });
     rows.set(key, { entry, item, check });
   }
-  historyEl.replaceChildren(bar, ...noteEl, ...[...rows.values()].map((row) => row.item));
-  sync();
-  rove(historyEl, '.history-item');
+  const items = [...rows.values()];
+  const favItems = items.filter((row) => row.entry.favorite).map((row) => row.item);
+  const restItems = items.filter((row) => !row.entry.favorite).map((row) => row.item);
+  historyEl.replaceChildren(head, ...noteEl, ...(favItems.length ? [favTitle, ...favItems, restTitle] : []), ...restItems, empty);
+  applyFilter();
+  if (typing) {
+    filter.focus();
+    filter.setSelectionRange(filter.value.length, filter.value.length);
+  }
 }
 
 const waking = new Set<string>();
@@ -1646,6 +1855,18 @@ onLaunchButtonsChanged(() => {
   statusHub.repaint();
 });
 
+const passportUi = new PassportUi({
+  project: () => project,
+  startProbe: (owner, repo) => void createSessionView(owner, repo, { passport: { kind: 'probe' } }).catch((error) => alert(ipcErrorText(error))),
+  showSession: (id) => {
+    const s = sessions.find((x) => x.id === id && !x.exited);
+    if (!s) return false;
+    activateSession(s);
+    return true;
+  },
+  startFix: (owner, repo, capability) => void createSessionView(owner, repo, { passport: { kind: 'fix', capability } }).catch((error) => alert(ipcErrorText(error))),
+});
+
 // ---------- удалённая сессия ----------
 
 let remoteStarts = 0;
@@ -1681,8 +1902,8 @@ async function startRemote(owner: Project, host: string, repo: string): Promise<
     await createSessionView(owner, info.dirs[0], undefined, undefined, info);
   } catch (error) {
     const text = `Удалённая сессия на ${host}: ${ipcErrorText(error)}`;
-    if (!text.includes('Вход Claude на хостах')) alert(text);
-    else if (confirm(`${text}\n\nОткрыть «Вход Claude на хостах»?`)) void openClaudeTokenDialog();
+    if (!text.includes('Хосты…')) alert(text);
+    else if (confirm(`${text}\n\nОткрыть окно «Хосты»?`)) void openHosts('login', owner);
   } finally {
     markRemoteStart(-1);
   }
@@ -1694,13 +1915,23 @@ startMenuButton.addEventListener('click', (event) => {
   else closeRepoMenu(true);
 });
 
-// ---------- вход Claude на хостах ----------
+// ---------- хосты: место и вход Claude ----------
 
-const claudeTokenDialog = byId<HTMLDialogElement>('claude-token-dialog');
+const hostsDialog = byId<HTMLDialogElement>('hosts-dialog');
 const claudeTokenValue = byId<HTMLInputElement>('claude-token-value');
 const claudeTokenStatus = byId('claude-token-status');
 const claudeTokenError = byId('claude-token-error');
 const claudeTokenClear = byId<HTMLButtonElement>('claude-token-clear');
+type HostsTab = 'disk' | 'login';
+
+function showHostsTab(tab: HostsTab): void {
+  for (const t of ['disk', 'login'] as const) {
+    const tabButton = byId(`hosts-tab-${t}`);
+    tabButton.classList.toggle('active', t === tab);
+    tabButton.setAttribute('aria-selected', String(t === tab));
+    byId(`hosts-${t}`).hidden = t !== tab;
+  }
+}
 
 function showClaudeTokenStatus(status: ClaudeTokenStatus): void {
   claudeTokenStatus.textContent = !status.set
@@ -1716,22 +1947,39 @@ function showClaudeTokenError(text: string): void {
   claudeTokenError.hidden = !text;
 }
 
-async function openClaudeTokenDialog(): Promise<void> {
-  if (claudeTokenDialog.open) return;
+/** Окно «Хосты»: без вкладки - «Место», если у проекта есть хосты, иначе «Вход Claude». */
+async function openHosts(tab?: HostsTab, owner: Project | null = project, host?: string, warning = ''): Promise<void> {
+  if (hostsDialog.open) return;
   claudeTokenValue.value = '';
   showClaudeTokenError('');
   showClaudeTokenStatus(await api.claudeTokenStatus());
-  claudeTokenDialog.showModal();
+  const hasHosts = !!owner?.hosts?.length;
+  byId('host-disk-none').hidden = hasHosts;
+  byId('host-disk-content').hidden = !hasHosts;
+  hostDiskOwner = hasHosts ? owner : null;
+  hostDisk = null;
+  hostDiskChecked.clear();
+  if (owner?.hosts?.length) {
+    hostDiskHost.replaceChildren(...owner.hosts.map((h) => new Option(h, h)));
+    if (host) hostDiskHost.value = host;
+  }
+  hostDiskWarning.textContent = warning;
+  hostDiskWarning.hidden = !warning;
+  showHostsTab(tab ?? (hasHosts ? 'disk' : 'login'));
+  hostsDialog.showModal();
+  byId(`hosts-tab-${tab ?? (hasHosts ? 'disk' : 'login')}`).focus();
+  if (hasHosts) void loadHostDisk();
 }
 
-byId('claude-token-cancel').addEventListener('click', () => claudeTokenDialog.close());
+byId('hosts-tab-disk').addEventListener('click', () => showHostsTab('disk'));
+byId('hosts-tab-login').addEventListener('click', () => showHostsTab('login'));
+byId('hosts-close').addEventListener('click', () => hostsDialog.close());
 byId('claude-token-save').addEventListener('click', async () => {
   try {
     const status = await api.setClaudeToken(claudeTokenValue.value);
     claudeTokenValue.value = '';
     showClaudeTokenError('');
     showClaudeTokenStatus(status);
-    if (status.stored === 'disk') claudeTokenDialog.close();
   } catch (error) {
     showClaudeTokenError(ipcErrorText(error));
   }
@@ -1744,11 +1992,63 @@ claudeTokenClear.addEventListener('click', async () => {
     showClaudeTokenError(ipcErrorText(error));
   }
 });
-api.on<void>('menu:claude-token', () => void openClaudeTokenDialog());
+api.on<void>('menu:hosts', () => void openHosts());
+
+// ---------- окружение ----------
+
+const envDialog = new EnvDialog(api, () => project);
+api.on<EnvView>('env:changed', (view) => envDialog.update(view));
+api.on<void>('menu:env', () => void envDialog.open());
+
+/** Вкладка сессии, запущенной с прежним окружением, помечена и предлагает перезапуск: разговор продолжается с новым. */
+async function restartSession(s: Session): Promise<void> {
+  if (!confirm('Перезапустить сессию с новым окружением? Разговор продолжится, процесс Claude Code начнётся заново.')) return;
+  try {
+    const reply = await api.restartSession(s.project.id, s.id);
+    if (sessions.includes(s)) closeSession(s, true);
+    const plan = restartPlan(reply, findSession);
+    if (plan.kind === 'remote') await createSessionView(s.project, plan.info.dirs[0], undefined, undefined, plan.info);
+    else if (plan.kind === 'local') await createSessionView(s.project, s.repo, undefined, plan.resume, undefined, plan.opener);
+  } catch (err) {
+    alert(`Сессия не перезапущена: ${ipcErrorText(err)}`);
+  }
+}
+
+function markStale(s: Session, stale: { names: string[]; noRestart?: true } | undefined): void {
+  s.stripTab.classList.toggle('env-stale', !!stale);
+  const old = s.stripTab.querySelector('.env-restart');
+  if (!stale) {
+    if (s.envNote) {
+      s.envNote = undefined;
+      updateSessionLabels(s);
+    }
+    return old?.remove();
+  }
+  const title = staleTitle(stale.names, stale.noRestart);
+  s.envNote = stale.noRestart ? title : undefined;
+  updateSessionLabels(s);
+  if (stale.noRestart) return old?.remove();
+  if (old) return void old.setAttribute('title', title);
+  const restart = el('button', 'env-restart', '↻');
+  restart.setAttribute('title', title);
+  restart.setAttribute('aria-label', 'Перезапустить сессию с новым окружением');
+  restart.addEventListener('click', (event) => {
+    event.stopPropagation();
+    void restartSession(s);
+  });
+  s.stripTab.querySelector('.close')?.before(restart);
+  if (!restart.parentElement) s.stripTab.append(restart);
+}
+
+function applyStale(list: { id: number; names: string[]; noRestart?: true }[]): void {
+  const stale = new Map(list.map((x) => [x.id, x]));
+  for (const s of sessions) markStale(s, stale.get(s.id));
+}
+api.on<{ id: number; names: string[]; noRestart?: true }[]>('session:env-stale', applyStale);
+void api.envStale().then(applyStale);
 
 // ---------- место на хостах ----------
 
-const hostDiskDialog = byId<HTMLDialogElement>('host-disk-dialog');
 const hostDiskHost = byId<HTMLSelectElement>('host-disk-host');
 const hostDiskWarning = byId('host-disk-warning');
 const hostDiskSummary = byId('host-disk-summary');
@@ -1819,20 +2119,8 @@ async function loadHostDisk(): Promise<void> {
   }
 }
 
-function openHostDiskDialog(owner: Project | null, host?: string, warning = ''): void {
-  if (!owner?.hosts?.length || hostDiskDialog.open) return;
-  hostDiskOwner = owner;
-  hostDiskHost.replaceChildren(...owner.hosts.map((h) => new Option(h, h)));
-  if (host) hostDiskHost.value = host;
-  hostDiskWarning.textContent = warning;
-  hostDiskWarning.hidden = !warning;
-  hostDiskDialog.showModal();
-  void loadHostDisk();
-}
-
 hostDiskHost.addEventListener('change', () => void loadHostDisk());
 hostDiskRefresh.addEventListener('click', () => void loadHostDisk());
-byId('host-disk-close').addEventListener('click', () => hostDiskDialog.close());
 hostDiskPurge.addEventListener('click', async () => {
   const owner = hostDiskOwner;
   if (!owner || !hostDisk) return;
@@ -1852,10 +2140,9 @@ hostDiskPurge.addEventListener('click', async () => {
     hostDiskPurge.disabled = false;
   }
 });
-api.on<void>('menu:host-disk', () => openHostDiskDialog(project));
 api.on<{ host: string; free: number; total: number }>('remote:disk-low', ({ host, free }) => {
   const owner = project?.hosts?.includes(host) ? project : (state.projects.find((p) => p.hosts?.includes(host)) ?? null);
-  openHostDiskDialog(owner, host, `На ${host} мало места: свободно ${formatBytes(free)}. Удалите ненужные сессии.`);
+  if (owner?.hosts?.length) void openHosts('disk', owner, host, `На ${host} мало места: свободно ${formatBytes(free)}. Удалите ненужные сессии.`);
 });
 
 // Сессии, пережившие выход Cyborg, возвращаются вкладками: хосты проекта опрашиваются при открытии воркспейса.
@@ -1893,7 +2180,7 @@ bindList(repoMenu, '.menu-item');
 historyEl.setAttribute('role', 'listbox');
 historyEl.setAttribute('aria-label', 'Прошлые сессии');
 historyEl.setAttribute('aria-multiselectable', 'true');
-bindList(historyEl, '.history-item');
+bindList(historyEl, HISTORY_ROW);
 document.addEventListener('click', (event) => {
   if (!repoMenu.contains(event.target as Node)) closeRepoMenu(false);
 });
@@ -1970,10 +2257,45 @@ splitter.addEventListener('mousedown', (down) => {
   window.addEventListener('mouseup', up);
 });
 
-// Кнопки-команды живут в общем файле и в файле воркспейса: правка в них (редактором Cyborg или чужим) подхватывается без перезапуска (FR-12006).
+// Кнопки-команды живут в файле настроек машины и в файле проекта: правка в них (редактором Cyborg или чужим) подхватывается без перезапуска (FR-12006).
 function reloadCommands(): Promise<void> {
-  return api.loadCommands().then((config) => commandBars.setConfig(config));
+  return api.loadCommands().then((config) => {
+    actionsView = resolveActions(config, mac);
+    commandBars.setConfig(config);
+  });
 }
+treeHeader.after(treeNotice);
+bindTreeActions(treeEl, {
+  mac,
+  view: () => actionsView,
+  ctx: () => (active ? { sessionId: active.id, projectId: active.project.id, remote: !!active.remote, exited: active.exited } : { projectId: project?.id ?? '' }),
+  api,
+  send: (text, submit) => {
+    const s = active;
+    if (!s || s.exited) return;
+    api.input(s.id, text);
+    // Enter отдельной записью, как у кнопок полосы: пакет «текст и Enter» TUI вправе принять за вставку.
+    if (submit) window.setTimeout(() => s.exited || api.input(s.id, '\r'), 150);
+  },
+  paste: (paths) => {
+    const s = active;
+    const text = pastePaths(paths);
+    if (s && !s.exited && text) s.term.paste(text);
+  },
+  newSession: async (root, start) => {
+    const owner = project;
+    if (!owner) return;
+    try {
+      await createSessionView(owner, root, { action: start.action });
+    } catch (error) {
+      throw new Error(ipcErrorText(error));
+    }
+  },
+  say: sayTree,
+  reveal: (job) => jobNotices.reveal(job),
+  rowAlive: (key) => [...treeEl.querySelectorAll<HTMLElement>('[role="treeitem"]')].some((row) => row.dataset.key === key),
+  refresh: () => void (active ? renderTree(active, false) : renderProjectTree(false)),
+});
 window.addEventListener('focus', () => {
   void reloadCommands();
   void reloadLaunchButtons();

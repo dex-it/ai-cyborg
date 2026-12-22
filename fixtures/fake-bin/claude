@@ -1,6 +1,6 @@
 #!/bin/sh
 # Подставной claude для дымового теста, замеров и записанных сессий.
-# Подкоманды окна «Расширения» (--version, plugin, mcp) отвечают и выходят, не открывая сессию; вызовы `plugin` пишутся в $FAKE_PLUGIN_LOG.
+# Подкоманды окна «Расширения» (--version, plugin, mcp) и auth отвечают и выходят, не открывая сессию; вызовы `plugin` пишутся в $FAKE_PLUGIN_LOG; FAKE_LOGGED_IN=false - auth status отвечает «не залогинен».
 # Сессия: SessionStart при старте; по строке
 #   `cd <dir>`      - событие с новым cwd (как хук после EnterWorktree);
 #   `...suggest`    - хвост ответа с кнопками из $FAKE_SUGGEST (событие Stop);
@@ -9,6 +9,7 @@
 #   `link`          - строки со ссылкой и абсолютным путём к файлу (для кликов по выводу);
 #   `flood N [W]`   - N строк по W символов (по умолчанию 100) с цветом и номером, в конце строка `FLOOD-DONE N`;
 #   `trickle N`     - N коротких строк по одной записи в pty на строку (поток мелких кусков, как токены ответа), в конце `FLOOD-DONE N`;
+#   `env ИМЯ`      - значение переменной окружения сессии: `envval ИМЯ=[значение]` (UNSET, если не задана);
 #   остальное       - эхом `got: [строка]`.
 # FAKE_FLOOD_ON_START=N - вывести N строк сразу при старте, до чтения ввода (вывод, пришедший раньше, чем окно создало вкладку);
 # FAKE_FLOOD_STYLE=trickle - сделать это мелкими кусками (как `trickle`), а не одним потоком.
@@ -22,6 +23,12 @@ case "$1" in
       "install "*|"uninstall "*) printf '{"command":"%s","outcome":"ok","message":"Готово: %s"}\n' "$2" "$3";;
       "marketplace add") printf '{"command":"marketplace-add","outcome":"ok","message":"Магазин подключён"}\n';;
       "marketplace remove") echo "✔ Successfully removed marketplace: $4";;
+    esac
+    exit 0;;
+  auth)
+    case "$2" in
+      status) printf '{\n  "loggedIn": %s,\n  "authMethod": "claude.ai",\n  "apiProvider": "firstParty"\n}\n' "${FAKE_LOGGED_IN:-true}";;
+      login) echo "fake login";;
     esac
     exit 0;;
   mcp)
@@ -45,6 +52,27 @@ printf '{"hook_event_name":"SessionStart","cwd":"%s"}\n' "$PWD" >> "$CYBORG_EVEN
 echo "fake-claude ready"
 echo "ARGS: $*"
 printf '%s\n' "$*" >> "$FAKE_ARGS_LOG"
+# Проба паспорта проекта: «агент» сдаёт итог инструментом report_passport из $FAKE_PASSPORT_BODY, ответ Cyborg пишется в $FAKE_PASSPORT_OUT.
+if [ -n "$FAKE_PASSPORT_BODY" ] && [ -n "$CYBORG_MCP" ]; then
+  case "$*" in
+    *"Проба паспорта"*)
+      url=$(sed -n 's/.*"url":"\([^"]*\)".*/\1/p' "$CYBORG_MCP")
+      token=$(sed -n 's/.*Bearer \([^"]*\)".*/\1/p' "$CYBORG_MCP")
+      curl -s -X POST "$url" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d @"$FAKE_PASSPORT_BODY" > "$FAKE_PASSPORT_OUT"
+      echo "passport reported";;
+  esac
+fi
+# Настройка паспорта проекта: «агент» зовёт list_passport_items (тело в $FAKE_PASSPORT_FIX_LIST) и close_passport_item (тело в $FAKE_PASSPORT_FIX_BODY), ответы Cyborg - в $FAKE_PASSPORT_FIX_OUT.list и .close.
+if [ -n "$FAKE_PASSPORT_FIX_LIST" ] && [ -n "$CYBORG_MCP" ]; then
+  case "$*" in
+    *"Настройка паспорта проекта"*)
+      url=$(sed -n 's/.*"url":"\([^"]*\)".*/\1/p' "$CYBORG_MCP")
+      token=$(sed -n 's/.*Bearer \([^"]*\)".*/\1/p' "$CYBORG_MCP")
+      curl -s -X POST "$url" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d @"$FAKE_PASSPORT_FIX_LIST" > "$FAKE_PASSPORT_FIX_OUT.list"
+      curl -s -X POST "$url" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d @"$FAKE_PASSPORT_FIX_BODY" > "$FAKE_PASSPORT_FIX_OUT.close"
+      echo "passport fixed";;
+  esac
+fi
 if [ -n "$FAKE_FLOOD_ON_START" ]; then
   if [ "$FAKE_FLOOD_STYLE" = trickle ]; then trickle "$FAKE_FLOOD_ON_START"; else flood "$FAKE_FLOOD_ON_START"; fi
 fi
@@ -56,6 +84,7 @@ while IFS= read -r line; do
     *suggest) cat "$FAKE_SUGGEST" >> "$CYBORG_EVENTS"; echo "suggested";;
     perm) printf '{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Allow Bash(rm -rf /)?"}\n' >> "$CYBORG_EVENTS"; echo "asking permission";;
     link) echo "ссылка:"; echo "https://example.com/docs/start"; echo "файл:"; echo "$PWD/a.txt";;
+    "env "*) name=${line#env }; eval "v=\${$name-UNSET}"; echo "envval $name=[$v]";;
     *ask) printf '{"hook_event_name":"UserPromptSubmit"}\n' >> "$CYBORG_EVENTS"; echo "asked";;
     *) echo "got: [$line]";;
   esac

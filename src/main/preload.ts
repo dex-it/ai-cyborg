@@ -1,14 +1,22 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
-import type { ActionReply, ExtensionsAction, ExtensionsReply, ExtensionsRequest, Hub, HubContent, HubOp, ProbeReply, UsageReply } from '../shared/extensions';
+import type { ActionReply, BuiltinPlugin, ExtensionsAction, ExtensionsReply, ExtensionsRequest, Hub, HubContent, HubOp, ProbeReply, UsageReply } from '../shared/extensions';
 import type { SearchReply, SearchRequest } from '../shared/search-pattern';
-import type { ButtonsNotice, ButtonsSaveRequest } from './buttons-service';
-import type { ButtonIssue, CommandsConfig, CommandsScope } from './commands';
+import type { ButtonsNotice, ButtonsSaveReply, ButtonsSaveRequest } from './buttons-service';
+import type { ActionsConfig, CommandsScope, FileLayer } from './commands';
+import type { JobView } from './action-jobs';
+import type { MenuRequest } from './action-menu';
+import type { RunOutcome, RunRequest } from './action-run';
+import type { LayerSnapshot } from './action-store';
+import type { RowRef } from '../shared/actions';
 import type { DirEntry, WriteReply } from './files';
 import type { Branches } from './git';
 import type { HistoryEntry } from './history';
 import type { JiraDetailsResult, JiraListResult, JiraProjectsResult, JiraStatus, JiraSuggestion } from './jira';
 import type { MrDetailsResult, MrFilter, MrListResult, MrRef, SessionStart } from './mrs';
 import type { ProjectsProblem, ProjectsState } from './projects';
+import type { PassportView } from '../shared/passport';
+import type { EnvView } from '../shared/env-vars';
+import type { SideAnswer } from '../shared/side-question';
 import type { TaskDetailsResult } from './task-details';
 import type { ClaudeTokenStatus } from './remote/claude-token';
 import type { HostDisk, PurgeResult } from '../shared/host-disk';
@@ -24,6 +32,8 @@ export interface WorkspaceInfo {
 
 export type WorkspaceCreateReply = { error?: string; exists?: true };
 
+export type LoadedCommands = ActionsConfig & { projectName: string | null; snapshots: Partial<Record<FileLayer, LayerSnapshot>> };
+
 const api = {
   platform: process.platform,
   pickDir: (defaultPath?: string): Promise<string | null> => ipcRenderer.invoke('dialog:pickDir', defaultPath),
@@ -35,10 +45,49 @@ const api = {
   loadProjects: (): Promise<ProjectsState> => ipcRenderer.invoke('projects:load'),
   projectsProblem: (): Promise<ProjectsProblem | null> => ipcRenderer.invoke('projects:problem'),
   saveProjects: (state: ProjectsState): Promise<void> => ipcRenderer.invoke('projects:save', state),
-  loadCommands: (): Promise<CommandsConfig> => ipcRenderer.invoke('commands:load'),
+  passportView: (projectId: string): Promise<PassportView> => ipcRenderer.invoke('passport:view', projectId),
+  passportAct: (projectId: string, action: unknown): Promise<PassportView> => ipcRenderer.invoke('passport:act', projectId, action),
+  envView: (): Promise<EnvView> => ipcRenderer.invoke('env:view'),
+  envSave: (defs: unknown): Promise<EnvView> => ipcRenderer.invoke('env:save', defs),
+  envSelect: (name: string, candidate: string): Promise<{ ok: true } | { ok: false; reason: string }> => ipcRenderer.invoke('env:select', name, candidate),
+  envUnset: (name: string): Promise<void> => ipcRenderer.invoke('env:unset', name),
+  envUntouch: (name: string): Promise<void> => ipcRenderer.invoke('env:untouch', name),
+  envRemove: (name: string): Promise<void> => ipcRenderer.invoke('env:remove', name),
+  envCancel: (name: string): Promise<void> => ipcRenderer.invoke('env:cancel', name),
+  envReveal: (name: string): Promise<string | null> => ipcRenderer.invoke('env:reveal', name),
+  envFailureOutput: (name: string): Promise<string | null> => ipcRenderer.invoke('env:failure-output', name),
+  envNames: (): Promise<string[]> => ipcRenderer.invoke('env:names'),
+  /** Команда проекта перед запуском claude и готовая строка direnv для оболочки запуска. */
+  prelaunchView: (projectId: string): Promise<{ command: string; direnv: string }> => ipcRenderer.invoke('prelaunch:view', projectId),
+  prelaunchSave: (projectId: string, command: string): Promise<void> => ipcRenderer.invoke('prelaunch:save', projectId, command),
+  envStale: (): Promise<{ id: number; names: string[]; noRestart?: true }[]> => ipcRenderer.invoke('env:stale'),
+  /** Перезапуск сессии с новым окружением: локальная продолжается с --resume, удалённая засыпает и просыпается. */
+  restartSession: (projectId: string, id: number): Promise<{ resume?: string; parent?: number; remote?: RemoteInfo }> => ipcRenderer.invoke('session:restart', projectId, id),
+  /** Вопрос по выделению форку сессии через её мод cyborg-ask. */
+  sideAsk: (id: number, prompt: string, askId: string): Promise<SideAnswer> => ipcRenderer.invoke('side:ask', id, prompt, askId),
+  sideCancel: (id: number, askId: string): void => ipcRenderer.send('side:cancel', id, askId),
+  loadCommands: (): Promise<LoadedCommands> => ipcRenderer.invoke('commands:load'),
   saveCommands: (text: string, scope: CommandsScope): Promise<{ error?: string }> => ipcRenderer.invoke('commands:save', text, scope),
   loadPrompts: (): Promise<{ raw: unknown; problem?: string }> => ipcRenderer.invoke('prompts:load'),
-  saveButtons: (request: ButtonsSaveRequest): Promise<{ error?: string; issues?: ButtonIssue[] }> => ipcRenderer.invoke('buttons:save', request),
+  saveButtons: (request: ButtonsSaveRequest): Promise<ButtonsSaveReply> => ipcRenderer.invoke('buttons:save', request),
+  /** Одобрен ли каждый текст консольной команды; не больше 200 текстов за вызов. */
+  actionsApproved: (texts: string[]): Promise<boolean[]> => ipcRenderer.invoke('actions:approved', texts),
+  /** Системное меню строки дерева: выбранная подпись либо null. */
+  actionMenu: (req: MenuRequest): Promise<string | null> => ipcRenderer.invoke('actions:menu', req),
+  /** Запуск действия: в канал идут только поля RunRequest. */
+  runAction: (req: RunRequest): Promise<RunOutcome> =>
+    ipcRenderer.invoke('actions:run', {
+      place: req.place,
+      label: req.label,
+      ...(req.row ? { row: { root: req.row.root, rel: req.row.rel, kind: req.row.kind } } : {}),
+      ...(req.sessionId !== undefined ? { sessionId: req.sessionId } : {}),
+      ...(req.projectId !== undefined ? { projectId: req.projectId } : {}),
+    }),
+  actionJobs: (): Promise<JobView[]> => ipcRenderer.invoke('actions:jobs'),
+  stopAction: (id: number): Promise<void> => ipcRenderer.invoke('actions:stop', id),
+  closeAction: (id: number): Promise<void> => ipcRenderer.invoke('actions:close', id),
+  onActionJobs: (listener: (list: JobView[]) => void): void => void ipcRenderer.on('actions:jobs-changed', (_event, list: JobView[]) => listener(list)),
+  /** Ссылки сессии на задачу и MR для {task} и {pr}: сессии, чьё начало главный процесс не видел. */
   applyButtons: (request: unknown): Promise<{ error?: string }> => ipcRenderer.invoke('buttons:apply', request),
   undoButtons: (id: number): Promise<{ error?: string }> => ipcRenderer.invoke('buttons:undo', id),
   onButtonsChanged: (listener: (caller: number, notice: ButtonsNotice) => void): void => void ipcRenderer.on('buttons:changed', (_event, caller: number, notice: ButtonsNotice) => listener(caller, notice)),
@@ -50,11 +99,18 @@ const api = {
   runnable: (file: string): Promise<boolean> => ipcRenderer.invoke('file:runnable', file),
   /** Запуск файла в системном терминале; предупреждение, одобрение и сообщения об ошибках - в главном процессе. */
   runFile: (file: string): Promise<void> => ipcRenderer.invoke('file:run', file),
+  /** Файл или каталог дерева - в корзину; строка - причина отказа, null - удалено. */
+  trashPath: (file: string): Promise<string | null> => ipcRenderer.invoke('path:trash', file),
   /** http(s)-ссылка - в браузере системы; иные схемы главный процесс отбрасывает. */
   openUrl: (url: string): Promise<void> => ipcRenderer.invoke('url:open', url),
   /** Глобальный CLAUDE.md в приложении системы по умолчанию; о неудаче сообщает главный процесс. */
   revealConfig: (kind: 'claude-md'): Promise<void> => ipcRenderer.invoke('config:reveal', kind),
-  createSession: (projectId: string, cwd: string, addDirs: string[], start?: SessionStart): Promise<number> =>
+  createSession: (
+    projectId: string,
+    cwd: string,
+    addDirs: string[],
+    start?: SessionStart | { passport: { kind: 'probe' } | { kind: 'fix'; capability: string } } | { action: { label: string; row: RowRef } },
+  ): Promise<number> =>
     ipcRenderer.invoke('session:create', projectId, cwd, addDirs, start),
   /** Удалённая сессия: либо {projectId, host, repo, branch, prompt?}, либо {projectId, handoff, repo} по передаче от сессии. */
   createRemoteSession: (request: { projectId: string; host?: string; repo: string; branch?: string; handoff?: string }): Promise<RemoteInfo> =>
@@ -81,8 +137,10 @@ const api = {
   clearClaudeToken: (): Promise<ClaudeTokenStatus> => ipcRenderer.invoke('remote:claude-token:clear'),
   deleteHistory: (projectId: string, repo: string, id: string): Promise<void> =>
     ipcRenderer.invoke('history:delete', projectId, repo, id),
-  resumeSession: (projectId: string, cwd: string, addDirs: string[], id: string): Promise<number> =>
-    ipcRenderer.invoke('session:resume', projectId, cwd, addDirs, id),
+  favoriteHistory: (projectId: string, id: string, on: boolean): Promise<void> => ipcRenderer.invoke('history:favorite', projectId, id, on),
+  resumeCwd: (projectId: string, repo: string, id: string): Promise<string | null> => ipcRenderer.invoke('history:cwd', projectId, repo, id),
+  resumeSession: (projectId: string, cwd: string, addDirs: string[], id: string, parent?: number): Promise<number> =>
+    ipcRenderer.invoke('session:resume', projectId, cwd, addDirs, id, parent),
   trackersStatus: (): Promise<TrackersStatus> => ipcRenderer.invoke('trackers:status'),
   listTasks: (projectId: string, assignedToMe: boolean, tracked: TaskRef[], recheck: boolean): Promise<TasksResult> =>
     ipcRenderer.invoke('tasks:list', projectId, assignedToMe, tracked, recheck),
@@ -122,6 +180,8 @@ const api = {
   extensionsUsage: (): Promise<UsageReply> => ipcRenderer.invoke('extensions:usage'),
   listHubs: (): Promise<Hub[]> => ipcRenderer.invoke('hubs:list'),
   changeHubs: (op: HubOp): Promise<{ hubs?: Hub[]; error?: string }> => ipcRenderer.invoke('hubs:change', op),
+  listBuiltins: (): Promise<BuiltinPlugin[]> => ipcRenderer.invoke('builtins:list'),
+  setBuiltin: (name: string, enabled: boolean): Promise<{ plugins?: BuiltinPlugin[]; error?: string }> => ipcRenderer.invoke('builtins:set', name, enabled),
   fetchHub: (id: string, force = false): Promise<HubContent> => ipcRenderer.invoke('hubs:fetch', id, force),
   readFile: (file: string): Promise<{ content?: string; error?: string }> => ipcRenderer.invoke('fs:read', file),
   /** Перезапись Markdown правкой; разошёлся с base - conflict, если не force. */

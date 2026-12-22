@@ -5,17 +5,12 @@ import { rootLabel, treeRoots } from '../src/renderer/roots';
 const paths = (s: Parameters<typeof treeRoots>[0]) => treeRoots(s).map((r) => r.path);
 
 describe('treeRoots', () => {
-  it('cwd ушёл в другой репозиторий проекта: свой корень, затем стартовый репозиторий, без дубля', () => {
-    assert.deepEqual(paths({ repo: '/A', root: '/B', repos: ['/A', '/B'] }), ['/B', '/A']);
-  });
-
-  it('worktree репозитория: свой worktree и прочие без стартового репозитория', () => {
-    assert.deepEqual(paths({ repo: '/A', root: '/W', repos: ['/A', '/B'] }), ['/W', '/B']);
-  });
-
-  it('корень совпадает со стартовым репозиторием: порядок проекта', () => {
-    assert.deepEqual(paths({ repo: '/A', root: '/A', repos: ['/A', '/B'] }), ['/A', '/B']);
-  });
+  const order: [name: string, root: string, want: string[]][] = [
+    ['cwd ушёл в другой репозиторий проекта: свой корень, затем стартовый репозиторий, без дубля', '/B', ['/B', '/A']],
+    ['worktree репозитория: свой worktree и прочие без стартового репозитория', '/W', ['/W', '/B']],
+    ['корень совпадает со стартовым репозиторием: порядок проекта', '/A', ['/A', '/B']],
+  ];
+  for (const [name, root, want] of order) it(name, () => assert.deepEqual(paths({ repo: '/A', root, repos: ['/A', '/B'] }), want));
 
   it('при перешедшем cwd стартовый репозиторий назван репозиторием запуска, а корень не worktree', () => {
     const [own, start] = treeRoots({ repo: '/x/A', root: '/x/B', repos: ['/x/A', '/x/B'] });

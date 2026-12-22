@@ -68,10 +68,21 @@ export function isLegacyWorkspace(userData: string, file: string): boolean {
   return canonicalWorkspace(file) === canonicalWorkspace(legacyFileOf(userData));
 }
 
-/** Имя воркспейса в заголовке окна: имя файла без `.cyborg.json`, иначе без последнего расширения. */
+/** Расширение файла воркспейса: новые файлы создаются с ним, прежние `.json` по-прежнему открываются. */
+export const WORKSPACE_EXT = '.cyws';
+
+/** Фильтр окон выбора файла воркспейса: новое расширение первым и по умолчанию, прежнее вторым. */
+export const WORKSPACE_FILTERS = [
+  { name: 'Воркспейс Cyborg (*.cyws)', extensions: ['cyws'] },
+  { name: 'Прежний воркспейс (*.json)', extensions: ['json'] },
+];
+
+/** Имя воркспейса в заголовке окна: имя файла без `.cyws` либо `.cyborg.json`, иначе без последнего расширения. */
 export function workspaceDisplayName(file: string): string {
   const base = path.basename(file);
-  if (base.endsWith('.cyborg.json') && base.length > '.cyborg.json'.length) return base.slice(0, -'.cyborg.json'.length);
+  for (const ext of [WORKSPACE_EXT, '.cyborg.json']) {
+    if (base.toLowerCase().endsWith(ext) && base.length > ext.length) return base.slice(0, -ext.length);
+  }
   return path.parse(base).name || base;
 }
 
@@ -291,7 +302,7 @@ export function validateCreateRequest(raw: unknown): CreateRequest | { error: st
   if (typeof name !== 'string' || !name.trim()) return { error: 'Нужно имя воркспейса' };
   if (typeof file !== 'string' || !file.trim()) return { error: 'Нужен файл воркспейса' };
   if (!path.isAbsolute(file)) return { error: 'Нужен полный путь' };
-  if (path.extname(file).toLowerCase() !== '.json') return { error: 'Файл воркспейса должен иметь расширение .json' };
+  if (path.extname(file).toLowerCase() !== WORKSPACE_EXT) return { error: `Файл воркспейса должен иметь расширение ${WORKSPACE_EXT}` };
   const valid = validateProjectsState({ projects: [project], lastProjectId: null })?.projects[0];
   if (!valid || typeof valid.id !== 'string' || typeof valid.name !== 'string' || !valid.name.trim()) return { error: 'Нужно название проекта' };
   if (!Array.isArray(valid.repos) || !valid.repos.length || valid.repos.some((r) => typeof r !== 'string' || !path.isAbsolute(r))) {

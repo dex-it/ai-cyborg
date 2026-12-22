@@ -18,7 +18,7 @@ const peer = (id: number, state: SessionInfo['state'], extra: Partial<SessionInf
 
 describe('набор инструментов по виду сессии', () => {
   it('локальная без хостов проекта - прежний набор, без spawn_agent и close_agent', () => {
-    assert.deepEqual(names(sessionTools(DIRS)), ['open_session', 'list_sessions', 'send_to_session', 'close_session']);
+    assert.deepEqual(names(sessionTools(DIRS)), ['open_session', 'list_sessions', 'send_to_session', 'set_task', 'close_session']);
   });
 
   it('локальная с хостами - плюс spawn_agent с перечнем хостов и close_agent', () => {
@@ -30,20 +30,18 @@ describe('набор инструментов по виду сессии', () =>
   });
 
   it('удалённая - список, сообщение и report_done; порождать и закрывать агентов нельзя', () => {
-    assert.deepEqual(names(sessionTools(DIRS, { kind: 'remote', hosts: ['dev1'] })), ['list_sessions', 'send_to_session', 'report_done']);
+    assert.deepEqual(names(sessionTools(DIRS, { kind: 'remote', hosts: ['dev1'] })), ['list_sessions', 'send_to_session', 'set_task', 'report_done']);
   });
 });
 
 describe('инструменты кнопок', () => {
   const buttonNames = ['list_buttons', 'add_button', 'update_button', 'disable_button'];
 
-  it('с портом локальная получает прежние инструменты и четыре инструмента кнопок', () => {
-    assert.deepEqual(names(sessionTools(DIRS, { kind: 'local', hosts: [], buttons: true })), ['open_session', 'list_sessions', 'send_to_session', 'close_session', ...buttonNames]);
-  });
-
-  it('с портом удалённая получает list_sessions, send_to_session, report_done и кнопки', () => {
-    assert.deepEqual(names(sessionTools(DIRS, { kind: 'remote', hosts: [], buttons: true })), ['list_sessions', 'send_to_session', 'report_done', ...buttonNames]);
-  });
+  const withPort: [kind: 'local' | 'remote', name: string, tools: string[]][] = [
+    ['local', 'с портом локальная получает прежние инструменты и четыре инструмента кнопок', ['open_session', 'list_sessions', 'send_to_session', 'set_task', 'close_session']],
+    ['remote', 'с портом удалённая получает list_sessions, send_to_session, report_done и кнопки', ['list_sessions', 'send_to_session', 'set_task', 'report_done']],
+  ];
+  for (const [kind, name, tools] of withPort) it(name, () => assert.deepEqual(names(sessionTools(DIRS, { kind, hosts: [], buttons: true })), [...tools, ...buttonNames]));
 
   it('без порта перечни прежние', () => {
     assert.ok(!names(sessionTools(DIRS, { kind: 'local', hosts: [] })).some((n) => buttonNames.includes(n)));
@@ -83,10 +81,12 @@ describe('validateSpawn', () => {
       keep: true,
       limits: { max_agents_per_host: 2, task_timeout_min: 30 },
     });
+    assert.deepEqual(validateSpawn({ ...ok, model: 'opus', effort: 'xhigh' }, DIRS, ['dev1']), { host: 'dev1', repo: '/repo/a', branch: 'feat/x', prompt: 'задание', keep: false, model: 'opus', effort: 'xhigh' });
   });
 
   it('отвергает хост и каталог вне проекта, ветку-ключ, пустое задание, неверные пределы', () => {
     assert.match(validateSpawn({ ...ok, host: 'evil' }, DIRS, ['dev1']) as string, /dev1/);
+    assert.match(validateSpawn({ ...ok, model: 'claude-x' }, DIRS, ['dev1']) as string, /model - одно из/);
     assert.match(validateSpawn({ ...ok, repo: '/etc' }, DIRS, ['dev1']) as string, /\/repo\/a/);
     assert.equal(typeof validateSpawn({ ...ok, branch: '--upload-pack=x' }, DIRS, ['dev1']), 'string');
     assert.match(validateSpawn({ ...ok, prompt: '  ' }, DIRS, ['dev1']) as string, /непустая/);
@@ -144,9 +144,9 @@ describe('createSessionTools: удалённая часть', () => {
 
   it('spawn_agent проверяет хост, затем передаёт вкладку с хостом, веткой и keep', async () => {
     const { backend, calls, requested } = rig('local');
-    assert.match(await backend.call(1, 'spawn_agent', { host: 'dev1', repo: '/repo/a', branch: 'b', prompt: 'p', keep: true }), /удалённой сессии 7 на dev1/);
+    assert.match(await backend.call(1, 'spawn_agent', { host: 'dev1', repo: '/repo/a', branch: 'b', prompt: 'p', keep: true, model: 'sonnet', effort: 'high' }), /удалённой сессии 7 на dev1/);
     assert.deepEqual(calls, [['prepare', 'dev1', '/repo/a', undefined]]);
-    assert.deepEqual(requested, [[1, '/repo/a', 'p', { host: 'dev1', branch: 'b', limits: undefined, keep: true }]]);
+    assert.deepEqual(requested, [[1, '/repo/a', 'p', { host: 'dev1', branch: 'b', limits: undefined, keep: true }, { model: 'sonnet', effort: 'high' }]]);
   });
 
   it('удалённая сессия не вызывает spawn_agent и close_agent, даже зная имя', async () => {

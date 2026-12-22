@@ -1,6 +1,9 @@
 /** Версия протокола канала Cyborg - демон: меняется при несовместимой правке сообщений (ADR-0020 п.3). */
 export const PROTO = 2;
 
+/** Возможности демона сверх PROTO, не поднимающие версию протокола: vars - управляемое окружение в spawn и wake, sleep - усыпление сессии по запросу Cyborg. */
+export const FEATURES = ['vars', 'sleep'];
+
 /** Кольцо вывода сессии, которое демон держит для отсутствующего клиента. */
 export const RING_BYTES = 1024 * 1024;
 
@@ -74,7 +77,14 @@ export interface AgentExtra {
   mcp?: Record<string, McpServer>;
 }
 
+/** Управляемое окружение Cyborg для процессов сессии: только в памяти демона, в meta.json не пишется. */
+export interface Vars {
+  set: Record<string, string>;
+  unset: string[];
+}
+
 export interface SpawnMsg extends AgentExtra {
+  vars?: Vars;
   sid: string;
   token: string;
   repos: RepoSpec[];
@@ -82,6 +92,8 @@ export interface SpawnMsg extends AgentExtra {
   selected: number;
   branch: string;
   prompt?: string;
+  model?: string;
+  effort?: string;
   origin: 'tool' | 'human';
   keep: boolean;
   spawnedBy?: number;
@@ -101,6 +113,9 @@ export interface SessionMeta {
   keep: boolean;
   spawnedBy?: number;
   branch: string;
+  /** Модель и effort запуска: wake продолжает разговор на них же. */
+  model?: string;
+  effort?: string;
   /** Пути клонов всех репозиториев проекта; при старте есть только клон выбранного, остальные агент клонирует сам по url. */
   clones: { name: string; path: string; url?: string }[];
   /** Клон выбранного репозитория: стартовый cwd. */

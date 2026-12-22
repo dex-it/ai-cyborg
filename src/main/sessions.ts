@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type * as pty from 'node-pty';
 import { createEventsFile, prepareEventsDir } from './events-store.ts';
-import { claudeArgs, MCP_SESSION_PROMPT, SESSION_PROMPT } from './claude-args.ts';
+import { claudeArgs, LOGIN_GATE, MCP_CHILD_PROMPT, MCP_SESSION_PROMPT, modelArgs, PRELAUNCH_GATE, SESSION_PROMPT, type ModelChoice } from './claude-args.ts';
+import { childEnvNow, envStampNow, loginShell, staleNames, type EnvStamp } from './child-env.ts';
 import { cleanMessage } from './clean-text.ts';
 import { parseSuggestions } from './suggestions.ts';
 import { childExitText, REPORT_ACCEPTED, REPORTED_ERROR, reportNote, reportText } from './report-text.ts';
@@ -49,6 +50,8 @@ export interface AdoptOptions {
   dirs: string[];
   cwd: string;
   remote: RemoteMeta;
+  /** Окружение сессии при запуске: по нему видно, что управляемые переменные с тех пор менялись. */
+  envStamp?: EnvStamp;
 }
 
 interface Session {
@@ -72,6 +75,8 @@ interface Session {
   lastAnswer?: string;
   background?: boolean;
   context: SessionContext;
+  /** Задача, объявленная самой сессией через set_task. */
+  declared?: { ref?: string; summary: string };
   /** Сообщения других сессий, ждущие, когда сессия примет ввод: Enter, пока идёт вызов инструмента, мог бы попасть в его запрос разрешения. */
   outbox: string[];
   outboxTimer?: NodeJS.Timeout;
@@ -93,6 +98,9 @@ interface Session {
   closedBy?: number;
   /** Гасится вместе со всеми (killAll). */
   ending?: boolean;
+  /** Номер разговора Claude Code из событий: по нему сессия продолжается с --resume. */
+  claudeSid?: string;
+  envStamp?: EnvStamp;
 }
 
 export interface SessionInfo {
@@ -111,6 +119,13 @@ export interface SessionInfo {
   parent?: number;
   /** Только у завершённой (state exited). */
   exitCode?: number;
+  /** Номер задачи и что делает - со слов самой сессии (set_task). */
+  ref?: string;
+  summary?: string;
+  /** Название разговора, первый и последний запрос - чем сессия занята. */
+  title?: string;
+  task?: string;
+  lastPrompt?: string;
 }
 
 /** sent-working - отправлено в работающую сессию: Claude Code передаст его модели после текущего вызова инструмента. */
@@ -118,6 +133,8 @@ export type SayResult = 'sent' | 'sent-working' | 'queued';
 
 /** Пауза между текстом и Enter, как у кнопок команд (command-bar.ts): пакет «текст и Enter» TUI вправе принять за вставку. */
 export const SUBMIT_DELAY_MS = 150;
+
+const TERMINATE_WAIT_MS = 5000;
 
 export const SETTINGS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -145,10 +162,9 @@ export const PARENT_SESSION_VARS = [
  */
 export const INHERITED_SESSION_VARS = [...PARENT_SESSION_VARS, 'CYBORG_CWD', 'CYBORG_MCP', 'CYBORG_PLUGIN'];
 
+/** Окружение сессии и других процессов Cyborg: унаследованное, управляемое, поверх - свои значения; метки родительской сессии снимаются у всех. */
 export function sessionEnv(extra: Record<string, string>): Record<string, string> {
-  const env = { ...(process.env as Record<string, string>) };
-  for (const name of INHERITED_SESSION_VARS) delete env[name];
-  return { ...env, ...extra };
+  return childEnvNow({ unset: INHERITED_SESSION_VARS, set: extra });
 }
 
 // Внешний вызов не спрашивает человека, а вызовы внутри него дают свои PreToolUse: держать очередь на всё время REPL или субагента незачем.
@@ -186,8 +202,12 @@ export class SessionManager {
   private readonly stopDelayMs: number;
   /** Ставится, когда MCP-сервер слушает; сессии до этого стартуют без него. */
   mcp: McpLink | null = null;
-  /** Каталог плагина Cyborg со скиллами сессии; подключается ключом --plugin-dir только на время сессии. */
-  pluginDir: string | null = null;
+  /** Включённые встроенные плагины: каталоги идут ключами --plugin-dir только на время сессии; core - включено ядро. */
+  plugins: () => { dirs: string[]; core: boolean } = () => ({ dirs: [], core: false });
+  /** Команда проекта перед запуском claude; пусто - запуск без неё. */
+  prelaunch: (project: string, cwd: string) => string = () => '';
+  /** dist/agentd.js: им хук MessageDisplay прячет комментарий кнопок; нет файла - комментарий виден. */
+  agentd: string | null = null;
   outboxDelayMs = 2000;
   /** Номер разговора дочерней сессии: приходит с первым событием хука и после /clear. */
   onChild: ((sid: string) => void) | null = null;
@@ -225,41 +245,44 @@ export class SessionManager {
     }
   }
 
-  create(project: string, cwd: string, addDirs: string[], prompt?: string, resume?: string, parent?: number): number {
+  create(project: string, cwd: string, addDirs: string[], prompt?: string, resume?: string, parent?: number, choice?: ModelChoice): number {
     this.checkParent(project, parent);
+    const prelaunch = this.prelaunch(project, cwd);
     this.writeSettings();
     const id = this.nextId++;
     const eventsFile = path.join(this.eventsDir, `${process.pid}-${id}.jsonl`);
     createEventsFile(eventsFile);
-    const shell = process.env.SHELL || '/bin/bash';
+    const env = sessionEnv({
+      TERM: 'xterm-256color',
+      COLORTERM: 'truecolor',
+      CYBORG_EVENTS: eventsFile,
+      CYBORG_SETTINGS: this.settingsFile,
+      ...(prelaunch ? { CYBORG_PRELAUNCH: prelaunch } : {}),
+      ...(this.agentd ? { CYBORG_NODE: process.execPath, CYBORG_AGENTD: this.agentd } : {}),
+    });
+    const shell = loginShell('/bin/bash');
     const mcp = this.mcp;
-    const pluginDir = this.pluginDir;
-    const args = claudeArgs(addDirs, prompt, resume, mcp && pluginDir ? MCP_SESSION_PROMPT : SESSION_PROMPT);
+    const plugins = this.plugins();
+    const args = [...plugins.dirs.flatMap((dir) => ['--plugin-dir', dir]), ...modelArgs(choice), ...claudeArgs(addDirs, prompt, resume, mcp && plugins.core ? (parent === undefined ? MCP_SESSION_PROMPT : MCP_CHILD_PROMPT) : SESSION_PROMPT)];
     // Токен в файле 0600, а не в аргументе: командную строку процесса видят все пользователи машины.
     const mcpFile = mcp ? path.join(this.eventsDir, `${process.pid}-${id}.mcp.json`) : undefined;
     if (mcp && mcpFile) createEventsFile(mcpFile, JSON.stringify(mcp.connect(id)));
-    // --mcp-config вариадический: за ним в args всегда идёт ключ (claudeArgs начинается с --resume или --append-system-prompt).
-    const command = `exec claude --settings "$CYBORG_SETTINGS"${pluginDir ? ' --plugin-dir "$CYBORG_PLUGIN"' : ''}${mcpFile ? ' --mcp-config "$CYBORG_MCP"' : ''} "$@"`;
+    // --mcp-config вариадический: за ним в args всегда идёт ключ (--plugin-dir, --model, --effort, --resume или --append-system-prompt).
+    const command = `${prelaunch ? `${PRELAUNCH_GATE}\n` : ''}${LOGIN_GATE}\nexec claude --settings "$CYBORG_SETTINGS"${mcpFile ? ' --mcp-config "$CYBORG_MCP"' : ''} "$@"`;
     // Логин-шелл даёт PATH пользователя: из меню приложений Electron стартует без ~/.local/bin.
     const proc = this.spawn(shell, ['-lc', command, 'cyborg', ...args], {
       name: 'xterm-256color',
       cols: 120,
       rows: 40,
       cwd,
-      env: sessionEnv({
-        TERM: 'xterm-256color',
-        COLORTERM: 'truecolor',
-        CYBORG_EVENTS: eventsFile,
-        CYBORG_SETTINGS: this.settingsFile,
-        ...(pluginDir ? { CYBORG_PLUGIN: pluginDir } : {}),
-        ...(mcpFile ? { CYBORG_MCP: mcpFile } : {}),
-      }),
+      env: mcpFile ? { ...env, CYBORG_MCP: mcpFile } : env,
     });
     const session: Session = {
       id,
       project,
       term: { write: (data) => proc.write(data), resize: (cols, rows) => proc.resize(cols, rows), kill: () => proc.kill() },
       eventsFile,
+      envStamp: envStampNow(false),
       offset: 0,
       cwd,
       dirs: [cwd, ...addDirs],
@@ -316,6 +339,42 @@ export class SessionManager {
     if (session) session.closedBy = caller;
   }
 
+  /** Сессии, чьё окружение при запуске отличается от нынешнего управляемого: имена переменных по каждой. */
+  staleSessions(): { id: number; names: string[]; noRestart?: true }[] {
+    return [...this.sessions.values()]
+      .filter((s) => s.envStamp && s.state !== 'exited')
+      // Вкладку удалённой сессии, открытой другой сессией, ведёт вызвавшая: перезапуск её потерял бы.
+      .map((s) => ({ id: s.id, names: staleNames(s.envStamp as EnvStamp), ...(s.remote?.origin === 'tool' ? { noRestart: true as const } : {}) }))
+      .filter((s) => s.names.length);
+  }
+
+  /** Что нужно для продолжения локальной сессии с её разговором; null - продолжать нечего (удалённая, разговор не начат, вышла). */
+  restartInfo(id: unknown): { project: string; cwd: string; addDirs: string[]; resume: string } | null {
+    const valid = validateSessionId(id);
+    const session = valid === null ? undefined : this.sessions.get(valid);
+    if (!session || session.remote || session.state === 'exited' || !session.claudeSid) return null;
+    return { project: session.project, cwd: session.cwd, addDirs: session.dirs.slice(1), resume: session.claudeSid };
+  }
+
+  /** Каталог, где работает локальная живая сессия (из хуков), и её разговор Claude Code, если он начат: по ним ищется дерево сессии. */
+  cwdInfo(id: number): { cwd: string; resume: string | null } | null {
+    const session = this.sessions.get(id);
+    if (!session || session.remote || session.state === 'exited') return null;
+    return { cwd: session.cwd, resume: session.claudeSid || null };
+  }
+
+  /** Перезапуск локальной сессии: живая открывшая не получает сообщения о выходе и возвращается, чтобы report_done новой вкладки дошёл до неё. */
+  async restart(id: unknown): Promise<{ resume: string; parent?: number }> {
+    const info = this.restartInfo(id);
+    if (!info) throw new Error('Сессию нельзя перезапустить: разговор в ней ещё не начат');
+    const valid = id as number;
+    const parent = this.sessions.get(valid)?.parent;
+    const live = parent !== undefined && this.sessions.has(parent) && this.sessions.get(parent)?.state !== 'exited' ? parent : undefined;
+    if (live !== undefined) this.noteClosing(valid, live);
+    await this.terminate(valid);
+    return { resume: info.resume, ...(live !== undefined ? { parent: live } : {}) };
+  }
+
   /** Работающие сессии: у завершившейся вкладка может оставаться, но процесса нет. */
   count(): number {
     return this.local().length;
@@ -353,7 +412,7 @@ export class SessionManager {
     if (!own || own.state === 'exited') return null;
     return [...this.sessions.values()]
       .filter((s) => s.project === own.project)
-      .map(({ id, dirs, cwd, state, reason, lastAnswer, outbox, submitPending, remote, parent, exitCode }) => ({
+      .map(({ id, dirs, cwd, state, reason, lastAnswer, outbox, submitPending, remote, parent, exitCode, context, declared }) => ({
         id,
         dirs,
         cwd,
@@ -364,6 +423,11 @@ export class SessionManager {
         ...(remote ? { host: remote.host, ...(remote.online ? {} : { link: 'offline' as const }) } : {}),
         ...(parent !== undefined ? { parent } : {}),
         ...(exitCode !== undefined ? { exitCode } : {}),
+        ...(declared?.ref ? { ref: declared.ref } : {}),
+        ...(declared ? { summary: declared.summary } : {}),
+        ...(context.title ? { title: context.title } : {}),
+        ...(context.first ? { task: context.first } : {}),
+        ...(context.last ? { lastPrompt: context.last } : {}),
       }));
   }
 
@@ -474,6 +538,16 @@ export class SessionManager {
     if (valid !== null) this.guarded(valid, (t) => t.kill());
   }
 
+  /** Завершить сессию и дождаться выхода процесса (предел 5 с): перезапуск начинает новую после старой. */
+  async terminate(id: unknown): Promise<void> {
+    const valid = validateSessionId(id);
+    if (valid === null) return;
+    this.kill(valid);
+    for (let waited = 0; waited < TERMINATE_WAIT_MS && this.sessions.get(valid)?.state !== 'exited' && this.sessions.has(valid); waited += 50) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
   private guarded(id: number, action: (term: TermPort) => void): void {
     const proc = this.sessions.get(id)?.term;
     if (!proc) return;
@@ -536,6 +610,7 @@ export class SessionManager {
       project: options.project,
       term: options.term,
       remote: options.remote,
+      envStamp: options.envStamp,
       ...(options.remote.spawnedBy !== undefined ? { parent: options.remote.spawnedBy } : {}),
       offset: 0,
       cwd: options.cwd,
@@ -605,6 +680,13 @@ export class SessionManager {
     return REPORT_ACCEPTED;
   }
 
+  /** set_task: сессия сама называет свою задачу; новый вызов заменяет прежний. */
+  setTask(id: number, task: { ref?: string; summary: string }): void {
+    const session = this.sessions.get(id);
+    if (!session || session.state === 'exited') throw new Error('сессия завершена');
+    session.declared = task;
+  }
+
   remoteOf(id: number): RemoteMeta | null {
     return this.sessions.get(id)?.remote ?? null;
   }
@@ -659,6 +741,7 @@ export class SessionManager {
     }
     if (notify) this.emit('session:activity', { id: session.id, event: event.hook_event_name, tool: event.tool_name });
     session.lastEventAt = Date.now();
+    if (event.session_id) session.claudeSid = event.session_id;
     if (session.parent !== undefined && !session.remote && event.session_id && event.session_id !== session.childSid) {
       session.childSid = event.session_id;
       this.onChild?.(event.session_id);

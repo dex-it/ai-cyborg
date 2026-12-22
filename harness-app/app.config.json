@@ -1,0 +1,6 @@
+{
+  "bundle": "task-trackers",
+  "extra": {
+    "task-trackers": ["remote-sessions"]
+  }
+}

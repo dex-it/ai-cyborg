@@ -74,6 +74,24 @@ export class AllowedPaths {
     return real;
   }
 
+  /** Раскрывается только родитель: в корзину идёт сама ссылка, а не её цель. */
+  trashTarget(value: unknown): string {
+    this.assert(value);
+    const parent = realpath(path.dirname(value));
+    if (parent === null) throw new Error('Файл не найден');
+    const target = path.join(parent, path.basename(value));
+    const roots = [...this.roots().filter(isPlainPath), ...this.granted].map(realpath).filter((r): r is string => r !== null);
+    if (roots.some((root) => root === target)) throw new Error('Корень проекта или сессии не удаляется');
+    if (!roots.some((root) => isInside(target, root))) throw new Error(OUTSIDE);
+    if (target.split(path.sep).includes('.git')) throw new Error('В каталоге .git удалять нельзя');
+    try {
+      fs.lstatSync(target);
+    } catch {
+      throw new Error('Файл не найден');
+    }
+    return target;
+  }
+
   /** Запись сверяет раскрытый путь: символьная ссылка в репозитории иначе дала бы перезаписать файл где угодно. */
   assertWritable(value: unknown): asserts value is string {
     const real = this.realInside(value);

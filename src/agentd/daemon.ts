@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { claudeArgs, remoteSystemPrompt } from '../main/claude-args.ts';
+import { claudeArgs, modelArgs, readModelChoice, remoteSystemPrompt } from '../main/claude-args.ts';
 import { listDir, readTextFile, walkFiles } from '../main/files.ts';
 import { gitBranch, gitFiles, gitHeadContent, gitRoot, gitStatus } from '../main/git.ts';
 import { gitDiffSearch, gitGrep } from '../main/git-search.ts';
@@ -10,7 +10,7 @@ import { validateSearchRequest } from '../main/search-args.ts';
 import { SearchRunner } from '../main/search-run.ts';
 import type { SearchReply } from '../shared/search-pattern.ts';
 import { projectDirName, readJournalFacts } from '../main/history.ts';
-import { agentAuthEnv, gitAuthEnv, readAuth } from './git-auth.ts';
+import { agentAuthEnv, gitAuthEnv, readAuth, readVars } from './git-auth.ts';
 import { applyFiles, claudeHome, configHash, hostMcp, installPlugins, pluginsPending, readEnv, readPluginState, trustClone, writeMemory, writePluginState, type ClaudeHome } from './claude-setup.ts';
 import { hookSettings, track, type SessionEvent, type Tracked } from '../main/session-state.ts';
 import { DecModes } from './term-modes.ts';
@@ -18,6 +18,7 @@ import { arecordScript, MIC_BIN, MIC_SOCK, micServer } from './mic.ts';
 import {
   DEFAULT_LIMITS,
   EVENTS_TAIL_BYTES,
+  FEATURES,
   PROTO,
   RING_BYTES,
   shQuote,
@@ -30,6 +31,7 @@ import {
   type Msg,
   type SessionMeta,
   type SpawnMsg,
+  type Vars,
 } from './protocol.ts';
 
 export interface PtyProc {
@@ -83,6 +85,8 @@ interface Sess {
   token: string;
   /** Только в памяти и в окружении процессов сессии. */
   auth: Auth;
+  /** Управляемое окружение Cyborg: только в памяти и в окружении процессов сессии. */
+  vars: Vars;
   dir: string;
   meta: SessionMeta;
   proc?: PtyProc;
@@ -239,6 +243,7 @@ export class Daemon {
       sid: meta.sid,
       token,
       auth,
+      vars: { set: {}, unset: [] },
       dir: path.join(this.root, 'sessions', meta.sid),
       meta,
       ring: [],
@@ -282,7 +287,7 @@ export class Daemon {
         conn.mic = typeof msg.mic === 'string' && FORWARD.test(path.basename(msg.mic)) ? msg.mic : undefined;
         this.dropStaleForwards([conn.fwd, conn.mic]);
         // sessions - то, что держит демон от замены; спящие переживают замену на диске.
-        return reply({ proto: PROTO, version: this.deps.version, sessions: this.awake().length, live: this.liveCount(), config: configHash(this.root), disk: this.space() });
+        return reply({ proto: PROTO, features: FEATURES, version: this.deps.version, sessions: this.awake().length, live: this.liveCount(), config: configHash(this.root), disk: this.space() });
       case 'disk':
         return reply(await this.disk());
       case 'purge':
@@ -304,6 +309,11 @@ export class Daemon {
       case 'wake':
         if (!sess) return fail('сессия на хосте не найдена');
         return this.wake(conn, sess, msg, reply, fail);
+      case 'sleep':
+        if (!sess) return fail('сессия на хосте не найдена');
+        if (sess.meta.state !== 'live' || sess.closing) return fail('сессия не работает');
+        await this.sleep(sess);
+        return reply({});
       case 'input':
         if (sess?.proc && !sess.gone && sess.meta.state === 'live') {
           sess.proc.write(String(msg.data ?? ''));
@@ -488,6 +498,8 @@ export class Daemon {
     const limits = { ...DEFAULT_LIMITS, ...msg.limits };
     if (this.liveCount() >= limits.maxPerHost) return fail(`на хосте уже ${this.liveCount()} удалённых сессий (предел ${limits.maxPerHost})`);
     if (!/^[0-9a-f-]{8,64}$/.test(msg.sid) || this.sessions.has(msg.sid)) return fail('некорректный номер сессии');
+    const choice = readModelChoice({ model: msg.model, effort: msg.effort });
+    if (typeof choice === 'string') return fail(choice);
     const dir = path.join(this.root, 'sessions', msg.sid);
     const work = path.join(this.root, 'work', msg.sid);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -503,6 +515,7 @@ export class Daemon {
       keep: msg.keep,
       spawnedBy: msg.spawnedBy,
       branch: msg.branch,
+      ...choice,
       clones,
       cwd: clones[selected].path,
       port: 0,
@@ -517,6 +530,7 @@ export class Daemon {
     };
     const sess = this.makeSess(meta, msg.token, conn, { cols: msg.cols, rows: msg.rows }, readAuth(msg.auth));
     sess.extra = this.readExtra(msg);
+    sess.vars = readVars(msg.vars);
     this.sessions.set(sess.sid, sess);
     this.saveMeta(sess);
     reply({ sid: sess.sid, cwd: meta.cwd, clones: clones.map((c) => c.path) });
@@ -594,6 +608,7 @@ export class Daemon {
     const now = this.deps.now();
     Object.assign(sess, this.makeSess(sess.meta, msg.token, conn, { cols: Number(msg.cols) || 80, rows: Number(msg.rows) || 24 }, readAuth(msg.auth)));
     sess.extra = this.readExtra(msg);
+    sess.vars = readVars(msg.vars);
     sess.sleeping = undefined;
     sess.proc = undefined;
     sess.gone = undefined;
@@ -618,6 +633,7 @@ export class Daemon {
       sess.proc = undefined;
       sess.token = '';
       sess.auth = { git: [] };
+      sess.vars = { set: {}, unset: [] };
       sess.extra = { env: {}, mcp: {} };
       sess.meta.pgid = undefined;
       this.saveMeta(sess);
@@ -667,9 +683,11 @@ export class Daemon {
     const prompt = remoteSystemPrompt(others);
     // Номер разговора задаётся при запуске: по нему wake продолжает тот же разговор.
     // В сессию, куда ни разу не писали, claude журнала не завёл: --resume упал бы «No conversation found», разговор начинается заново под тем же номером.
+    const choice = readModelChoice({ model: sess.meta.model, effort: sess.meta.effort });
+    const model = typeof choice === 'string' ? [] : modelArgs(choice);
     const args = opts.resume && fs.existsSync(this.journalOf(sess.meta))
-      ? claudeArgs(addDirs, undefined, sess.sid, prompt)
-      : ['--session-id', sess.sid, ...claudeArgs(addDirs, opts.prompt, undefined, prompt)];
+      ? [...model, ...claudeArgs(addDirs, undefined, sess.sid, prompt)]
+      : ['--session-id', sess.sid, ...model, ...claudeArgs(addDirs, opts.prompt, undefined, prompt)];
     write(
       'launch.sh',
       `#!/bin/sh\ntty > "$CYBORG_DIR/tty"\nexec claude --settings "$CYBORG_SETTINGS" --mcp-config "$CYBORG_MCP" ${args.map(shQuote).join(' ')}\n`,
@@ -677,13 +695,17 @@ export class Daemon {
     );
     const env: Record<string, string> = { ...GIT_NO_PROMPT, ...(process.env as Record<string, string>) };
     for (const name of PARENT_SESSION_VARS) delete env[name];
-    Object.assign(env, sess.extra.env, voice ? { PATH: `${voice.bin}:${sess.extra.env.PATH ?? env.PATH ?? ''}`, CYBORG_MIC: voice.sock } : {}, {
+    Object.assign(env, sess.extra.env);
+    for (const name of sess.vars.unset) delete env[name];
+    Object.assign(env, sess.vars.set);
+    Object.assign(env, voice ? { PATH: `${voice.bin}:${env.PATH ?? ''}`, CYBORG_MIC: voice.sock } : {}, {
       TERM: 'xterm-256color',
       COLORTERM: 'truecolor',
       CYBORG_DIR: dir,
       CYBORG_EVENTS: file('events.jsonl'),
       CYBORG_SETTINGS: file('settings.json'),
       CYBORG_MCP: file('mcp.json'),
+      ...(this.deps.self ? { CYBORG_NODE: this.deps.self.node, CYBORG_AGENTD: this.deps.self.script } : {}),
       ...agentAuthEnv(sess.auth),
     });
     this.watchEvents(sess);
@@ -1183,7 +1205,7 @@ export function uniqueNames(names: string[]): string[] {
 const SID = /^[0-9a-f-]{8,64}$/;
 const DU_TIMEOUT_MS = 20_000;
 const GIT_PROBE_TIMEOUT_MS = 20_000;
-/** Сессий, которые окно «Место на хостах» замеряет одновременно (допущение, D-36). */
+/** Сессий, которые окно «Хосты» замеряет одновременно (допущение, D-36). */
 const DISK_POOL = 4;
 /** Ответ на disk уходит не позже: у Cyborg предел 120 с, остаток - на канал (допущение, D-36). */
 const DISK_BUDGET_MS = 90_000;

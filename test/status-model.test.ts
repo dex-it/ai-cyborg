@@ -75,29 +75,19 @@ describe('Статус: что просит внимания', () => {
 });
 
 describe('Статус: уровень индикатора', () => {
-  it('нет данных ни из одного списка - unknown', () => {
-    assert.equal(levelOf(null, null), 'unknown');
-  });
-
-  it('упавший пайплайн своего MR - bad, сильнее прочего', () => {
-    assert.equal(levelOf([mr({ pipeline: 'упал' }), mr({ comments: true })], [mr({ own: false })]), 'bad');
-  });
-
-  it('замечания либо просьба ревью - attention', () => {
-    assert.equal(levelOf([mr({ comments: true })], []), 'attention');
-    assert.equal(levelOf([], [mr({ own: false })]), 'attention');
-  });
-
-  it('пайплайн идёт - wait; всё хорошо - ok, в том числе без единого MR', () => {
-    assert.equal(levelOf([mr({ pipeline: 'идёт' })], []), 'wait');
-    assert.equal(levelOf([mr()], []), 'ok');
-    assert.equal(levelOf([], []), 'ok');
-    assert.equal(levelOf([], null), 'ok', 'один список получен, другого нет - судим по полученному');
-  });
-
-  it('wait не затирает attention', () => {
-    assert.equal(levelOf([mr({ pipeline: 'идёт' }), mr({ comments: true })], []), 'attention');
-  });
+  type Mrs = Parameters<typeof levelOf>[0];
+  const levels: [name: string, own: Mrs, review: Mrs, want: ReturnType<typeof levelOf>][] = [
+    ['нет данных ни из одного списка - unknown', null, null, 'unknown'],
+    ['упавший пайплайн своего MR - bad, сильнее прочего', [mr({ pipeline: 'упал' }), mr({ comments: true })], [mr({ own: false })], 'bad'],
+    ['замечания - attention', [mr({ comments: true })], [], 'attention'],
+    ['просьба ревью - attention', [], [mr({ own: false })], 'attention'],
+    ['пайплайн идёт - wait', [mr({ pipeline: 'идёт' })], [], 'wait'],
+    ['всё хорошо - ok', [mr()], [], 'ok'],
+    ['ни одного MR - ok', [], [], 'ok'],
+    ['один список получен, другого нет - судим по полученному', [], null, 'ok'],
+    ['wait не затирает attention', [mr({ pipeline: 'идёт' }), mr({ comments: true })], [], 'attention'],
+  ];
+  for (const [name, own, review, want] of levels) it(name, () => assert.equal(levelOf(own, review), want));
 });
 
 describe('Статус: связь задач Jira и MR', () => {

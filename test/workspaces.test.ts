@@ -30,7 +30,9 @@ import {
   sessionDirOf,
   touchRecent,
   tryLock,
+  validateCreateRequest,
   workspaceDisplayName,
+  WORKSPACE_FILTERS,
   type OpenDeps,
   type OpenResult,
   type ReplaceDeps,
@@ -74,6 +76,8 @@ describe('parseWorkspaceArg', () => {
 describe('имена и пути воркспейса', () => {
   it('имя - файл без .cyborg.json, иначе без расширения', () => {
     assert.equal(workspaceDisplayName('/x/a.cyborg.json'), 'a');
+    assert.equal(workspaceDisplayName('/x/team.cyws'), 'team');
+    assert.equal(workspaceDisplayName('/x/.cyws'), '.cyws');
     assert.equal(workspaceDisplayName('/x/work.json'), 'work');
     assert.equal(workspaceDisplayName('/x/plain'), 'plain');
   });
@@ -289,6 +293,20 @@ describe('файл воркспейса', () => {
     assert.deepEqual(new ProjectStore(file).load(), written);
     assert.ok(validateProjectsState(written));
   });
+  it('файл .cyws создаётся и читается как прежний: то же содержимое JSON', () => {
+    const file = path.join(dir, 'new.cyws');
+    assert.deepEqual(createWorkspaceFile({ name: 'w', file, project: project() }), { file });
+    assert.deepEqual(new ProjectStore(file).load(), JSON.parse(fs.readFileSync(file, 'utf8')));
+  });
+  it('запрос создания: расширение .cyws обязательно, прежнее .json не принимается для нового файла', () => {
+    const req = (file: string) => validateCreateRequest({ name: 'w', file, project: project() });
+    assert.deepEqual(req(path.join(dir, 'a.cyws')), { name: 'w', file: path.join(dir, 'a.cyws'), project: project() });
+    assert.deepEqual(req(path.join(dir, 'A.CYWS')), { name: 'w', file: path.join(dir, 'A.CYWS'), project: project() });
+    assert.deepEqual(req(path.join(dir, 'a.json')), { error: 'Файл воркспейса должен иметь расширение .cyws' });
+  });
+  it('окна выбора файла: .cyws первым, прежний .json вторым, без «Все файлы»', () => {
+    assert.deepEqual(WORKSPACE_FILTERS.map((f) => f.extensions), [['cyws'], ['json']]);
+  });
   it('существующий файл цел побайтно, результат exists', () => {
     const bytes = Buffer.from([0, 1, 2, 255, 10]);
     const file = path.join(dir, 'old.json');
@@ -364,6 +382,15 @@ describe('открытие из меню', () => {
     assert.deepEqual(launched, [file]);
     assert.deepEqual(opened, []);
   });
+  it('новый .cyws и прежний .json открываются одинаково, без переименования', async () => {
+    for (const name of ['a.cyws', 'old.cyborg.json']) {
+      const file = mkfile(name);
+      const { d, launched } = deps();
+      assert.deepEqual(await openWorkspaceFile(file, d), { ok: true });
+      assert.deepEqual(launched, [file]);
+      assert.ok(fs.existsSync(file));
+    }
+  });
   it('без воркспейса - это окно, процесс не запускается', async () => {
     const file = mkfile('a.json');
     const { d, launched, opened } = deps({ workspace: false });
@@ -406,29 +433,30 @@ describe('открытие из меню', () => {
 
   const request = (file: string, over: object = {}) => ({ name: 'w', file, project: project(), ...over });
   it('создание при открытом воркспейсе запускает новый процесс и кладёт файл в «Недавние»', async () => {
-    const file = path.join(dir, 'c.cyborg.json');
+    const file = path.join(dir, 'c.cyws');
     const { d, launched } = deps();
     assert.deepEqual(await createAndOpen(request(file), d), { opened: { ok: true } });
     assert.deepEqual(launched, [file]);
     assert.deepEqual(readRecent(dir), [file]);
   });
   it('создание без воркспейса открывает в этом окне, процесс не запускается', async () => {
-    const file = path.join(dir, 'c.cyborg.json');
+    const file = path.join(dir, 'c.cyws');
     const { d, launched, opened } = deps({ workspace: false });
     await createAndOpen(request(file), d);
     assert.deepEqual(launched, []);
     assert.deepEqual(opened, [file]);
   });
   it('создание без репозиториев, без имени, с относительным путём - отказ, файла нет', async () => {
-    const file = path.join(dir, 'd.json');
+    const file = path.join(dir, 'd.cyws');
     const { d, launched } = deps();
     for (const bad of [
       request(file, { project: project({ repos: [] }) }),
       request(file, { name: '  ' }),
       request(file, { project: project({ name: ' ' }) }),
       request(file, { project: project({ repos: ['rel'] }) }),
-      request('rel.json'),
+      request('rel.cyws'),
       request(path.join(dir, 'd.bashrc')),
+      request(path.join(dir, 'd.json')),
     ]) {
       assert.ok('error' in (await createAndOpen(bad, d)));
     }
@@ -436,7 +464,7 @@ describe('открытие из меню', () => {
     assert.deepEqual(launched, []);
   });
   it('создание на существующий файл: exists, байты целы, процесс не запускается', async () => {
-    const file = mkfile('e.json', 'x');
+    const file = mkfile('e.cyws', 'x');
     const { d, launched } = deps();
     assert.deepEqual(await createAndOpen(request(file), d), { exists: true });
     assert.equal(fs.readFileSync(file, 'utf8'), 'x');

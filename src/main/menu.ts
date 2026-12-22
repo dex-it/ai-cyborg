@@ -6,8 +6,8 @@ export const PROJECT_NEW_MENU_ID = 'project-new';
 export const PROJECT_PROPERTIES_MENU_ID = 'project-properties';
 export const BUTTONS_MENU_ID = 'buttons-edit';
 export const CLAUDE_MD_MENU_ID = 'claude-md-edit';
-export const CLAUDE_TOKEN_MENU_ID = 'claude-token';
-export const HOST_DISK_MENU_ID = 'host-disk';
+export const HOSTS_MENU_ID = 'hosts';
+export const ENV_MENU_ID = 'env-vars';
 export type SearchMode = 'files' | 'text' | 'changes';
 /** Пункты меню «Поиск» по режимам; доступны, пока выбран проект. */
 export const SEARCH_MENU_IDS: Record<SearchMode, string> = { files: 'search-files', text: 'search-text', changes: 'search-changes' };
@@ -39,8 +39,8 @@ export interface WorkspaceMenu {
   editProject(): void;
   editButtons(): void;
   editClaudeMd(): void;
-  claudeToken(): void;
-  hostDisk(): void;
+  env(): void;
+  hosts(): void;
   search(mode: SearchMode): void;
   extensions(tab: ExtensionsTab): void;
   openUrl(url: string): void;
@@ -103,8 +103,8 @@ export function appMenuTemplate(
       { id: BUTTONS_MENU_ID, label: 'Кнопки…', click: () => workspace.editButtons() },
       { id: CLAUDE_MD_MENU_ID, label: 'Глобальный CLAUDE.md…', click: () => workspace.editClaudeMd() },
       { type: 'separator' },
-      { id: CLAUDE_TOKEN_MENU_ID, label: 'Вход Claude на хостах…', click: () => workspace.claudeToken() },
-      { id: HOST_DISK_MENU_ID, label: 'Место на хостах…', enabled: workspace.hasProject, click: () => workspace.hostDisk() },
+      { id: ENV_MENU_ID, label: 'Окружение…', accelerator: 'CmdOrCtrl+Shift+E', click: () => workspace.env() },
+      { id: HOSTS_MENU_ID, label: 'Хосты…', click: () => workspace.hosts() },
       ...(mac ? [] : [{ type: 'separator' } as MenuItemConstructorOptions, quitItem]),
     ],
   };

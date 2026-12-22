@@ -45,7 +45,7 @@ describe('Кнопки: запись из окна', () => {
 
   it('без воркспейса слой воркспейса отказывает; промпты в слое воркспейса - тоже', () => {
     const none = rig({ workspace: false });
-    assert.match(none.service.save({ scope: 'workspace', commands: [], base: {} }).error ?? '', /Воркспейс не открыт/);
+    assert.match(none.service.save({ scope: 'workspace', commands: [], base: {} }).error ?? '', /Проект не выбран/);
     const r = rig();
     assert.ok(r.service.save({ scope: 'workspace', commands: [], prompts: {}, base: {} }).error);
     assert.match(r.service.save({ scope: 'other', commands: [], base: {} }).error ?? '', /Неизвестный набор/);

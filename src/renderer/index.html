@@ -11,6 +11,7 @@
     <div id="app">
       <aside id="sidebar">
         <div id="project-bar">
+          <button id="passport-dot" class="passport-dot" data-level="unchecked" title="Паспорт не проверен" aria-haspopup="dialog" hidden>–</button>
           <select id="project-select" title="Проект"></select>
         </div>
         <div id="side-tabs" role="tablist">
@@ -32,7 +33,7 @@
           <button id="status-toggle" class="status-toggle" title="Статус проекта" aria-haspopup="dialog" aria-expanded="false" hidden>
             <span class="status-dot" data-level="unknown"></span><span>Статус</span><span class="status-count" hidden></span>
           </button>
-          <button id="tasks-toggle" class="panel-toggle" title="Задачи из трекеров" hidden>Задачи</button>
+                    <button id="tasks-toggle" class="panel-toggle" title="Задачи из трекеров" hidden>Задачи</button>
           <button id="mrs-toggle" class="panel-toggle" title="MR и PR репозиториев проекта" hidden>MR/PR</button>
           <div class="split-button">
             <button id="new-session" title="Новая сессия Claude Code"><span class="plus" aria-hidden="true">+</span> Новая сессия</button>
@@ -47,6 +48,7 @@
       </main>
     </div>
 
+    <div id="action-jobs" class="action-jobs" aria-label="Фоновые команды"></div>
     <div id="status-popover" class="popover" role="dialog" aria-label="Статус проекта" tabindex="-1" hidden></div>
     <div id="repo-menu" class="menu" hidden></div>
 
@@ -106,53 +108,89 @@
       </form>
     </dialog>
 
-    <dialog id="claude-token-dialog" aria-labelledby="claude-token-dialog-title">
+    <dialog id="env-dialog" aria-labelledby="env-dialog-title">
       <form method="dialog">
-        <h2 id="claude-token-dialog-title">Вход Claude на хостах</h2>
-        <p class="hint">
-          Удалённые агенты входят в Claude этим токеном, и <code>claude auth login</code> на хосте не нужен. Токен выдаёт
-          <code>claude setup-token</code> на этой машине. Cyborg передаёт его агенту в окружении процесса при запуске и пробуждении
-          сессии; на диск хоста токен не пишется.
-        </p>
-        <p id="claude-token-status" class="hint"></p>
-        <label class="field">
-          <span>Новый токен</span>
-          <input id="claude-token-value" type="password" autocomplete="off" spellcheck="false" />
-        </label>
-        <div id="claude-token-error" class="dialog-error" role="alert" hidden></div>
+        <h2 id="env-dialog-title">Окружение</h2>
+        <p class="hint env-intro">Переменные всех процессов Cyborg: сессии, терминал, git, gh, glab, ssh. Команды вычисляются при выборе и при запуске, их значения не пишутся на диск.</p>
+        <div id="env-error" class="dialog-error" role="alert" hidden></div>
+        <div id="env-body"></div>
+        <div class="env-new">
+          <input id="env-new-name" type="text" spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="env-names" aria-expanded="false" placeholder="ИМЯ_ПЕРЕМЕННОЙ" aria-label="Имя переменной" />
+          <div id="env-names" class="env-suggest" role="listbox" aria-label="Унаследованные переменные" hidden></div>
+          <button type="button" id="env-add" title="Добавить переменную">Добавить</button>
+          <button type="button" id="env-unset-new" title="Снять унаследованную переменную">Снять</button>
+        </div>
+        <section id="env-prelaunch" class="env-prelaunch" aria-labelledby="env-prelaunch-title" hidden>
+          <div class="env-head">
+            <strong id="env-prelaunch-title"></strong>
+            <span class="spacer"></span>
+            <button type="button" id="env-prelaunch-direnv" class="env-small" title="Подставить команду, которая загружает .envrc каталога сессии">direnv</button>
+          </div>
+          <textarea id="env-prelaunch-command" rows="2" spellcheck="false" autocomplete="off" placeholder=". ~/.config/provider.env" aria-labelledby="env-prelaunch-title" aria-describedby="env-prelaunch-hint"></textarea>
+          <p id="env-prelaunch-hint" class="hint">Выполняется в каталоге сессии, её переменные сильнее заданных выше. Действует на локальные сессии проекта при запуске, продолжении и перезапуске; пусто - ничего не выполняется.</p>
+        </section>
         <footer>
-          <button type="button" id="claude-token-clear">Удалить токен</button>
           <span class="spacer"></span>
-          <button type="button" id="claude-token-cancel">Закрыть</button>
-          <button type="button" id="claude-token-save" class="primary">Сохранить</button>
+          <button type="button" id="env-close">Закрыть</button>
         </footer>
       </form>
     </dialog>
 
-    <dialog id="host-disk-dialog" aria-labelledby="host-disk-dialog-title">
+    <dialog id="hosts-dialog" aria-labelledby="hosts-dialog-title">
       <form method="dialog">
-        <h2 id="host-disk-dialog-title">Место на хостах</h2>
-        <p id="host-disk-warning" class="dialog-error" hidden></p>
-        <label class="field">
-          <span>Хост</span>
-          <select id="host-disk-host"></select>
-        </label>
-        <p id="host-disk-summary" class="hint"></p>
-        <div class="host-disk-list">
-          <table id="host-disk-table">
-            <thead>
-              <tr><th></th><th>Сессия</th><th>Состояние</th><th>Ветка</th><th>Размер</th><th>Активность</th><th>Незапушенная работа</th></tr>
-            </thead>
-            <tbody></tbody>
-          </table>
+        <h2 id="hosts-dialog-title">Хосты</h2>
+        <p class="hint">Удалённые сессии Claude Code на серверах проекта по SSH.</p>
+        <div class="hosts-tabs" role="tablist">
+          <button type="button" id="hosts-tab-disk" class="side-tab" role="tab" aria-controls="hosts-disk">Место</button>
+          <button type="button" id="hosts-tab-login" class="side-tab" role="tab" aria-controls="hosts-login">Вход Claude</button>
         </div>
-        <p class="hint">Работающие сессии закрываются крестиком вкладки. Клоны с незапушенной работой удаляются только после второго подтверждения.</p>
-        <div id="host-disk-error" class="dialog-error" role="alert" hidden></div>
+        <section id="hosts-disk" role="tabpanel" aria-labelledby="hosts-tab-disk">
+          <p id="host-disk-none" class="hint" hidden>У выбранного проекта нет хостов: добавьте их в «Свойства проекта…».</p>
+          <div id="host-disk-content">
+            <p id="host-disk-warning" class="dialog-error" hidden></p>
+            <label class="field">
+              <span>Хост</span>
+              <select id="host-disk-host"></select>
+            </label>
+            <p id="host-disk-summary" class="hint"></p>
+            <div class="host-disk-list">
+              <table id="host-disk-table">
+                <thead>
+                  <tr><th></th><th>Сессия</th><th>Состояние</th><th>Ветка</th><th>Размер</th><th>Активность</th><th>Незапушенная работа</th></tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <p class="hint">Работающие сессии закрываются крестиком вкладки. Клоны с незапушенной работой удаляются только после второго подтверждения.</p>
+            <div id="host-disk-error" class="dialog-error" role="alert" hidden></div>
+            <div class="hosts-actions">
+              <button type="button" id="host-disk-refresh">Обновить</button>
+              <span class="spacer"></span>
+              <button type="button" id="host-disk-purge">Удалить отмеченные</button>
+            </div>
+          </div>
+        </section>
+        <section id="hosts-login" role="tabpanel" aria-labelledby="hosts-tab-login" hidden>
+          <p class="hint">
+            Удалённые агенты входят в Claude этим токеном, и <code>claude auth login</code> на хосте не нужен. Токен выдаёт
+            <code>claude setup-token</code> на этой машине. Cyborg передаёт его агенту в окружении процесса при запуске и пробуждении
+            сессии; на диск хоста токен не пишется.
+          </p>
+          <p id="claude-token-status" class="hint"></p>
+          <label class="field">
+            <span>Новый токен</span>
+            <input id="claude-token-value" type="password" autocomplete="off" spellcheck="false" />
+          </label>
+          <div id="claude-token-error" class="dialog-error" role="alert" hidden></div>
+          <div class="hosts-actions">
+            <button type="button" id="claude-token-clear">Удалить токен</button>
+            <span class="spacer"></span>
+            <button type="button" id="claude-token-save">Сохранить</button>
+          </div>
+        </section>
         <footer>
-          <button type="button" id="host-disk-refresh">Обновить</button>
           <span class="spacer"></span>
-          <button type="button" id="host-disk-close">Закрыть</button>
-          <button type="button" id="host-disk-purge" class="primary">Удалить отмеченные</button>
+          <button type="button" id="hosts-close">Закрыть</button>
         </footer>
       </form>
     </dialog>
@@ -189,17 +227,31 @@
       </form>
     </dialog>
 
+    <dialog id="passport-dialog" aria-labelledby="passport-title">
+      <form method="dialog">
+        <h2 id="passport-title">Паспорт проекта</h2>
+        <div id="passport-note" class="dialog-note" hidden></div>
+        <div id="passport-error" class="dialog-error" role="alert" hidden></div>
+        <div id="passport-body"></div>
+        <footer>
+          <span class="spacer"></span>
+          <button type="button" id="passport-close">Закрыть</button>
+        </footer>
+      </form>
+    </dialog>
+
     <dialog id="buttons-dialog" aria-labelledby="buttons-dialog-title">
       <form method="dialog">
         <h2 id="buttons-dialog-title">Кнопки</h2>
         <div class="commands-scopes" role="group" aria-label="Слой кнопок">
-          <button type="button" id="buttons-layer-global" class="search-toggle" aria-pressed="false">Все воркспейсы</button>
-          <button type="button" id="buttons-layer-workspace" class="search-toggle" aria-pressed="true">Этот воркспейс</button>
+          <button type="button" id="buttons-layer-global" class="search-toggle" aria-pressed="false">Все проекты</button>
+          <button type="button" id="buttons-layer-workspace" class="search-toggle" aria-pressed="true">Проект</button>
         </div>
         <p class="hint">
-          Встроенные кнопки, общие для всех воркспейсов (файлы <code>commands.json</code> и <code>prompts.json</code>) и кнопки этого воркспейса. Слой воркспейса
+          Встроенные кнопки, общие для всех проектов (файл <code>config.json</code> в каталоге данных Cyborg) и кнопки проекта (файл <code>.cyborg/project.json</code> главного репозитория, его коммитите вы сами). Слой проекта
           меняет у нижней кнопки только отдельные поля: остальные берутся снизу, и правка снизу доходит сюда. Сочетание клавиш у верхней кнопки забирается у
-          нижней без ошибки. Кнопки запуска сессий (MR, задачи, Jira) правятся только во всех воркспейсах.
+          нижней без ошибки. Кнопки запуска сессий (MR, задачи, Jira) правятся только во всех проектах. Пункты дерева и консольные команды лежат в том же файле
+          слоя (раздел <code>actions</code>); консольная команда запускается без вопроса, только когда её текст одобрен.
         </p>
         <div class="buttons-body">
           <div id="buttons-list"></div>
@@ -208,6 +260,7 @@
         <div id="buttons-problems" class="dialog-note" hidden></div>
         <div id="buttons-error" class="dialog-error" role="alert" hidden></div>
         <footer>
+          <span id="buttons-approve-count" class="buttons-approve-count" role="status" hidden></span>
           <span class="spacer"></span>
           <button type="button" id="buttons-cancel">Закрыть</button>
           <button type="button" id="buttons-save" class="primary">Сохранить</button>

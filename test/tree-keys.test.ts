@@ -17,58 +17,36 @@ const rows: KeyRow[] = [
 
 const act = (key: string, index: number) => treeKeyAction(key, rows, index);
 
+type Step = [key: string, row: number, kind: 'focus' | 'click' | 'none', index?: number];
+const steps = (cases: [name: string, ...Step[]][]) => {
+  for (const [name, ...list] of cases) {
+    it(name, () => {
+      for (const [key, row, kind, index] of list) assert.deepEqual(act(key, row), index === undefined ? { kind } : { kind, index }, `${key} на строке ${row}`);
+    });
+  }
+};
+
 describe('treeKeyAction: ArrowDown/ArrowUp/Home/End', () => {
-  it('стрелки идут на соседнюю видимую строку, включая смену корня', () => {
-    assert.deepEqual(act('ArrowDown', 0), { kind: 'focus', index: 1 });
-    assert.deepEqual(act('ArrowDown', 5), { kind: 'focus', index: 6 });
-    assert.deepEqual(act('ArrowUp', 6), { kind: 'focus', index: 5 });
-    assert.deepEqual(act('ArrowUp', 3), { kind: 'focus', index: 2 });
-  });
-
-  it('без круга: на краях ничего не происходит, но клавиша перехвачена', () => {
-    assert.deepEqual(act('ArrowUp', 0), { kind: 'none' });
-    assert.deepEqual(act('ArrowDown', 6), { kind: 'none' });
-  });
-
-  it('Home и End - первая и последняя строка; на ней самой ничего', () => {
-    assert.deepEqual(act('Home', 3), { kind: 'focus', index: 0 });
-    assert.deepEqual(act('End', 3), { kind: 'focus', index: 6 });
-    assert.deepEqual(act('Home', 0), { kind: 'none' });
-    assert.deepEqual(act('End', 6), { kind: 'none' });
-  });
+  steps([
+    ['стрелки идут на соседнюю видимую строку, включая смену корня', ['ArrowDown', 0, 'focus', 1], ['ArrowDown', 5, 'focus', 6], ['ArrowUp', 6, 'focus', 5], ['ArrowUp', 3, 'focus', 2]],
+    ['без круга: на краях ничего не происходит, но клавиша перехвачена', ['ArrowUp', 0, 'none'], ['ArrowDown', 6, 'none']],
+    ['Home и End - первая и последняя строка; на ней самой ничего', ['Home', 3, 'focus', 0], ['End', 3, 'focus', 6], ['Home', 0, 'none'], ['End', 6, 'none']],
+  ]);
 });
 
 describe('treeKeyAction: ArrowRight/ArrowLeft', () => {
-  it('ArrowRight на свёрнутом каталоге и корне раскрывает (клик)', () => {
-    assert.deepEqual(act('ArrowRight', 4), { kind: 'click', index: 4 });
-    assert.deepEqual(act('ArrowRight', 6), { kind: 'click', index: 6 });
-  });
-
-  it('ArrowRight на раскрытом переходит к первому потомку', () => {
-    assert.deepEqual(act('ArrowRight', 0), { kind: 'focus', index: 1 });
-    assert.deepEqual(act('ArrowRight', 1), { kind: 'focus', index: 2 });
-  });
+  steps([
+    ['ArrowRight на свёрнутом каталоге и корне раскрывает (клик)', ['ArrowRight', 4, 'click', 4], ['ArrowRight', 6, 'click', 6]],
+    ['ArrowRight на раскрытом переходит к первому потомку', ['ArrowRight', 0, 'focus', 1], ['ArrowRight', 1, 'focus', 2]],
+    ['ArrowLeft на раскрытом сворачивает (клик)', ['ArrowLeft', 1, 'click', 1], ['ArrowLeft', 0, 'click', 0]],
+    ['ArrowLeft на файле и свёрнутом каталоге переходит к родителю; у свёрнутого корня ничего', ['ArrowLeft', 3, 'focus', 1], ['ArrowLeft', 5, 'focus', 0], ['ArrowLeft', 4, 'focus', 0], ['ArrowLeft', 6, 'none']],
+    ['ArrowLeft на раскрытом пустом каталоге сворачивает, а не уходит к родителю', ['ArrowLeft', 2, 'click', 2]],
+  ]);
 
   it('ArrowRight на раскрытом пустом каталоге и на файле ничего не делает (следующая строка не потомок)', () => {
     assert.deepEqual(act('ArrowRight', 2), { kind: 'none' });
     assert.deepEqual(act('ArrowRight', 3), { kind: 'none' });
     assert.deepEqual(treeKeyAction('ArrowRight', [dir(1, true)], 0), { kind: 'none' });
-  });
-
-  it('ArrowLeft на раскрытом сворачивает (клик)', () => {
-    assert.deepEqual(act('ArrowLeft', 1), { kind: 'click', index: 1 });
-    assert.deepEqual(act('ArrowLeft', 0), { kind: 'click', index: 0 });
-  });
-
-  it('ArrowLeft на файле и свёрнутом каталоге переходит к родителю; у свёрнутого корня ничего', () => {
-    assert.deepEqual(act('ArrowLeft', 3), { kind: 'focus', index: 1 });
-    assert.deepEqual(act('ArrowLeft', 5), { kind: 'focus', index: 0 });
-    assert.deepEqual(act('ArrowLeft', 4), { kind: 'focus', index: 0 });
-    assert.deepEqual(act('ArrowLeft', 6), { kind: 'none' });
-  });
-
-  it('ArrowLeft на раскрытом пустом каталоге сворачивает, а не уходит к родителю', () => {
-    assert.deepEqual(act('ArrowLeft', 2), { kind: 'click', index: 2 });
   });
 });
 

@@ -29,6 +29,11 @@ const seedBar = [
   { label: 'Приберись', text: 'приберись', submit: true, hotkey: 'F4', description: 'Фраза «приберись»: убрать за собой, например слитые ветки.' },
 ];
 writeFileSync(join(userData, 'commands.json'), JSON.stringify(seedBar));
+// После первой записи слой проекта лежит в .cyborg/project.json репозитория, настройки машины - в userData/config.json.
+const projectFile = join(repo, '.cyborg', 'project.json');
+const configFile = join(userData, 'config.json');
+const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
+const editJson = (file, change) => writeFileSync(file, JSON.stringify(change(readJson(file))));
 
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=smoke', '-c', 'user.email=smoke@example.com', '-C', cwd, ...args], { stdio: 'pipe' });
 git(repo, 'init', '-q', '-b', 'main');
@@ -117,6 +122,20 @@ async function main() {
   };
   const wheelUp = (modifiers) => send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 600, y: 400, deltaX: 0, deltaY: -100, modifiers });
   const text = (selector) => ev(`document.querySelector(${JSON.stringify(selector)})?.innerText ?? ''`);
+  // На невысоком окне (раннер macOS) длинный ARGS подставного claude уносит первые строки за верх: смотрим и начало вывода.
+  const terminalText = async () => {
+    const shown = () => ev('(() => { const e = [...document.querySelectorAll(".xterm-rows")].find((x) => x.offsetParent); return e ? e.innerText : ""; })()');
+    const visible = await shown();
+    const box = await ev('(() => { const e = [...document.querySelectorAll(".xterm-screen")].find((x) => x.offsetParent); if (!e) return null; const r = e.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()');
+    if (!box) return visible;
+    const wheel = (deltaY) => send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: box.x, y: box.y, deltaX: 0, deltaY });
+    await wheel(-100000);
+    await sleep(150);
+    const top = await shown();
+    await wheel(100000);
+    await sleep(150);
+    return `${top}\n${visible}`;
+  };
   const tabs = () => ev('document.querySelectorAll("#session-list > *").length');
   const fontSize = () => ev('localStorage.getItem("cyborg.fontSize")');
 
@@ -295,8 +314,25 @@ async function main() {
   assert.equal(await tabs(), 0, 'чужой модификатор открыл сессию');
   await combo(commandModifier | SHIFT, 'N', 'KeyN', 78);
   await waitFor('вкладка сессии', async () => (await tabs()) === 1);
-  await waitFor('вывод подставного claude в терминале', async () => /fake-claude ready/.test(await text('.xterm-rows')));
+  await waitFor('вывод подставного claude в терминале', async () => /fake-claude ready/.test(await terminalText()));
   log('новая сессия по клавише своей системы, pty и терминал');
+
+  // На невысоком окне (раннер macOS) строка fake-claude ready уходит за верх: выделяется любая видимая непустая.
+  const readyRow = await ev(`(() => { const r = [...document.querySelectorAll('.xterm-rows > div')].find((d) => d.offsetParent && d.textContent.trim().length > 4); if (!r) return null; const b = r.getBoundingClientRect(); return { x: Math.round(b.left + 2), y: Math.round(b.top + b.height / 2), text: r.textContent }; })()`);
+  assert.ok(readyRow, 'в терминале нет видимой непустой строки');
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: readyRow.x, y: readyRow.y, button: 'left', buttons: 1, clickCount: 1 });
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: readyRow.x + 160, y: readyRow.y, button: 'left', buttons: 1 });
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: readyRow.x + 160, y: readyRow.y, button: 'left', buttons: 0, clickCount: 1 });
+  const shiftKey = { key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16 };
+  await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...shiftKey, modifiers: SHIFT });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', ...shiftKey, modifiers: 0 });
+  const side = () => ev(`(() => { const d = [...document.querySelectorAll('.side-dialog')].find((x) => !x.hidden); return d ? { fragment: d.querySelector('.side-fragment').textContent, answer: d.querySelector('.side-answer')?.textContent ?? '', focus: d.contains(document.activeElement) } : null; })()`);
+  const asked = await waitFor('окно вопроса по выделенному', async () => ((await side())?.answer.includes('cyborg-ask') ? side() : null));
+  assert.ok(asked.fragment.trim().length > 0 && readyRow.text.includes(asked.fragment.trim().slice(0, 4)), `фрагмент окна: ${asked.fragment}`);
+  assert.equal(asked.focus, true, 'фокус не в окне вопроса');
+  await combo(0, 'Escape', 'Escape', 27);
+  await waitFor('Esc закрыл окно вопроса и вернул фокус терминалу', async () => (await side()) === null && (await ev('document.activeElement?.classList.contains("xterm-helper-textarea")')));
+  log('выделение и отдельный Shift: окно вопроса по сессии, без мода cyborg-ask - понятный отказ, Esc возвращает в терминал');
 
   await ev(`window.cyborg.input(1, 'cd ${worktree}\\r')`);
   await waitFor('переход дерева в worktree по событию хука', async () => (await text('#tree-meta')).includes(worktree));
@@ -450,10 +486,11 @@ async function main() {
   await ev('document.querySelector("#buttons-save").click()');
   await waitFor('окно закрыто сохранением', async () => !(await winOpen()));
   await waitFor('кнопки из воркспейса на полосе без перезапуска, общие переставлены', async () => (await barButtons()).join() === 'Приберись,Сливай,Сделай PR,Мердж,Ветка,Задача,PR,Предложи,Спроси,Вставка');
-  const stored = JSON.parse(readFileSync(legacyFile, 'utf8'));
-  assert.equal(stored.commands.length, 8, 'кнопки не легли в файл воркспейса');
+  const stored = readJson(projectFile);
+  assert.equal(stored.commands.length, 8, 'кнопки не легли в файл проекта');
   assert.deepEqual(stored.commands.slice(0, 2), [{ label: 'Приберись' }, { label: 'Сливай' }], 'перестановка общих не записана местами');
-  assert.equal(stored.projects.length, 2, 'запись кнопок затёрла проекты');
+  assert.equal(readJson(legacyFile).projects.length, 2, 'запись кнопок затёрла проекты');
+  assert.equal(readJson(legacyFile).commands, undefined, 'слой проекта лёг в файл воркспейса');
 
   await barButton('Ветка');
   await waitFor('{branch} подставлена веткой сессии', async () => (await squeezed()).includes('got:[веткаmain]'));
@@ -492,7 +529,7 @@ async function main() {
   assert.ok(!(await squeezed()).includes('got:[безввода]'), 'кнопка без submit нажала Enter');
 
   // Файл правят снаружи (другим редактором): полоса подхватывает его при возврате фокуса окну.
-  writeFileSync(legacyFile, JSON.stringify({ ...stored, commands: [...stored.commands, { label: 'Внешняя', text: 'снаружи', submit: true }] }));
+  editJson(projectFile, (file) => ({ ...file, commands: [...file.commands, { label: 'Внешняя', text: 'снаружи', submit: true }] }));
   await ev('window.dispatchEvent(new Event("focus"))');
   await waitFor('правка файла снаружи подхвачена', async () => (await barButtons()).includes('Внешняя'));
 
@@ -505,8 +542,9 @@ async function main() {
   await ev('document.querySelector("#buttons-save").click()');
   await waitFor('окно закрыто сохранением общего слоя', async () => !(await winOpen()));
   await waitFor('новая общая кнопка после прежних общих и перед кнопками воркспейса', async () => (await barButtons()).join().startsWith('Приберись,Сливай,Сделай PR,Мердж,Общая,Ветка'));
-  assert.deepEqual(JSON.parse(readFileSync(join(userData, 'commands.json'), 'utf8')).slice(-1), [{ label: 'Общая', text: 'для всех', submit: true }], 'общий слой не лёг в userData');
-  assert.ok(!JSON.parse(readFileSync(legacyFile, 'utf8')).commands.some((b) => b.label === 'Общая'), 'общая кнопка попала в файл воркспейса');
+  assert.deepEqual(readJson(configFile).commands.slice(-1), [{ label: 'Общая', text: 'для всех', submit: true }], 'общий слой не лёг в config.json');
+  assert.equal(readJson(join(userData, 'commands.json')).length, seedBar.length, 'прежний commands.json тронут записью');
+  assert.ok(!readJson(projectFile).commands.some((b) => b.label === 'Общая'), 'общая кнопка попала в файл проекта');
   log('кнопки-команды: общий набор, правка в окне «Кнопки», подстановки, сочетание, вставка без Enter, правка файла снаружи, предложенные моделью, общий слой');
 
   // Правила по полям через окно и меню полосы: выключение, замена, захват сочетания, ✦ в кнопку, кнопка от сессии.
@@ -514,7 +552,7 @@ async function main() {
   const barMenu = (label) => ev(`[...document.querySelectorAll(".workspace-pane.active .command-button")].find((b) => b.firstChild.textContent === ${JSON.stringify(label)}).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))`);
   const menuItems = () => ev('[...document.querySelectorAll("#repo-menu .menu-item")].map((i) => i.textContent)');
   const menuClick = (label) => ev(`[...document.querySelectorAll("#repo-menu .menu-item")].find((i) => i.textContent.startsWith(${JSON.stringify(label)})).click()`);
-  const wsCommands = () => JSON.parse(readFileSync(legacyFile, 'utf8')).commands;
+  const wsCommands = () => readJson(projectFile).commands;
   const winOpenOn = async () => {
     await clickMenu(mainEv, 'Кнопки…');
     await waitFor('окно «Кнопки» открыто', winOpen);
@@ -527,7 +565,7 @@ async function main() {
   };
   await barMenu('Мердж');
   await waitFor('меню кнопки полосы', async () => (await menuItems()).length >= 2);
-  assert.deepEqual(await menuItems(), ['Изменить «Мердж»…', 'Выключить в этом воркспейсе']);
+  assert.deepEqual(await menuItems(), ['Изменить «Мердж»…', 'Выключить в этом проекте']);
   const menuBox = await ev('(() => { const r = document.querySelector("#repo-menu").getBoundingClientRect(); return { top: r.top, bottom: r.bottom, h: innerHeight }; })()');
   assert.ok(menuBox.top >= 0 && menuBox.bottom <= menuBox.h, `меню кнопки полосы вышло за окно: ${JSON.stringify(menuBox)}`);
   await menuClick('Выключить');
@@ -629,15 +667,14 @@ async function main() {
   await waitFor('сочетание вернулось', async () => /F2/.test(await barTitle('Сделай PR')));
 
   // Файл слоя правят снаружи при открытом окне: нижний слой подхватывается без переоткрытия, негодная запись остаётся открытой в форме при правке подписи.
-  const wsBefore = readFileSync(legacyFile, 'utf8');
-  const globalFile = join(userData, 'commands.json');
-  const globalBefore = readFileSync(globalFile, 'utf8');
+  const wsBefore = readFileSync(projectFile, 'utf8');
+  const globalBefore = readFileSync(configFile, 'utf8');
   await winOpenOn();
-  writeFileSync(globalFile, JSON.stringify([...JSON.parse(globalBefore), { label: 'Снаружи', text: 'снаружи', submit: true }]));
+  editJson(configFile, (file) => ({ ...file, commands: [...file.commands, { label: 'Снаружи', text: 'снаружи', submit: true }] }));
   await ev('window.dispatchEvent(new Event("focus"))');
   await waitFor('общая кнопка снаружи появилась в окне на слое воркспейса', async () => (await winRows()).includes('Снаружи'));
   const wsJson = JSON.parse(wsBefore);
-  writeFileSync(legacyFile, JSON.stringify({ ...wsJson, commands: [...wsJson.commands, { label: 'X', text: '' }] }));
+  writeFileSync(projectFile, JSON.stringify({ ...wsJson, commands: [...wsJson.commands, { label: 'X', text: '' }] }));
   await ev('window.dispatchEvent(new Event("focus"))');
   await waitFor('негодная запись видна в окне', async () => (await winRows()).includes('X'));
   await winPick('X');
@@ -645,8 +682,8 @@ async function main() {
   assert.match(await text('#buttons-form'), /Удалить запись/, 'форма негодной записи закрылась при правке подписи');
   await ev('window.confirm = () => true; document.querySelector("#buttons-cancel").click()');
   await waitFor('окно закрыто', async () => !(await winOpen()));
-  writeFileSync(legacyFile, wsBefore);
-  writeFileSync(globalFile, globalBefore);
+  writeFileSync(projectFile, wsBefore);
+  writeFileSync(configFile, globalBefore);
   await ev('window.dispatchEvent(new Event("focus"))');
   log('кнопки: выключение из меню полосы и окна, замена с сочетанием, захват и возврат сочетания, ✦ в кнопку, кнопка от сессии с уведомлением и отменой, внешняя правка при открытом окне');
 
@@ -671,11 +708,11 @@ async function main() {
   assert.ok(await winOpen(), 'окно закрылось при ошибке');
   await winField('Промпт', 'Смоук-промпт {jira_key}');
   await winField('Описание', 'для проверки');
-  await winAdd(3, 'Объясни', 'Объясни {jira_key}', false);
+  // Группа «Дерево» (фича 22) стоит второй, за полосой: Jira - пятая группа, а не четвёртая.
+  await winAdd(4, 'Объясни', 'Объясни {jira_key}', false);
   await ev('document.querySelector("#buttons-save").click()');
   await waitFor('окно закрыто сохранением промптов', async () => !(await winOpen()));
-  const promptsFile = join(userData, 'prompts.json');
-  const afterSave = JSON.parse(readFileSync(promptsFile, 'utf8'));
+  const afterSave = readJson(configFile).prompts;
   assert.equal(afterSave['jira.start'].text, 'Смоук-промпт {jira_key}', 'промпт не лёг в общий файл промптов');
   assert.deepEqual(afterSave.buttons, [{ place: 'jira', label: 'Объясни', text: 'Объясни {jira_key}' }], 'своя кнопка запуска не легла в prompts.json');
   assert.deepEqual(JSON.parse(readFileSync(legacyFile, 'utf8')), beforePrompts, 'запись промптов тронула файл воркспейса');
@@ -684,12 +721,91 @@ async function main() {
   await waitFor('сессия по своей кнопке получила её промпт', async () => readFileSync(fakeArgsLog, 'utf8').includes('Объясни SMK-5'));
   await ev(`window.cyborg.kill(${idOwn}); 1`);
   // Негодная запись, правленная руками, не заменяется встроенной молча: сессия не стартует и называет причину.
-  writeFileSync(promptsFile, JSON.stringify({ 'jira.start': { text: '-p {jira_key}' } }));
+  editJson(configFile, (file) => ({ ...file, prompts: { 'jira.start': { text: '-p {jira_key}' } } }));
   const refused = await ev(`window.cyborg.createSession("p1", ${JSON.stringify(repo)}, [], { jira: { key: "SMK-4" } }).then(() => "стартовала", (error) => String(error))`);
   assert.match(refused, /text не может начинаться с «-»/, 'негодный промпт из файла не назван');
   assert.ok(!readFileSync(fakeArgsLog, 'utf8').includes('SMK-4'), 'сессия с негодным промптом стартовала');
-  writeFileSync(promptsFile, JSON.stringify(afterSave));
+  editJson(configFile, (file) => ({ ...file, prompts: afterSave }));
   log('промпты кнопок: окно «Кнопки», проверка, правка доходит до сессии, негодный промпт не стартует молча');
+
+  // Фича 22: меню строки дерева (Shift+F10 и канал), фоновая консольная команда с согласием, итог в уведомлении, группа «Дерево» в окне «Кнопки», число фоновых команд в вопросе выхода.
+  editJson(configFile, (file) => ({
+    ...file,
+    actions: {
+      version: 1,
+      entries: [
+        { place: 'tree', label: 'Смоук-фон', kind: 'console', mode: 'background', text: 'echo smoke-{name}', applies: 'file' },
+        { place: 'tree', label: 'Смоук-сон', kind: 'console', mode: 'background', text: 'sleep 30; echo {name}', applies: 'any' },
+      ],
+    },
+  }));
+  await ev('window.dispatchEvent(new Event("focus")); 1');
+  // Системное меню и окно согласия в xvfb не кликнуть: popup и showMessageBox подменены, их содержимое записывается.
+  await mainEv(`(() => {
+    const { Menu, dialog } = process.mainModule.require('electron');
+    globalThis.__smoke = { menus: [], consents: [], pick: 'Смоук-фон', popup: Menu.prototype.popup, box: dialog.showMessageBox, boxSync: dialog.showMessageBoxSync };
+    Menu.prototype.popup = function (opts) {
+      globalThis.__smoke.menus.push(this.items.map((i) => ({ label: i.label, enabled: i.enabled })));
+      const pick = this.items.find((i) => i.label.startsWith(globalThis.__smoke.pick));
+      setTimeout(() => { if (pick) pick.click(); opts?.callback?.(); }, 10);
+    };
+    dialog.showMessageBox = async (w, o) => { const opts = o ?? w; globalThis.__smoke.consents.push({ message: opts.message, detail: opts.detail, buttons: opts.buttons, cancelId: opts.cancelId }); return { response: 1, checkboxChecked: false }; };
+    return 1;
+  })()`);
+  const rowSelector = '#tree [role="treeitem"][data-key$="\\1 a.txt"]';
+  const treeKeys = () => ev('[...document.querySelectorAll("#tree [role=treeitem]")].map((r) => r.dataset.key)');
+  await waitFor('строка a.txt в дереве', async () => ev(`!!document.querySelector(${JSON.stringify(rowSelector)})`)).catch(async (error) => {
+    throw new Error(`${error.message}; строки: ${JSON.stringify(await treeKeys())}`);
+  });
+  await ev(`document.querySelector(${JSON.stringify(rowSelector)}).focus(); 1`);
+  await combo(SHIFT, 'F10', 'F10', 121);
+  await waitFor('меню строки открыто по Shift+F10', async () => (await mainEv('globalThis.__smoke.menus.length')) > 0);
+  const menuLabels = await mainEv('globalThis.__smoke.menus[0].map((i) => i.label)');
+  assert.ok(menuLabels.some((l) => l.startsWith('Смоук-фон')), `в меню строки нет действия: ${menuLabels.join(' | ')}`);
+  await waitFor('окно согласия на неодобренную команду', async () => (await mainEv('globalThis.__smoke.consents.length')) > 0);
+  const consent = await mainEv('globalThis.__smoke.consents[0]');
+  assert.equal(consent.message, 'Выполнить команду?');
+  assert.deepEqual(consent.buttons, ['Отмена', 'Выполнить']);
+  assert.match(consent.detail, /Будет выполнено: echo smoke-/);
+  const jobsText = () => text('#action-jobs');
+  await waitFor('уведомление фоновой команды с итогом', async () => /Смоук-фон: код выхода 0/.test(await jobsText()) && /smoke-a\.txt/.test(await jobsText()));
+  assert.ok(existsSync(join(userData, 'action-approvals.json')), 'одобрение не записано в action-approvals.json');
+  // Канал без клавиатуры: actions:menu отдаёт выбранную подпись, повтор одобренной команды идёт без окна согласия.
+  const row = { root: repo, rel: 'a.txt', kind: 'file' };
+  assert.equal(await ev(`window.cyborg.actionMenu({ row: ${JSON.stringify(row)}, projectId: 'p1' })`), 'Смоук-фон');
+  for (const id of await ev('window.cyborg.actionJobs().then((l) => l.filter((j) => j.state === "done").map((j) => j.id))')) await ev(`window.cyborg.closeAction(${id})`);
+  const rerun = await ev(`window.cyborg.runAction({ place: 'tree', label: 'Смоук-фон', row: ${JSON.stringify(row)}, projectId: 'p1' })`);
+  assert.equal(rerun.started, 'job', `повтор одобренной команды не запущен: ${JSON.stringify(rerun)}`);
+  assert.equal(await mainEv('globalThis.__smoke.consents.length'), 1, 'одобренная команда снова спросила согласие');
+  await waitFor('повтор завершился', async () => (await ev('window.cyborg.actionJobs().then((l) => l.filter((j) => j.state === "running").length)')) === 0);
+  // ST-22005 AC-8: две идущие фоновые команды названы числом в вопросе выхода; «Отмена» оставляет Cyborg работать.
+  const sleepRun = (r) => ev(`window.cyborg.runAction({ place: 'tree', label: 'Смоук-сон', row: ${JSON.stringify(r)}, projectId: 'p1' })`);
+  assert.equal((await sleepRun(row)).started, 'job');
+  assert.equal((await sleepRun({ root: repo, rel: '.', kind: 'root' })).started, 'job');
+  await waitFor('две фоновые команды идут', async () => (await ev('window.cyborg.actionJobs().then((l) => l.filter((j) => j.state === "running").length)')) === 2);
+  const quitAsked = await mainEv(`(() => {
+    const { Menu, dialog } = process.mainModule.require('electron');
+    let asked = null;
+    dialog.showMessageBoxSync = (w, o) => { asked = (o ?? w).message; return 1; };
+    const quit = Menu.getApplicationMenu().items.flatMap((i) => i.submenu?.items ?? []).find((i) => i.label === 'Выход' || i.label === 'Завершить Cyborg');
+    quit.click();
+    dialog.showMessageBoxSync = globalThis.__smoke.boxSync;
+    return asked;
+  })()`);
+  assert.match(quitAsked ?? '', /Фоновых команд: 2/, `вопрос выхода не назвал число фоновых команд: ${quitAsked}`);
+  for (const id of await ev('window.cyborg.actionJobs().then((l) => l.filter((j) => j.state === "running").map((j) => j.id))')) await ev(`window.cyborg.stopAction(${id})`);
+  await waitFor('фоновые команды остановлены', async () => (await ev('window.cyborg.actionJobs().then((l) => l.filter((j) => j.state === "running").length)')) === 0);
+  await waitFor('уведомление «остановлено»', async () => /Смоук-сон: остановлено/.test(await jobsText()));
+  for (const id of await ev('window.cyborg.actionJobs().then((l) => l.map((j) => j.id))')) await ev(`window.cyborg.closeAction(${id})`);
+  // Окно «Кнопки»: группа «Дерево» со встроенными пунктами и записями слоя.
+  await clickMenu(mainEv, 'Кнопки…');
+  await waitFor('окно «Кнопки» открыто', winOpen);
+  await ev('document.querySelector("#buttons-layer-global").click()');
+  await waitFor('группа «Дерево» в окне «Кнопки»', async () => /Дерево/.test(await text('#buttons-list')) && (await winRows()).some((l) => l.startsWith('Смоук-фон')));
+  await ev('document.querySelector("#buttons-cancel").click()');
+  await waitFor('окно «Кнопки» закрыто', async () => !(await winOpen()));
+  await mainEv(`(() => { const { Menu, dialog } = process.mainModule.require('electron'); Menu.prototype.popup = globalThis.__smoke.popup; dialog.showMessageBox = globalThis.__smoke.box; return 1; })()`);
+  log('действия дерева: меню строки по Shift+F10 и каналу, согласие и одобрение, фоновая команда с итогом, число фоновых команд в вопросе выхода, группа «Дерево» в окне «Кнопки»');
 
   // Глобальный CLAUDE.md правится из меню: текст файла в Monaco, сохранение пишет его в каталог настроек Claude, чужая правка не затирается.
   const claudeMdFile = join(claudeHome, 'CLAUDE.md');
@@ -742,6 +858,104 @@ async function main() {
   await waitFor('сброс размера шрифта на 13', async () => (await fontSize()) === '13');
   log('размер шрифта: колесо и сброс клавишей своей системы');
 
+  // Окружение: значение выражения из хранилища секретов видно новой сессии, прежние вкладки помечены устаревшими.
+  mkdirSync(join(base, 'pass', 'smoke'), { recursive: true });
+  writeFileSync(join(base, 'pass', 'smoke', 'token'), 'smoke-secret\n');
+  const staleBefore = await ev('document.querySelectorAll("#session-list .env-stale").length');
+  assert.equal(staleBefore, 0, 'вкладка помечена устаревшей до смены окружения');
+  assert.equal(await clickMenu(mainEv, 'Окружение…'), true, '«Окружение…» недоступно');
+  await waitFor('окно «Окружение» открыто', async () => (await ev('document.querySelector("#env-dialog").open')) === true);
+  await ev('(() => { document.querySelector("#env-new-name").value = "SMOKE_ENV"; document.querySelector("#env-add").click(); })()');
+  await waitFor('переменная появилась в окне', async () => /SMOKE_ENV/.test(await text('#env-body')));
+  const envView = await ev('window.cyborg.envSave([{ name: "SMOKE_ENV", candidates: [{ kind: "literal", value: "smoke-value" }, { kind: "expr", command: "pass show smoke/token" }] }])');
+  const exprId = envView.vars[0].candidates[1].id;
+  assert.deepEqual(await ev(`window.cyborg.envSelect("SMOKE_ENV", ${JSON.stringify(exprId)})`), { ok: true });
+  assert.equal(await ev('window.cyborg.envReveal("SMOKE_ENV")'), 'smoke-secret', 'значение выражения не вычислено');
+  assert.ok(!readFileSync(join(userData, 'env-vars.json'), 'utf8').includes('smoke-secret'), 'значение выражения попало на диск');
+  await waitFor('прежняя вкладка помечена устаревшей', async () => (await ev('document.querySelectorAll("#session-list .env-stale").length')) >= 1);
+  await ev('document.querySelector("#env-close").click()');
+  const envOpen = () => ev('document.querySelector("#env-dialog").open');
+  await waitFor('окно «Окружение» закрыто', async () => (await envOpen()) === false);
+  // Ускоритель меню CDP-нажатием не сработать: проверяем, что он назначен, и открываем тем же пунктом.
+  assert.equal(await mainEv(`process.mainModule.require('electron').Menu.getApplicationMenu().items.find((i) => i.label === 'Воркспейс').submenu.items.find((i) => i.label === 'Окружение…').accelerator`), 'CmdOrCtrl+Shift+E', 'у «Окружение…» нет сочетания');
+  assert.equal(await clickMenu(mainEv, 'Окружение…'), true, '«Окружение…» недоступно');
+  await waitFor('окно «Окружение» повторно из меню', async () => (await envOpen()) === true);
+  assert.equal(await ev('document.querySelectorAll("#env-body .env-var[data-name=SMOKE_ENV]").length'), 1, 'при открытии нет карточки переменной из файла');
+  const revealButton = 'document.querySelector("#env-body .env-var[data-name=SMOKE_ENV] button[aria-label=\\"Показать значение\\"]")';
+  await waitFor('кнопка «Показать значение»', async () => (await ev(`!!${revealButton}`)) === true);
+  await ev(`${revealButton}.click()`);
+  await waitFor('значение раскрыто', async () => /smoke-secret/.test(await text('#env-body .env-value')));
+  await ev('document.querySelector("#env-close").click()');
+  await waitFor('окно «Окружение» закрыто снова', async () => (await envOpen()) === false);
+  await ev('(async () => { const view = await window.cyborg.envView(); await window.cyborg.envSave([...view.vars.map((v) => ({ name: v.name, candidates: v.candidates })), { name: "SMOKE_ENV2", candidates: [] }]); })()');
+  // На macOS ускорители меню ловит NSMenu, а sendInputEvent идёт мимо него: там проверено назначение сочетания выше.
+  if (!mac) {
+    await mainEv(`(() => { const w = process.mainModule.require('electron').BrowserWindow.getAllWindows()[0]; const modifiers = [${mac ? "'meta'" : "'control'"}, 'shift']; w.webContents.sendInputEvent({ type: 'rawKeyDown', keyCode: 'E', modifiers }); w.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'E', modifiers }); })()`);
+    await waitFor('окно «Окружение» по сочетанию клавиш', async () => (await envOpen()) === true);
+    await ev('document.querySelector("#env-close").click()');
+    await waitFor('окно «Окружение» закрыто после сочетания', async () => (await envOpen()) === false);
+  }
+  assert.equal(await clickMenu(mainEv, 'Окружение…'), true, '«Окружение…» недоступно');
+  await waitFor('окно «Окружение» из меню после правки при закрытом окне', async () => (await envOpen()) === true);
+  assert.equal(await ev('document.querySelectorAll("#env-body .env-var[data-name=SMOKE_ENV]").length'), 1, 'нет карточки переменной');
+  assert.equal(await ev('document.querySelectorAll("#env-body .env-var[data-name=SMOKE_ENV2]").length'), 1, 'переменная, добавленная при закрытом окне, не показана при открытии');
+  assert.equal(await ev('document.querySelectorAll("#env-body .env-value").length'), 0, 'раскрытое значение пережило закрытие окна');
+  assert.equal(await ev('document.querySelectorAll("#env-body .env-var[data-name=SMOKE_ENV] input[type=radio]").length'), 2, 'у кандидатов переменной нет отметок выбора');
+  await ev('document.querySelector("#env-body .env-var[data-name=SMOKE_ENV] input[type=radio]").click()');
+  await waitFor('отметка выбрала литерал', async () => (await ev('window.cyborg.envReveal("SMOKE_ENV")')) === 'smoke-value');
+  // Смена выбора прячет раскрытое значение; у литерала показа нет - он виден в поле.
+  await waitFor('раскрытое значение убрано сменой выбора', async () => (await ev('document.querySelectorAll("#env-body .env-value").length')) === 0);
+  assert.equal(await ev(`!!${revealButton}`), false, 'у литерала есть показ значения');
+  await ev('(() => { const f = document.querySelector("#env-body .env-var[data-name=SMOKE_ENV] input[aria-label=\\"Значение SMOKE_ENV\\"]"); f.value = "smoke-value-2"; f.dispatchEvent(new Event("change")); })()');
+  await waitFor('правка литерала дошла до процессов', async () => (await ev('window.cyborg.envReveal("SMOKE_ENV")')) === 'smoke-value-2');
+  await ev('[...document.querySelectorAll("#env-body .env-var[data-name=SMOKE_ENV] button")].find((b) => b.textContent === "+ значение").click()');
+  await waitFor('строка нового значения', async () => (await ev('!!document.querySelector("#env-body .env-var[data-name=SMOKE_ENV] .env-add input")')) === true);
+  await ev('(() => { const f = document.querySelector("#env-body .env-var[data-name=SMOKE_ENV] .env-add input"); f.value = "smoke-value-3"; f.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()');
+  await waitFor('«+ значение» добавило кандидата', async () => (await ev('document.querySelectorAll("#env-body .env-var[data-name=SMOKE_ENV] input[type=radio]").length')) === 3);
+  await ev('(async () => { const view = await window.cyborg.envView(); await window.cyborg.envSelect("SMOKE_ENV", view.vars[0].candidates[1].id); })()');
+  const prelaunchField = 'document.querySelector("#env-prelaunch-command")';
+  assert.equal(await ev('document.querySelector("#env-prelaunch").hidden'), false, 'у выбранного проекта нет команды перед запуском');
+  await ev('document.querySelector("#env-prelaunch-direnv").click()');
+  await waitFor('кнопка direnv подставила команду', async () => /direnv export/.test(await ev(`${prelaunchField}.value`)));
+  await ev(`(() => { const f = ${prelaunchField}; f.value = 'export SMOKE_PRE="pre-$SMOKE_ENV"'; f.dispatchEvent(new Event("change")); })()`);
+  await waitFor('команда перед запуском сохранена', async () => existsSync(join(userData, 'session-prelaunch.json')) && readFileSync(join(userData, 'session-prelaunch.json'), 'utf8').includes('SMOKE_PRE'));
+  await ev('document.querySelector("#env-close").click()');
+  const envTabs = await tabs();
+  await combo(commandModifier | SHIFT, 'N', 'KeyN', 78);
+  await waitFor('вкладка новой сессии', async () => (await tabs()) === envTabs + 1);
+  // На невысоком окне macOS прокрутка к началу не всегда доходит до строки ready: годится и следующая за ней ARGS.
+  await waitFor('новая сессия запущена', async () => /fake-claude ready|ARGS: --settings/.test(await terminalText()));
+  await send('Input.insertText', { text: 'env SMOKE_ENV' });
+  await combo(0, 'Enter', 'Enter', 13);
+  await waitFor('новая сессия видит выбранное значение', async () => (await visibleTerminal()).replace(/\s+/g, '').includes('envvalSMOKE_ENV=[smoke-secret]'));
+  await send('Input.insertText', { text: 'env SMOKE_PRE' });
+  await combo(0, 'Enter', 'Enter', 13);
+  await waitFor('новая сессия видит переменную команды перед запуском', async () => (await visibleTerminal()).replace(/\s+/g, '').includes('envvalSMOKE_PRE=[pre-smoke-secret]'));
+  // Без подтверждения - как у чужого воркспейса с тем же номером проекта; системное окно в xvfb не нажать, ответ «Запустить без команды» подставлен.
+  await mainEv(`(() => {
+    const { dialog } = process.mainModule.require('electron');
+    globalThis.__prelaunch = { box: dialog.showMessageBox, asked: [] };
+    dialog.showMessageBox = async (w, o) => { globalThis.__prelaunch.asked.push((o ?? w).detail); return { response: 2, checkboxChecked: false }; };
+    return 1;
+  })()`);
+  const askedPrelaunch = () => mainEv('JSON.stringify(globalThis.__prelaunch.asked)').then(JSON.parse);
+  const approvalsFile = join(userData, 'prelaunch-approvals.json');
+  assert.ok(existsSync(approvalsFile) && !readFileSync(approvalsFile, 'utf8').includes('SMOKE_PRE'), 'подтверждение не записано либо хранит текст команды');
+  rmSync(approvalsFile);
+  for (const launch of ['первый', 'повторный']) {
+    const before = await tabs();
+    await combo(commandModifier | SHIFT, 'N', 'KeyN', 78);
+    await waitFor('вкладка сессии после вопроса о команде', async () => (await tabs()) === before + 1);
+    await waitFor('сессия после вопроса запущена', async () => /fake-claude ready|ARGS: --settings/.test(await terminalText()));
+    await send('Input.insertText', { text: 'env SMOKE_PRE' });
+    await combo(0, 'Enter', 'Enter', 13);
+    await waitFor(`${launch} запуск без команды`, async () => (await visibleTerminal()).replace(/\s+/g, '').includes('envvalSMOKE_PRE=[UNSET]'));
+    assert.equal((await askedPrelaunch()).length, 1, `${launch} запуск: вопрос о команде задан не один раз`);
+  }
+  assert.match((await askedPrelaunch())[0], /Команда: export SMOKE_PRE[\s\S]*Воркспейс: [\s\S]*Репозитории:/);
+  await mainEv("(() => { process.mainModule.require('electron').dialog.showMessageBox = globalThis.__prelaunch.box; return 1; })()");
+  log('окружение: команда перед запуском Claude и вопрос о ней в неподтверждённом месте, окно, выбор значения выражения, пометка прежних вкладок, значение в новой сессии, не на диске');
+
   await terminate(app, () => stderrOfMain());
   assert.ok(!existsSync(`${legacyFile}.lock`), 'замок остался после SIGTERM');
   log('SIGTERM снял замок');
@@ -753,7 +967,8 @@ async function main() {
 // Первый запуск с пустым userData: окно создания воркспейса, «Отмена», «Создать…» из меню, файл, «Недавние», замок, настройки в своей сессии.
 async function firstRun() {
   const freshData = join(base, 'userdata-first');
-  const wsFile = join(base, 'team.cyborg.json');
+  rmSync(join(repo, '.cyborg'), { recursive: true, force: true });
+  const wsFile = join(base, 'team.cyws');
   mkdirSync(freshData);
   const started = await launch(freshData);
   extraApps.push(started.proc);
@@ -774,7 +989,7 @@ async function firstRun() {
   await waitFor('«Создать…» открыло то же окно', opened);
   const fill = (selector, value) => ev(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   await fill('#workspace-name', 'Команда');
-  assert.equal(await ev('document.querySelector("#workspace-file").value'), `${homedir()}/Команда.cyborg.json`, 'файл по умолчанию не следует за именем');
+  assert.equal(await ev('document.querySelector("#workspace-file").value'), `${homedir()}/Команда.cyws`, 'файл по умолчанию не следует за именем');
   await fill('#workspace-file', wsFile);
   await fill('#workspace-project', 'Основной');
   assert.equal(await ev('document.querySelector("#workspace-create").disabled'), true, '«Создать» доступна без репозитория');
@@ -811,7 +1026,7 @@ async function firstRun() {
   assert.ok(readdirSync(join(freshData, 'workspaces')).length === 1, 'нет каталога сессии воркспейса');
 
   // Перезапуск с --workspace и относительным путём: те же проекты и прежний размер шрифта из сессии воркспейса.
-  const again = await launch(freshData, ['--workspace=team.cyborg.json'], base);
+  const again = await launch(freshData, ['--workspace=team.cyws'], base);
   extraApps.push(again.proc);
   ({ ev } = await cdp((await waitFor('страница после перезапуска', async () => (await again.pages())[0])).webSocketDebuggerUrl));
   await waitFor('проект после перезапуска', async () => /Основной/.test(await text0(ev, '#project-select')));
@@ -821,7 +1036,7 @@ async function firstRun() {
   log('--workspace: относительный путь, проекты и настройки интерфейса пережили перезапуск');
 
   // Несуществующий файл: пустой перечень, а файл (и замок) не создаются стартом.
-  const missingFile = join(base, 'typo.cyborg.json');
+  const missingFile = join(base, 'typo.cyws');
   const missing = await launch(freshData, [`--workspace=${missingFile}`], base);
   extraApps.push(missing.proc);
   ({ ev } = await cdp((await waitFor('страница с несуществующим файлом', async () => (await missing.pages())[0])).webSocketDebuggerUrl));
@@ -888,6 +1103,22 @@ async function historyBulk() {
   assert.equal((await state()).bar, true, 'нет полосы выделения');
   await ev('[...document.querySelectorAll(".history-bar button")].find((b) => b.textContent === "Отмена").click()');
   assert.deepEqual(await state(), { bar: false, count: 'Выбрано: 0', marks: '00' }, '«Отмена» не сняла выделение');
+
+  const titles = () => ev('[...document.querySelectorAll(".history-item:not([hidden]) .history-title")].map((e) => e.textContent).join()');
+  await click('.history-star', 1);
+  await waitFor('избранная сессия встала первой', async () => (await titles()) === 'сессия 5,сессия 1');
+  assert.deepEqual(JSON.parse(readFileSync(join(data, 'session-favorites.json'), 'utf8')), { h1: [ids[4]] }, 'отметка не записана в userData');
+  assert.equal(await tabs(), tabsBefore, 'звезда открыла сессию');
+  const filterBy = (q) => ev(`(() => { const f = document.querySelector(".history-filter"); f.value = ${JSON.stringify(q)}; f.dispatchEvent(new Event("input")); })()`);
+  await filterBy('СЕССИЯ 1');
+  assert.equal(await titles(), 'сессия 1', 'отбор по заголовку');
+  await filterBy('нет такой');
+  assert.equal(await titles(), '', 'отбор без совпадений');
+  assert.equal(await ev('[...document.querySelectorAll("#history .history-note")].some((n) => !n.hidden && n.textContent === "Ничего не найдено")'), true, 'нет пометки «Ничего не найдено»');
+  await filterBy('');
+  await click('.history-star', 0);
+  await waitFor('звезда снята', async () => (await titles()) === 'сессия 1,сессия 5');
+  log('сессии: звезда ставит сессию первой и пишется в userData, поиск отбирает по заголовку');
   await click('.history-item', 0);
   await waitFor('клик без выделения продолжил сессию', async () => (await tabs()) === tabsBefore + 1);
   log('сессии: «Отмена» снимает выделение, клик без выделения продолжает сессию');

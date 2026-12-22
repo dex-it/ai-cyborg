@@ -12,23 +12,25 @@
     "bench": "node scripts/bench.mjs",
     "parity": "node scripts/parity.mjs",
     "smoke": "npm run build && node scripts/smoke.mjs",
+    "smoke:passport": "npm run build && node scripts/smoke-passport.mjs",
     "check:corpus": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-corpus.ts",
     "corpus:matrix": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-corpus.ts --write-matrix",
     "postinstall": "electron-rebuild -f -w node-pty",
-    "test": "node --test 'src/**/*.test.ts' && node scripts/test.mjs"
+    "test": "node scripts/test.mjs",
+    "test:coverage": "node scripts/test.mjs --coverage"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
-    "dompurify": "^3.4.17",
-    "marked": "^14.1.4",
-    "monaco-editor": "^0.57.0",
+    "dompurify": "^3.5.1",
+    "marked": "^18.4.1",
+    "monaco-editor": "^0.58.0",
     "node-pty": "^1.1.0"
   },
   "devDependencies": {
     "@electron/rebuild": "^4.2.1",
-    "@types/node": "^26.6.5",
-    "electron": "^45.0.0",
+    "@types/node": "^26.6.12",
+    "electron": "^45.7.0",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2"
   },

@@ -1,0 +1,292 @@
+// Cyborg на ядре Cyborg Harness: одно окно над поставкой плагинов. Всё, что связывает ядро с Electron, - в
+// @cyborg-harness/electron; здесь настройка приложения: имя, воркспейс, поставка, окно, меню.
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { app, BrowserWindow, dialog, Menu, powerMonitor, session, shell } from 'electron';
+import { PRIVATE_FILE_MODE, RecentWorkspaces, withFileLock, writeFileAtomic } from '@cyborg-harness/core';
+import {
+  baseAccelerators,
+  bindWindow,
+  electronOs,
+  fileDiagnostics,
+  guardMicrophone,
+  guardNavigation,
+  isolateSession,
+  PluginsService,
+  quitAfterPlugins,
+  registerViewChannels,
+  registerViewScheme,
+  registerWindowChannels,
+  resolveViewRequest,
+  restarts,
+  serveViews,
+  showWindow,
+  TRACE_ARGS_FLAG,
+  USER_PLUGINS_FLAG,
+  utilityHosts,
+  utilityPtyHost,
+  watchPower,
+  watchTheme,
+  windowChannel,
+  windowEvents,
+  workspaceInfo,
+  workspaceInstance,
+  workspaceNeighbors,
+} from '@cyborg-harness/electron';
+import { planEnabled } from './enabled.ts';
+import { describeMenu, menuTemplate, type MenuActions, type PluginMenuEntry } from './menu.ts';
+import { mergePath, readShellPath } from './shell-path.ts';
+
+// Своё имя, а значит и своя папка данных: приложение в корне репозитория зовётся `cyborg`, и на macOS без учёта регистра имя «Cyborg» легло бы в его папку.
+const APP_NAME = 'Cyborg Harness';
+app.setName(APP_NAME);
+registerViewScheme();
+
+const log = (line: string): void => console.error(line);
+const userData = app.getPath('userData');
+
+// Закрытая труба stdout или stderr (запуск из терминала, который уже ушёл) - не повод падать.
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EPIPE') throw error;
+  });
+}
+
+let reporting = false;
+function reportError(kind: string, error: unknown): void {
+  const text = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  const file = path.join(userData, 'logs', 'main-errors.log');
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, `${new Date().toISOString()} ${kind}: ${text}\n`, { mode: PRIVATE_FILE_MODE });
+  } catch (failed) {
+    log(`[app] журнал ошибок не записан: ${String(failed)}`);
+  }
+  log(`[app] ${kind}: ${text}`);
+  if (reporting) return;
+  reporting = true;
+  void app
+    .whenReady()
+    .then(() => dialog.showMessageBox({ type: 'error', message: `Ошибка главного процесса (${kind})`, detail: `${text}\n\nЖурнал: ${file}` }))
+    .finally(() => (reporting = false));
+}
+process.on('uncaughtException', (error) => reportError('uncaughtException', error));
+process.on('unhandledRejection', (reason) => reportError('unhandledRejection', reason));
+
+const argument = (prefix: string) => process.argv.find((a) => a.startsWith(prefix))?.slice(prefix.length);
+const recent = new RecentWorkspaces(path.join(userData, 'recent.json'));
+const workspaceArg = argument('--workspace=');
+const workspaceFile = process.argv.includes('--no-workspace')
+  ? undefined
+  : workspaceArg !== undefined
+    ? path.resolve(workspaceArg)
+    : (recent.list()[0] ?? path.join(userData, 'workspace.cyborg.json'));
+const safeMode = process.argv.includes('--safe-mode');
+const userPlugins = process.argv.includes(USER_PLUGINS_FLAG);
+const traceArgs = process.argv.includes(TRACE_ARGS_FLAG);
+
+let win: BrowserWindow | undefined;
+
+isolateSession(userData, workspaceFile);
+
+const plugins = new PluginsService(windowEvents(() => win));
+const claim = workspaceInstance(
+  userData,
+  workspaceFile,
+  { safeMode, userPlugins },
+  () => showWindow(win),
+  (error) => log(`[app] контроль экземпляров недоступен: ${error.message}`),
+  () => plugins.working(),
+);
+
+registerWindowChannels({ plugins, window: () => win });
+// Виды перетаскивают только файлы из этого корня. Корни проектов ядро приложению не называет, поэтому он пуст.
+const dragRoot = path.join(userData, 'drag-root');
+registerViewChannels({ plugins, dragRoot: () => dragRoot });
+
+const control = restarts({ plugins, window: () => win, recent, workspaceFile, safeMode });
+windowChannel('workspace:open', (file) => control.openWorkspace(file));
+windowChannel('workspace:open-new', (file) => control.openWorkspaceInNewWindow(file));
+windowChannel('workspace:create', () => createWorkspace());
+windowChannel('app:safe-mode', (on) => control.switchSafeMode(on));
+
+/** Новый файл воркспейса и переход в него; существующий файл не перезаписывается, а открывается. */
+async function createWorkspace(): Promise<void> {
+  if (!win) return;
+  const picked = await dialog.showSaveDialog(win, { title: 'Новый воркспейс', defaultPath: 'workspace.cyborg.json', filters: [{ name: 'Воркспейс Cyborg', extensions: ['json'] }] });
+  if (picked.canceled || !picked.filePath) return;
+  if (!fs.existsSync(picked.filePath)) writeFileAtomic(picked.filePath, '{}\n', { mode: PRIVATE_FILE_MODE });
+  recent.add(picked.filePath);
+  await control.openWorkspace(fs.realpathSync(picked.filePath));
+}
+
+/** Работающие сессии и несохранённая правка: закрытие окна и пункт «Выход» сначала спрашивают. */
+function confirmClose(): Promise<boolean> {
+  return plugins.loss.confirm({ action: 'Закрыть', question: `Закрыть ${APP_NAME}?`, livePty: true }, async (prompt) => {
+    const detail = prompt.message === `Закрыть ${APP_NAME}?` ? `Работающих процессов плагинов: ${String(plugins.livePty)}. Они будут завершены.` : prompt.detail;
+    const options = { type: 'question' as const, buttons: [prompt.action, 'Отмена'], defaultId: 1, cancelId: 1, message: prompt.message, detail };
+    const answer = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
+    return answer.response === 0;
+  });
+}
+
+const run = (what: string, work: Promise<unknown>) => void work.catch((error: unknown) => dialog.showErrorBox(what, error instanceof Error ? error.message : String(error)));
+
+const actions: MenuActions<PluginMenuEntry> = {
+  create: () => run('Новый воркспейс', createWorkspace()),
+  open: () => run('Открыть воркспейс', control.openWorkspace(undefined)),
+  openInNewWindow: () => run('Открыть в новом окне', control.openWorkspaceInNewWindow(undefined)),
+  openRecent: (file) => run('Открыть воркспейс', control.openWorkspace(file)),
+  quit: () =>
+    void (plugins.livePty > 0 ? confirmClose() : Promise.resolve(true)).then((agreed) => {
+      if (agreed) app.quit();
+    }),
+  toggleSafeMode: () => run('Безопасный режим', control.switchSafeMode(!safeMode)),
+  showPlugins: () => win?.webContents.send('window:command', 'app.plugins'),
+  openUrl: (url) => run('Открыть ссылку', shell.openExternal(url)),
+  run: (entry) => void plugins.runMenuItem(entry.pluginId, entry.id),
+};
+
+const templateOf = (entries: readonly PluginMenuEntry[]) => menuTemplate({ platform: process.platform, appName: APP_NAME, home: os.homedir(), recent: recent.list(), safeMode, entries }, actions);
+
+let shownMenu = '';
+function applyMenu(): void {
+  const entries = plugins.menus();
+  const key = JSON.stringify([entries, recent.list()]);
+  if (key === shownMenu) return;
+  shownMenu = key;
+  const template = templateOf(entries);
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  log(`[app] меню: ${describeMenu(template)}`);
+}
+
+function createWindow(): void {
+  win = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    minWidth: 900,
+    minHeight: 560,
+    title: APP_NAME,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegrationInSubFrames: true },
+  });
+  // Заголовок собирает ядро; `<title>` страницы его бы затёр.
+  win.on('page-title-updated', (event) => event.preventDefault());
+  const page = path.join(__dirname, 'renderer', 'index.html');
+  guardNavigation(win.webContents, pathToFileURL(page).href, (pluginId, url) => plugins.viewDenied(pluginId, url), plugins);
+  // Раньше bindWindow: его вопрос про правку не должен опередить вопрос про процессы. Выход, уже начатый ОС или сигналом,
+  // сначала выгружает плагины (quitAfterPlugins), и к закрытию окна живых процессов нет.
+  win.on('close', (event) => {
+    if (plugins.livePty === 0 || plugins.loss.agreed) return;
+    event.preventDefault();
+    const closing = win;
+    void confirmClose().then((agreed) => {
+      if (agreed && closing && !closing.isDestroyed()) closing.close();
+    });
+  });
+  bindWindow(win, plugins);
+  void win.loadFile(page);
+  win.on('closed', () => (win = undefined));
+}
+
+quitAfterPlugins(plugins, 3000, () => win);
+app.on('window-all-closed', () => app.quit());
+
+/** Включает плагины поставки, которых этому userData ещё не предлагали (`planEnabled`). */
+function enableDelivery(delivery: readonly string[]): void {
+  const config = path.join(userData, 'cyborg.json');
+  const offeredFile = path.join(userData, 'delivery-offered.json');
+  const read = (file: string): unknown => (fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, 'utf8')) as unknown) : undefined);
+  // Под замком: два окна на пустом userData не должны прочесть полфайла.
+  withFileLock(config, () => {
+    let current: unknown;
+    let offered: unknown;
+    try {
+      current = read(config);
+      offered = read(offeredFile);
+    } catch (error) {
+      log(`[app] список плагинов не дополнен: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
+    const plan = planEnabled(current, Array.isArray(offered) ? (offered as string[]) : [], delivery);
+    if (plan.config) writeFileAtomic(config, `${JSON.stringify(plan.config, null, 2)}\n`, { mode: PRIVATE_FILE_MODE });
+    writeFileAtomic(offeredFile, `${JSON.stringify(plan.offered)}\n`, { mode: PRIVATE_FILE_MODE });
+  });
+}
+
+async function takeShellPath(): Promise<void> {
+  const found = await readShellPath(process.env.SHELL || '/bin/sh');
+  if (found === undefined) {
+    log('[app] PATH: оболочка не ответила, остаётся PATH процесса');
+    return;
+  }
+  const before = new Set((process.env.PATH ?? '').split(':'));
+  process.env.PATH = mergePath(process.env.PATH ?? '', found);
+  log(`[app] PATH: из оболочки добавлено ${String(process.env.PATH.split(':').filter((dir) => !before.has(dir)).length)}`);
+}
+
+async function start(): Promise<void> {
+  guardMicrophone(session.defaultSession, plugins.microphone, plugins);
+  serveViews((url) => resolveViewRequest(url, (id) => plugins.uiOf(id), (id) => plugins.wake(id)), path.join(__dirname, 'renderer', 'shell'));
+  watchTheme(() => win);
+  fs.mkdirSync(dragRoot, { recursive: true });
+  createWindow();
+  plugins.watch(applyMenu);
+  applyMenu();
+  watchPower(plugins);
+  plugins.setWorkspace(workspaceInfo(workspaceFile, recent));
+  if (workspaceFile === undefined) {
+    plugins.withoutWorkspace();
+    return;
+  }
+  // Из исходников PATH уже тот, что в терминале.
+  if (app.isPackaged) await takeShellPath();
+  const bundle = JSON.parse(fs.readFileSync(path.join(__dirname, 'bundle.json'), 'utf8')) as { id: string; version: string; enabled: string[] };
+  enableDelivery(bundle.enabled);
+  const builtinDir = path.join(__dirname, 'delivery');
+  log(`[app] поставка: бандл ${bundle.id} ${bundle.version}, ${builtinDir}`);
+  const version = `${APP_NAME} ${app.getVersion()}`;
+  const hosts = utilityHosts(path.join(__dirname, 'plugin-host.mjs'));
+  await plugins.start({
+    userData,
+    workspace: workspaceFile,
+    appName: APP_NAME,
+    diagnostics: fileDiagnostics(userData, workspaceFile, { app: version, onProblem: (text) => log(`[diagnostics] ${text}`) }),
+    versions: { app: version },
+    safeMode,
+    userPlugins,
+    traceArgs,
+    menuKeys: baseAccelerators(templateOf([])),
+    neighbors: workspaceNeighbors(userData, workspaceFile),
+    builtinDir,
+    builtinMode: 'delivery',
+    spawnHost: hosts.spawn,
+    pidOf: hosts.pidOf,
+    idleSeconds: () => powerMonitor.getSystemIdleTime(),
+    windowFocused: () => win?.isFocused() ?? true,
+    // Корни проектов добавляет плагин проектов (право security.roots): своих у приложения нет.
+    os: electronOs({ userData, roots: () => [], protectedPaths: [workspaceFile, `${workspaceFile}.lock`], workspaceFile, raiseWindow: () => showWindow(win), ptyHost: utilityPtyHost(path.join(__dirname, 'pty-host.js')).spawn }),
+    log,
+  });
+  // В «Недавние» попадает только открывшийся воркспейс.
+  if (plugins.snapshot().phase !== 'ready') return;
+  recent.add(workspaceFile);
+  plugins.setWorkspace(workspaceInfo(workspaceFile, recent));
+}
+
+void claim.then((kind) => {
+  if (kind === 'owner') {
+    void app.whenReady().then(start);
+    return;
+  }
+  if (kind === 'handed') {
+    app.exit(0);
+    return;
+  }
+  void app.whenReady().then(() => {
+    dialog.showErrorBox(APP_NAME, 'Воркспейс уже открыт другим процессом, но тот не отвечает. Закройте его и запустите приложение снова.');
+    app.exit(3);
+  });
+});

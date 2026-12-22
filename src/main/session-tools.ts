@@ -1,16 +1,22 @@
 import { randomUUID } from 'node:crypto';
+import { GESTURES } from '../shared/actions';
 import type { McpBackend, McpTool } from './mcp.ts';
 import { branchNameProblem } from './branch-name.ts';
 import { cleanMessage } from './clean-text.ts';
+import { EFFORTS, MODELS, readModelChoice, type ModelChoice } from './claude-args.ts';
 import type { SayResult, SessionInfo } from './sessions.ts';
 
 export const OPEN_SESSION_TOOL = 'open_session';
 export const LIST_SESSIONS_TOOL = 'list_sessions';
 export const SEND_TO_SESSION_TOOL = 'send_to_session';
+export const SET_TASK_TOOL = 'set_task';
 export const CLOSE_SESSION_TOOL = 'close_session';
 export const SPAWN_AGENT_TOOL = 'spawn_agent';
 export const CLOSE_AGENT_TOOL = 'close_agent';
 export const REPORT_DONE_TOOL = 'report_done';
+export const REPORT_PASSPORT_TOOL = 'report_passport';
+export const LIST_PASSPORT_ITEMS_TOOL = 'list_passport_items';
+export const CLOSE_PASSPORT_ITEM_TOOL = 'close_passport_item';
 export const LIST_BUTTONS_TOOL = 'list_buttons';
 export const ADD_BUTTON_TOOL = 'add_button';
 export const UPDATE_BUTTON_TOOL = 'update_button';
@@ -27,6 +33,10 @@ export interface ToolContext {
   child?: boolean;
   /** Кнопки полосы правятся инструментами: у сессии есть порт кнопок. */
   buttons?: boolean;
+  /** Вкладка ведёт пробу паспорта проекта: ей отдаётся report_passport. */
+  passport?: boolean;
+  /** Вкладка ведёт настройку паспорта проекта: ей отдаются список открытых пунктов и закрытие пункта. */
+  passportFix?: boolean;
 }
 
 /** Промпт новой сессии уходит позиционным аргументом claude, а Linux ограничивает один аргумент 128 КиБ (MAX_ARG_STRLEN). */
@@ -44,28 +54,46 @@ export const CLOSE_SELF_DELAY_MS = 1000;
 export function sessionTools(dirs: string[], context: ToolContext = { kind: 'local', hosts: [] }): McpTool[] {
   const all = localTools(dirs);
   const byName = (...names: string[]): McpTool[] => all.filter((t) => names.includes(t.name));
-  const extra = context.buttons ? buttonTools() : [];
-  if (context.kind === 'remote') return [...byName(LIST_SESSIONS_TOOL, SEND_TO_SESSION_TOOL), reportDoneTool('remote'), ...extra];
+  const extra = [
+    ...(context.buttons ? buttonTools() : []),
+    ...(context.passport ? [reportPassportTool()] : []),
+    ...(context.passportFix ? [listPassportItemsTool(), closePassportItemTool(dirs)] : []),
+  ];
+  if (context.kind === 'remote') return [...byName(LIST_SESSIONS_TOOL, SEND_TO_SESSION_TOOL, SET_TASK_TOOL), reportDoneTool('remote'), ...extra];
   const local = context.child ? [...all, reportDoneTool('local')] : all;
   return context.hosts.length ? [...local, spawnAgentTool(dirs, context.hosts), closeAgentTool(), ...extra] : [...local, ...extra];
 }
 
-const LAYER_SCHEMA = { type: 'string', enum: ['workspace', 'all'], description: 'workspace (по умолчанию) - кнопки этого воркспейса; all - все воркспейсы: только если человек сам сказал «во все воркспейсы».' };
-const PLACE_SCHEMA = { type: 'string', enum: ['bar', 'mr', 'task', 'jira'], description: 'bar (по умолчанию) - полоса сессии; mr, task, jira - кнопки запуска новой сессии у MR, задачи GitHub/GitLab, задачи Jira (только layer: "all").' };
+const LAYER_SCHEMA = { type: 'string', enum: ['workspace', 'all'], description: 'workspace (по умолчанию) - кнопки этого проекта; all - все проекты: только если человек сам сказал «во все проекты».' };
+const PLACE_SCHEMA = {
+  type: 'string',
+  enum: ['bar', 'tree', 'mr', 'task', 'jira'],
+  description: 'bar (по умолчанию) - кнопка полосы сессии; tree - пункт меню строки дерева файлов (правый клик, жест, сочетание); mr, task, jira - кнопки запуска новой сессии у MR, задачи GitHub/GitLab, задачи Jira (только layer: "all").',
+};
+const ACTIONS_ABOUT =
+  ' Вид действия (только bar и tree): kind agent (по умолчанию) - text уходит репликой в сессию; kind console - text - команда оболочки, идёт в окне терминала (mode: terminal) или в фоне (mode: background), mode обязателен. ' +
+  'Подстановки: в дереве {path}, {rel}, {dir}, {name}, {root}, {branch}, {pr}, {task}; у полосы {branch}, {pr}, {task}. ' +
+  'Пункт дерева показывается у строк по applies (file, dir, root, any) и маске имени mask (шаблоны через запятую, например «*.ts, *.md»). ' +
+  'Запускает действие только человек: инструмента запуска нет. Консольная команда, заведённая или изменённая тобой, не одобрена: перед первым запуском человек подтвердит её текст либо одобрит, сохранив слой в окне «Кнопки».';
+const KIND_SCHEMA = { type: 'string', enum: ['agent', 'console'], description: 'agent - реплика сессии; console - команда оболочки. Встроенные пункты дерева не заводятся.' };
+const MODE_SCHEMA = { type: 'string', enum: ['terminal', 'background'], description: 'Только у console: terminal - в окне терминала, background - в фоне с итогом уведомлением.' };
+const APPLIES_SCHEMA = { type: 'string', enum: ['file', 'dir', 'root', 'any'], description: 'Только tree: у каких строк показывать пункт.' };
+const MASK_SCHEMA = { type: 'string', description: 'Только tree: маска имени строки, шаблоны через запятую; пусто - любое имя.' };
+const GESTURE = 'Только tree: жест мыши по строке. Передавай, только если человек сам назвал жест; сам не выбирай.';
 
 /** Инструменты кнопок: человек просит «добавь кнопку …», и она появляется без окна и правки файлов. */
 function buttonTools(): McpTool[] {
-  const text = 'Реплика, которую кнопка отправит сессии, одной строкой; не начинается с «!». Текст с «/» в начале только вставляется без Enter. У кнопок запуска - промпт новой сессии с подстановками места ({mr_url}; {task_url}, {status_command}; {jira_key}).';
-  const hotkey = 'Сочетание клавиш вида «Alt+M» или «F5». Передавай, только если человек сам назвал сочетание; сам не выбирай. Занятое сочетание кнопка верхнего слоя забирает у нижней.';
+  const text = 'У kind agent - реплика, которую кнопка отправит сессии, одной строкой; не начинается с «!». Текст с «/» в начале только вставляется без Enter. У kind console - команда оболочки как есть. У кнопок запуска - промпт новой сессии с подстановками места ({mr_url}; {task_url}, {status_command}; {jira_key}).';
+  const hotkey = 'Сочетание клавиш вида «Alt+M» или «F5». Передавай, только если человек сам назвал сочетание; сам не выбирай. Занятое сочетание запись верхнего слоя забирает у нижней.';
   return [
     {
       name: LIST_BUTTONS_TOOL,
-      description: 'Действующий набор кнопок этого воркспейса по местам (bar, mr, task, jira): подпись, текст, сочетание, происхождение, выключена ли и в каком слое изменена. Вызови перед add_button, update_button и disable_button, чтобы не завести дубль.',
+      description: 'Действующий набор кнопок и пунктов этого проекта по местам (bar, tree, mr, task, jira): подпись, вид, текст, режим, сочетание, жест, происхождение, выключена ли, в каком слое изменена; у консольных - одобрена ли. В tree видны и встроенные пункты (kind builtin). Вызови перед add_button, update_button и disable_button, чтобы не завести дубль.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     },
     {
       name: ADD_BUTTON_TOOL,
-      description: 'Добавляет кнопку по просьбе человека: полосы сессии (в слой воркспейса) либо запуска новой сессии у MR, задачи или Jira (только layer: "all"). Подпись, занятая в действующем наборе, - отказ: поменять кнопку - update_button. Вызов подтверждает человек; у полосы появится уведомление с «Отменить».',
+      description: 'Добавляет кнопку по просьбе человека: полосы сессии, пункт дерева файлов (в слой проекта) либо кнопку запуска новой сессии у MR, задачи или Jira (только layer: "all"). Подпись, занятая в действующем наборе или встроенным пунктом дерева, - отказ: поменять - update_button. Вызов подтверждает человек; у полосы появится уведомление с «Отменить».' + ACTIONS_ABOUT,
       inputSchema: {
         type: 'object',
         properties: {
@@ -76,6 +104,11 @@ function buttonTools(): McpTool[] {
           hotkey: { type: 'string', description: hotkey },
           description: { type: 'string', description: 'Подсказка кнопки.' },
           layer: LAYER_SCHEMA,
+          kind: KIND_SCHEMA,
+          mode: MODE_SCHEMA,
+          applies: APPLIES_SCHEMA,
+          mask: MASK_SCHEMA,
+          gesture: { type: 'string', enum: [...GESTURES], description: GESTURE },
         },
         required: ['label', 'text'],
         additionalProperties: false,
@@ -83,7 +116,7 @@ function buttonTools(): McpTool[] {
     },
     {
       name: UPDATE_BUTTON_TOOL,
-      description: 'Меняет названные поля кнопки: у встроенной и общей кнопки в воркспейсе - частичной записью, остальные поля берутся снизу. Подпись унаследованной кнопки не меняется. Вызов подтверждает человек.',
+      description: 'Меняет названные поля кнопки или пункта дерева: у встроенной и общей записи в проекте - частичной записью, остальные поля берутся снизу. Подпись унаследованной записи не меняется. Вид (kind) меняется только вместе с text. Новый text консольной команды снова не одобрен; смена одного mode одобрение сохраняет. Вызов подтверждает человек.' + ACTIONS_ABOUT,
       inputSchema: {
         type: 'object',
         properties: {
@@ -95,7 +128,12 @@ function buttonTools(): McpTool[] {
           hotkey: { type: ['string', 'null'], description: hotkey + ' null снимает сочетание.' },
           description: { type: 'string' },
           new_label: { type: 'string', description: 'Новая подпись: только у своей кнопки слоя.' },
-          reset: { type: 'array', items: { type: 'string', enum: ['text', 'submit', 'hotkey', 'description'] }, description: 'Поля, которые вернуть к значению снизу.' },
+          kind: KIND_SCHEMA,
+          mode: MODE_SCHEMA,
+          applies: APPLIES_SCHEMA,
+          mask: MASK_SCHEMA,
+          gesture: { type: ['string', 'null'], enum: [...GESTURES, null], description: GESTURE + ' null снимает жест.' },
+          reset: { type: 'array', items: { type: 'string', enum: ['text', 'submit', 'hotkey', 'description', 'applies', 'mask', 'gesture'] }, description: 'Поля, которые вернуть к значению снизу (applies, mask, gesture - только tree).' },
         },
         required: ['label'],
         additionalProperties: false,
@@ -103,7 +141,7 @@ function buttonTools(): McpTool[] {
     },
     {
       name: DISABLE_BUTTON_TOOL,
-      description: 'Выключает кнопку в слое (она пропадает с полосы и освобождает сочетание) или включает её обратно: disabled: false. Встроенные кнопки запуска не выключаются. Вызов подтверждает человек.',
+      description: 'Выключает кнопку или пункт дерева в слое (запись пропадает с полосы или из меню и освобождает сочетание и жест) или включает обратно: disabled: false. Встроенные кнопки запуска не выключаются. Вызов подтверждает человек.',
       inputSchema: {
         type: 'object',
         properties: { place: PLACE_SCHEMA, label: { type: 'string', minLength: 1 }, layer: LAYER_SCHEMA, disabled: { type: 'boolean', description: 'true (по умолчанию) - выключить, false - включить.' } },
@@ -136,6 +174,74 @@ function reportDoneTool(kind: SessionKind): McpTool {
   };
 }
 
+function reportPassportTool(): McpTool {
+  return {
+    name: REPORT_PASSPORT_TOOL,
+    description:
+      'Сдаёт итог пробы паспорта проекта одним вызовом: по каждой способности из задания - ответ и источник. ' +
+      'Cyborg сам проверяет источник (файл внутри рабочей копии, строка не за концом файла): несуществующий источник даёт исход «выдумывает». ' +
+      'Ответ - ошибка с причиной: поправь запись и вызови снова.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        capabilities: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', description: 'Идентификатор способности из задания.' },
+              outcome: { type: 'string', enum: ['found', 'unknown'], description: 'found - ответ найден; unknown - в проекте ответа нет.' },
+              answer: { type: 'string', description: 'Ответ на вопрос способности текстом.' },
+              source: { type: 'string', description: 'Путь файла от корня рабочей копии, при желании со строкой: docs/a.md:12.' },
+            },
+            required: ['id', 'outcome'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['capabilities'],
+      additionalProperties: false,
+    },
+  };
+}
+
+function listPassportItemsTool(): McpTool {
+  return {
+    name: LIST_PASSPORT_ITEMS_TOOL,
+    description:
+      'Открытые пункты паспорта проекта, те же, что считает точка: способности с пробелом - id, имя, вопрос, репозиторий, причины (пробел по файлу либо исход пробы); пункты указателя неглавных репозиториев (closable: false) - закрываются правкой index.md, а не закрытием; заметки для человека. Пунктов нет - «Открытых пунктов нет.» ' +
+      'Файлы способностей проверяются в дереве этой сессии (её worktree, если она в него ушла), исходы пробы, «Не нужно» и закрытия - по рабочей копии. ' +
+      'Вызывай в начале и после каждого пункта.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  };
+}
+
+function closePassportItemTool(dirs: string[]): McpTool {
+  return {
+    name: CLOSE_PASSPORT_ITEM_TOOL,
+    description:
+      'Закрывает пункт паспорта, когда информации достаточно для вопроса способности и человек словами согласился с итогом. Cyborg проверяет механически: у файла способности нет пробела по файлам, source - существующий файл дерева сессии; отказ приходит с причиной - поправь и вызови снова. ' +
+      'Пункт, у которого был только пробел по файлу, после правки файла уходит из списка сам: его не закрывают. Файлы паспорта и документы Cyborg не правит. Отметка пишется в рабочую копию, не в ветку: из worktree окно засчитает её после слияния. Вызов человек подтверждает в терминале.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Идентификатор способности из списка открытых пунктов.' },
+        repo: { type: 'string', enum: dirs, description: 'Репозиторий пункта, как в списке.' },
+        answer: { type: 'string', minLength: 1, description: 'Ответ на вопрос способности и где он записан, одной-двумя фразами: та сводка, с которой согласился человек.' },
+        source: { type: 'string', minLength: 1, description: 'Документ проекта с ответом: путь от корня репозитория, при желании со строкой: docs/a.md:12.' },
+      },
+      required: ['id', 'repo', 'answer', 'source'],
+      additionalProperties: false,
+    },
+  };
+}
+
+/** Без них дочерняя получила бы модель по умолчанию, а не подобранную под её часть. */
+const MODEL_PROPS = {
+  model: { type: 'string', enum: [...MODELS], description: 'Модель новой сессии; не задана - модель Claude Code по умолчанию.' },
+  effort: { type: 'string', enum: [...EFFORTS], description: 'Effort новой сессии; не задан - по умолчанию.' },
+};
+
 function spawnAgentTool(dirs: string[], hosts: string[]): McpTool {
   return {
     name: SPAWN_AGENT_TOOL,
@@ -164,6 +270,7 @@ function spawnAgentTool(dirs: string[], hosts: string[]): McpTool {
           additionalProperties: false,
         },
         keep: { type: 'boolean', description: 'Не удалять клоны, если сессия завершится сама, без close_agent.' },
+        ...MODEL_PROPS,
       },
       required: ['host', 'repo', 'branch', 'prompt'],
       additionalProperties: false,
@@ -203,6 +310,7 @@ function localTools(dirs: string[]): McpTool[] {
         properties: {
           prompt: { type: 'string', minLength: 1, description: 'Первое сообщение новой сессии: задание целиком. Не начинается с «-».' },
           repo: { type: 'string', enum: dirs, description: 'Рабочий каталог новой сессии - один из каталогов проекта.' },
+          ...MODEL_PROPS,
         },
         required: ['prompt', 'repo'],
         additionalProperties: false,
@@ -211,12 +319,19 @@ function localTools(dirs: string[]): McpTool[] {
     {
       name: LIST_SESSIONS_TOOL,
       description:
-        'Открытые вкладки Cyborg в проекте этой сессии, включая её саму (self: true): номер, подпись вкладки, каталог запуска и текущий, состояние и хвост последнего ответа. ' +
+        'Открытые вкладки Cyborg в проекте этой сессии, включая её саму (self: true): номер, подпись вкладки, чем занята, каталог запуска и текущий, состояние и хвост последнего ответа. ' +
+        'title - название разговора, task - первый запрос (обычно постановка задачи), last_request - последний запрос, если он другой; оба до 300 знаков. ' +
         'state: starting - запускается или ждёт подтверждения доверия к каталогу; working - работает, в том числе ждёт своих фоновых задач; ' +
         'waiting - ход завершён, ждёт сообщения; asking - стоит на вопросе, разрешении или лимите и ждёт человека (причина в reason); exited - процесс завершился (код в exit_code), вкладка открыта, закрывает её close_session. ' +
         'queued - сколько сообщений send_to_session ждут в очереди Cyborg. У удалённой сессии есть host, а cwd - путь на хосте. ' +
-        'parent - номер сессии, открывшей эту инструментом; child: true - твоя дочерняя, её закрываешь ты.',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        'parent - номер сессии, открывшей эту инструментом; child: true - твоя дочерняя, её закрываешь ты. ' +
+        'ref и summary - номер задачи и что делает, со слов самой сессии (set_task). ' +
+        'detail: brief - только номер, состояние и номер задачи (без него - название разговора): хватает, чтобы найти нужную сессию; full (по умолчанию) - всё, включая summary, запросы, каталоги и хвост ответа.',
+      inputSchema: {
+        type: 'object',
+        properties: { detail: { type: 'string', enum: ['brief', 'full'], description: 'brief - коротко, full - подробно (по умолчанию).' } },
+        additionalProperties: false,
+      },
     },
     {
       name: SEND_TO_SESSION_TOOL,
@@ -234,6 +349,21 @@ function localTools(dirs: string[]): McpTool[] {
           message: { type: 'string', minLength: 1, description: 'Текст сообщения, может быть многострочным; не начинается с «/», «!» или «#».' },
         },
         required: ['id', 'message'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: SET_TASK_TOOL,
+      description:
+        'Называет соседним сессиям твою задачу: номер и что ты делаешь; они видят это в list_sessions. ' +
+        'Вызови, когда взял задачу и когда сменился её этап; новый вызов заменяет прежний. Человек этот вызов не подтверждает.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          ref: { type: 'string', description: `Номер задачи: ключ Jira, номер issue или MR, имя цели или ветки; до ${TASK_REF_MAX} знаков. Номера нет - не передавай.` },
+          summary: { type: 'string', minLength: 1, description: `Что делаешь сейчас, одной строкой до ${TASK_SUMMARY_MAX} знаков: задача и этап.` },
+        },
+        required: ['summary'],
         additionalProperties: false,
       },
     },
@@ -275,19 +405,21 @@ export function promptProblem(text: string, name: string, limitHint = ''): strin
   return null;
 }
 
-export interface OpenSessionArgs {
+export interface OpenSessionArgs extends ModelChoice {
   prompt: string;
   repo: string;
 }
 
 /** Аргументы от модели; ошибка - строка, её текст вернётся модели. */
 export function validateOpenSession(value: unknown, dirs: string[]): OpenSessionArgs | string {
-  const { prompt, repo } = args(value);
+  const { prompt, repo, model, effort } = args(value);
   if (typeof prompt !== 'string' || !prompt.trim()) return 'prompt - непустая строка';
   const problem = promptProblem(prompt, 'prompt', ': сократи задание или передай его файлом');
   if (problem) return problem;
   if (typeof repo !== 'string' || !dirs.includes(repo)) return `repo - один из каталогов проекта: ${dirs.join(', ')}`;
-  return { prompt: prompt.trim(), repo };
+  const choice = readModelChoice({ model, effort });
+  if (typeof choice === 'string') return choice;
+  return { prompt: prompt.trim(), repo, ...choice };
 }
 
 export function validateSend(value: unknown, peers: SessionInfo[], caller: number): { id: number; message: string } | string {
@@ -328,7 +460,7 @@ export interface Limits {
   idle_timeout_min?: number;
 }
 
-export interface SpawnArgs {
+export interface SpawnArgs extends ModelChoice {
   host: string;
   repo: string;
   branch: string;
@@ -345,7 +477,7 @@ const LIMIT_RANGES: Record<keyof Limits, [number, number]> = {
 
 /** Аргументы spawn_agent от модели; ошибка - строка, её текст вернётся модели. */
 export function validateSpawn(value: unknown, dirs: string[], hosts: string[]): SpawnArgs | string {
-  const { host, repo, branch, prompt, limits, keep } = args(value);
+  const { host, repo, branch, prompt, limits, keep, model, effort } = args(value);
   if (typeof host !== 'string' || !hosts.includes(host)) return `host - один из хостов проекта: ${hosts.join(', ')}`;
   if (typeof repo !== 'string' || !dirs.includes(repo)) return `repo - один из каталогов проекта: ${dirs.join(', ')}`;
   const bad = branchNameProblem(branch);
@@ -354,7 +486,9 @@ export function validateSpawn(value: unknown, dirs: string[], hosts: string[]): 
   const problem = promptProblem(prompt, 'prompt', ': сократи задание или передай его файлом');
   if (problem) return problem;
   if (keep !== undefined && typeof keep !== 'boolean') return 'keep - true или false';
-  const out: SpawnArgs = { host, repo, branch: branch as string, prompt: prompt.trim(), keep: keep === true };
+  const choice = readModelChoice({ model, effort });
+  if (typeof choice === 'string') return choice;
+  const out: SpawnArgs = { host, repo, branch: branch as string, prompt: prompt.trim(), keep: keep === true, ...choice };
   if (limits === undefined) return out;
   if (typeof limits !== 'object' || limits === null || Array.isArray(limits)) return 'limits - объект';
   const parsed: Limits = {};
@@ -365,6 +499,32 @@ export function validateSpawn(value: unknown, dirs: string[], hosts: string[]): 
     parsed[key as keyof Limits] = val;
   }
   return { ...out, limits: parsed };
+}
+
+export const TASK_REF_MAX = 80;
+export const TASK_SUMMARY_MAX = 200;
+
+const oneLine = (text: string): string => cleanMessage(text).replace(/\s+/g, ' ').trim();
+
+/** set_task: номер и описание - одной строкой в пределах, иначе list_sessions разросся бы. */
+export function validateSetTask(value: unknown): { ref?: string; summary: string } | string {
+  const { ref, summary } = args(value);
+  if (typeof summary !== 'string' || !oneLine(summary)) return 'summary - непустая строка';
+  const text = oneLine(summary);
+  if (text.length > TASK_SUMMARY_MAX) return `summary длиннее ${TASK_SUMMARY_MAX} знаков: оставь задачу и этап`;
+  if (ref === undefined) return { summary: text };
+  if (typeof ref !== 'string' || !oneLine(ref)) return 'ref - непустая строка';
+  const id = oneLine(ref);
+  if (id.length > TASK_REF_MAX) return `ref длиннее ${TASK_REF_MAX} знаков: только номер задачи`;
+  return { ref: id, summary: text };
+}
+
+export type ListDetail = 'brief' | 'full';
+
+export function validateList(value: unknown): ListDetail | string {
+  const { detail } = args(value);
+  if (detail === undefined) return 'full';
+  return detail === 'brief' || detail === 'full' ? detail : 'detail - brief или full';
 }
 
 export type ReportStatus = 'ok' | 'failed' | 'blocked';
@@ -407,7 +567,19 @@ export function validateCloseAgent(value: unknown, peers: SessionInfo[]): { id: 
 
 const tail = (text: string): string => (text.length > ANSWER_TAIL ? `…${text.slice(-ANSWER_TAIL)}` : text);
 
-export function describePeers(peers: SessionInfo[], caller: number): string {
+export function describePeers(peers: SessionInfo[], caller: number, detail: ListDetail = 'full'): string {
+  if (detail === 'brief') {
+    return JSON.stringify(
+      peers.map((p) => ({
+        id: p.id,
+        ...(p.id === caller ? { self: true } : {}),
+        ...(p.host ? { host: p.host } : {}),
+        ...(p.parent === caller ? { child: true } : {}),
+        state: p.state,
+        ...(p.ref ? { ref: p.ref } : p.title ? { title: p.title } : {}),
+      })),
+    );
+  }
   return JSON.stringify(
     peers.map((p) => ({
       id: p.id,
@@ -415,6 +587,11 @@ export function describePeers(peers: SessionInfo[], caller: number): string {
       ...(p.id === caller ? { self: true } : {}),
       ...(p.host ? { host: p.host, ...(p.link ? { link: p.link } : {}) } : {}),
       ...(p.parent !== undefined ? { parent: p.parent, ...(p.parent === caller ? { child: true } : {}) } : {}),
+      ...(p.ref ? { ref: p.ref } : {}),
+      ...(p.summary ? { summary: p.summary } : {}),
+      ...(p.title ? { title: p.title } : {}),
+      ...(p.task ? { task: p.task } : {}),
+      ...(p.lastPrompt && p.lastPrompt !== p.task ? { last_request: p.lastPrompt } : {}),
       repo: p.dirs[0],
       cwd: p.cwd,
       state: p.state,
@@ -445,6 +622,7 @@ export interface RemoteHandoff {
 
 interface Pending extends HandoffRequest {
   prompt: string;
+  choice: ModelChoice;
   remote?: RemoteHandoff;
   resolve: (id: number) => void;
   reject: (error: Error) => void;
@@ -462,17 +640,17 @@ export class Handoffs {
   ) {}
 
   /** Номер новой сессии, когда интерфейс её создал. */
-  request(from: number, repo: string, prompt: string, remote?: RemoteHandoff): Promise<number> {
+  request(from: number, repo: string, prompt: string, remote?: RemoteHandoff, choice: ModelChoice = {}): Promise<number> {
     const hid = randomUUID();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.fail(hid, `интерфейс Cyborg не открыл вкладку за ${this.timeoutMs / 1000} с`), this.timeoutMs);
-      this.pending.set(hid, { hid, from, repo, prompt, remote, resolve, reject, timer });
+      this.pending.set(hid, { hid, from, repo, prompt, choice, remote, resolve, reject, timer });
       if (!this.send({ hid, from, repo, ...(remote ? { host: remote.host } : {}) })) this.fail(hid, 'окно Cyborg закрыто');
     });
   }
 
   /** Передача для session:create: ключ одноразовый, каталог - тот, что выбрала модель. */
-  take(hid: unknown, cwd: unknown): Pick<Pending, 'prompt' | 'remote' | 'from' | 'resolve' | 'reject'> | null {
+  take(hid: unknown, cwd: unknown): Pick<Pending, 'prompt' | 'choice' | 'remote' | 'from' | 'resolve' | 'reject'> | null {
     const entry = typeof hid === 'string' ? this.pending.get(hid) : undefined;
     if (!entry || entry.repo !== cwd) return null;
     this.pending.delete(entry.hid);
@@ -503,6 +681,8 @@ export interface SessionsPort {
   reportLocal?(id: number, report: ReportArgs): string;
   /** Вкладку закрывает сессия инструментом, а не человек. */
   noteClosing?(id: number, caller: number): void;
+  /** Задача, объявленная сессией (set_task). */
+  setTask?(id: number, task: { ref?: string; summary: string }): void;
 }
 
 /** Кнопки: главный процесс проверяет и пишет, отказ - исключение с причиной. */
@@ -511,6 +691,15 @@ export interface ButtonsToolsPort {
   add(caller: number, args: unknown): string;
   update(caller: number, args: unknown): string;
   disable(caller: number, args: unknown): string;
+}
+
+/** Паспорт проекта: проба ли эта вкладка и приём итога пробы; вкладка ли настройки, её список пунктов и закрытие пункта. */
+export interface PassportToolsPort {
+  isProbe(id: number): boolean;
+  report(caller: number, args: unknown): string;
+  isFix(id: number): boolean;
+  items(caller: number): Promise<string>;
+  close(caller: number, args: unknown): Promise<string>;
 }
 
 /** Удалённая часть: проверка хоста и лимитов, итог, завершение. Тексты результатов формирует она. */
@@ -528,12 +717,15 @@ export function createSessionTools(
   closeSelfDelayMs = CLOSE_SELF_DELAY_MS,
   remote?: RemoteToolsPort,
   buttons?: ButtonsToolsPort,
+  passport?: PassportToolsPort,
 ): McpBackend {
   const contextOf = (caller: number): ToolContext => ({
     kind: sessions.kindOf?.(caller) ?? 'local',
     hosts: remote ? (sessions.hostsOf?.(caller) ?? []) : [],
     child: !!sessions.reportLocal && (sessions.parentOf?.(caller) ?? null) !== null,
     buttons: !!buttons,
+    passport: !!passport?.isProbe(caller),
+    passportFix: !!passport?.isFix(caller),
   });
   return {
     tools: (caller) => {
@@ -546,11 +738,25 @@ export function createSessionTools(
       if (!dirs || !peers) throw new Error('сессия завершена');
       // tools/call не обязан следовать tools/list: набор инструментов контекста - и есть право вызова.
       if (!sessionTools(dirs, contextOf(caller)).some((t) => t.name === name)) throw new Error(`инструмент ${name} недоступен этой сессии`);
+      if (name === REPORT_PASSPORT_TOOL && passport) return passport.report(caller, value);
+      if (name === LIST_PASSPORT_ITEMS_TOOL && passport) return passport.items(caller);
+      if (name === CLOSE_PASSPORT_ITEM_TOOL && passport) return passport.close(caller, value);
       if (buttons && BUTTON_TOOLS.includes(name)) {
         if (name === LIST_BUTTONS_TOOL) return buttons.list(caller);
         return name === ADD_BUTTON_TOOL ? buttons.add(caller, value) : name === UPDATE_BUTTON_TOOL ? buttons.update(caller, value) : buttons.disable(caller, value);
       }
-      if (name === LIST_SESSIONS_TOOL) return describePeers(peers, caller);
+      if (name === LIST_SESSIONS_TOOL) {
+        const detail = validateList(value);
+        if (detail !== 'brief' && detail !== 'full') throw new Error(detail);
+        return describePeers(peers, caller, detail);
+      }
+      if (name === SET_TASK_TOOL) {
+        const valid = validateSetTask(value);
+        if (typeof valid === 'string') throw new Error(valid);
+        if (!sessions.setTask) throw new Error(`инструмент ${name} недоступен этой сессии`);
+        sessions.setTask(caller, valid);
+        return valid.ref ? `Задача ${valid.ref} названа соседним сессиям.` : 'Задача названа соседним сессиям.';
+      }
       if (name === SEND_TO_SESSION_TOOL) {
         const valid = validateSend(value, peers, caller);
         if (typeof valid === 'string') throw new Error(valid);
@@ -594,13 +800,13 @@ export function createSessionTools(
         const valid = validateSpawn(value, dirs, sessions.hostsOf?.(caller) ?? []);
         if (typeof valid === 'string') throw new Error(valid);
         await remote.prepare(valid.host, valid.repo, valid.limits);
-        const id = await handoffs.request(caller, valid.repo, valid.prompt, { host: valid.host, branch: valid.branch, limits: valid.limits, keep: valid.keep });
+        const id = await handoffs.request(caller, valid.repo, valid.prompt, { host: valid.host, branch: valid.branch, limits: valid.limits, keep: valid.keep }, { model: valid.model, effort: valid.effort });
         return `Открыта вкладка удалённой сессии ${id} на ${valid.host}: клоны готовятся, итог придёт сообщением после report_done.`;
       }
       if (name !== OPEN_SESSION_TOOL) throw new Error(`неизвестный инструмент ${name}`);
       const valid = validateOpenSession(value, dirs);
       if (typeof valid === 'string') throw new Error(valid);
-      const id = await handoffs.request(caller, valid.repo, valid.prompt);
+      const id = await handoffs.request(caller, valid.repo, valid.prompt, undefined, { model: valid.model, effort: valid.effort });
       return `Открыта вкладка сессии ${id} в ${valid.repo}.`;
     },
   };

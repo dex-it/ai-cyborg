@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { describe, it, type TestContext } from 'node:test';
 import { Daemon } from '../src/agentd/daemon';
 import { SLEEP_IDLE_MS, type Msg } from '../src/agentd/protocol';
 import { bundleOf, installScript } from '../src/main/remote/install';
@@ -14,6 +14,8 @@ import type { Project } from '../src/main/projects';
 import { SessionManager } from '../src/main/sessions';
 import { projectDirName } from '../src/main/history';
 import { rig, until, type Rig } from './daemon-rig';
+import { literal, managed, selected, type Def } from './env-rig';
+import { useManagedEnv } from '../src/main/child-env';
 
 const BUNDLE = bundleOf('// agentd stub\n');
 const TOKEN = (n: number): string => String(n).padStart(43, 'T');
@@ -1046,7 +1048,7 @@ describe('доступы git и Claude', () => {
   it('claude на хосте без входа: без токена - отказ с подсказкой, с токеном - запуск', async (t) => {
     const { ssh } = world(t);
     ssh.preflight = ((base) => (home: string) => base(home).replace('{"loggedIn":true}', '{"loggedIn":false}'))(ssh.preflight);
-    await assert.rejects(side(t, ssh).remote.create(project, human, { origin: 'human' }), /не залогинен[\s\S]*Вход Claude на хостах/);
+    await assert.rejects(side(t, ssh).remote.create(project, human, { origin: 'human' }), /не залогинен[\s\S]*Хосты…/);
     const info = await side(t, ssh, { deps: { claudeToken: () => CLAUDE } }).remote.create(project, human, { origin: 'human' });
     assert.equal(info.host, 'dev1');
   });
@@ -1172,5 +1174,174 @@ describe('голосовой ввод: туннель микрофона', () =>
     await until(() => ssh.seen.filter((m) => m.type === 'attach').length >= 1);
     a.sessions.write(info.id, 'x');
     await until(() => r.procs[0].written.includes('x'));
+  });
+});
+
+describe('удалённые сессии и окружение Cyborg', () => {
+  const lit = (name: string, value: string) => ({ name, candidates: [literal(1, value)], choice: selected(1) });
+  const unsetDef = (name: string) => ({ name, choice: { kind: 'unset' as const } });
+  const spawnOf = (ssh: FakeSsh) => ssh.seen.find((m) => m.type === 'spawn') as any;
+
+  it('spawn несёт выбранные и снятые переменные, процесс на хосте получает их', async (t) => {
+    const { r, ssh } = world(t);
+    process.env.ENVT_REMOTE_GONE = 'x';
+    t.after(() => void delete process.env.ENVT_REMOTE_GONE);
+    const { env } = managed(t, [lit('ENVT_REMOTE_SET', 'v1'), unsetDef('ENVT_REMOTE_GONE')]);
+    const a = side(t, ssh, { deps: { env } });
+    await a.remote.create(project, human, { origin: 'human' });
+    assert.deepEqual(spawnOf(ssh).vars, { set: { ENVT_REMOTE_SET: 'v1' }, unset: ['ENVT_REMOTE_GONE'] });
+    await until(() => r.spawned.length === 1);
+    assert.equal(r.spawned[0].env.ENVT_REMOTE_SET, 'v1');
+    assert.equal('ENVT_REMOTE_GONE' in r.spawned[0].env, false);
+  });
+
+  it('без выбранного spawn несёт пустые vars', async (t) => {
+    const { ssh } = world(t);
+    const { env } = managed(t, [{ name: 'ENVT_REMOTE_IDLE', candidates: [literal(1, 'v')] }]);
+    await side(t, ssh, { deps: { env } }).remote.create(project, human, { origin: 'human' });
+    assert.deepEqual(spawnOf(ssh).vars, { set: {}, unset: [] });
+  });
+
+  describe('токен входа Claude на хостах', () => {
+    const token = 'CLAUDE_CODE_OAUTH_TOKEN';
+    const loggedOut = (ssh: FakeSsh): void => {
+      ssh.preflight = (home) => `home=${home}\nuname=Linux\nnode=v20.1.0\ngit=/usr/bin/git\nclaude=/usr/bin/claude\nscript=/usr/bin/script\nauth={"loggedIn":false}\nagentd=${ssh.installed.join(' ')}\n`;
+    };
+
+    const inherit = (t: TestContext, value: string): void => {
+      process.env[token] = value;
+      t.after(() => void delete process.env[token]);
+    };
+    const noToken = (msg: any): boolean => !(token in msg.vars.set) && !msg.vars.unset.includes(token);
+
+    const SAVED = 'sk-ant-oat01-SAVED';
+    const SELECTED = 'sk-ant-oat01-SELECTED';
+    const sources: [name: string, def: Def, saved: string | null, want: string][] = [
+      ['сохранённый во «Входе Claude» сильнее выбранного в «Окружении»; переменная на хост не уходит отдельно', lit(token, SELECTED), SAVED, SAVED],
+      ['без сохранённого - выбранный в «Окружении»', lit(token, SELECTED), null, SELECTED],
+      ['снятый не мешает сохранённому: агент на хосте без входа получает его', unsetDef(token), SAVED, SAVED],
+    ];
+    for (const [name, def, saved, want] of sources) {
+      it(name, async (t) => {
+        const { r, ssh } = world(t);
+        loggedOut(ssh);
+        const { env } = managed(t, [def]);
+        await side(t, ssh, { deps: { env, claudeToken: () => saved } }).remote.create(project, human, { origin: 'human' });
+        assert.equal(spawnOf(ssh).auth.claude, want);
+        assert.ok(noToken(spawnOf(ssh)));
+        await until(() => r.spawned.length === 1);
+        assert.equal(r.spawned[0].env[token], want);
+      });
+    }
+
+    it('без сохранённого и выбора - унаследованный Cyborg', async (t) => {
+      const { ssh } = world(t);
+      loggedOut(ssh);
+      inherit(t, 'sk-ant-oat01-INHERITED');
+      const { env } = managed(t, [{ name: token, candidates: [literal(1, 'sk-ant-oat01-SELECTED')] }]);
+      await side(t, ssh, { deps: { env, claudeToken: () => null } }).remote.create(project, human, { origin: 'human' });
+      assert.equal(spawnOf(ssh).auth.claude, 'sk-ant-oat01-INHERITED');
+    });
+
+    it('снятый без сохранённого прячет и унаследованный: хост без входа отвергается при подключении с отсылкой ко «Входу Claude»', async (t) => {
+      const { ssh } = world(t);
+      loggedOut(ssh);
+      inherit(t, 'sk-ant-oat01-INHERITED');
+      const { env } = managed(t, [unsetDef(token)]);
+      const a = side(t, ssh, { deps: { env, claudeToken: () => null } });
+      await assert.rejects(a.remote.create(project, human, { origin: 'human' }), /не залогинен: .*вкладка «Вход Claude»/);
+      assert.equal(ssh.seen.some((m) => m.type === 'spawn'), false);
+    });
+
+    it('сохранённый очищен на хосте, проверенном с ним: создание отвергнуто, сессия в менеджере не осталась', async (t) => {
+      const { ssh } = world(t);
+      loggedOut(ssh);
+      let saved: string | null = 'sk-ant-oat01-SAVED';
+      const a = side(t, ssh, { deps: { claudeToken: () => saved } });
+      await a.remote.create(project, human, { origin: 'human' });
+      saved = null;
+      await assert.rejects(a.remote.create(project, human, { origin: 'human' }), /не залогинен: .*вкладка «Вход Claude»/);
+      assert.equal(ssh.seen.filter((m) => m.type === 'spawn').length, 1);
+    });
+
+    it('без токена на хосте, где claude залогинен сам: сессия создаётся без токена', async (t) => {
+      const { r, ssh } = world(t);
+      const { env } = managed(t, [unsetDef(token)]);
+      await side(t, ssh, { deps: { env, claudeToken: () => null } }).remote.create(project, human, { origin: 'human' });
+      assert.equal(spawnOf(ssh).auth.claude, undefined);
+      await until(() => r.spawned.length === 1);
+      assert.equal(token in r.spawned[0].env, false);
+    });
+  });
+
+  it('демон без возможности vars: сессия создаётся, вкладка получает заметку', async (t) => {
+    const { ssh } = world(t);
+    const { env } = managed(t, [lit('ENVT_REMOTE_SET', 'v1')]);
+    const a = side(t, ssh, { deps: { env } });
+    await a.remote.create(project, human, { origin: 'human' });
+    (a.remote as any).links.get('dev1').features = [];
+    const info = await a.remote.create(project, human, { origin: 'human' });
+    assert.ok((info.notes ?? []).some((n) => /старой версии[\s\S]*переменные окружения/.test(n)));
+  });
+
+  it('перезапуск: сессия засыпает и просыпается с новым окружением, прежняя вкладка закрыта, «уснула» никому не пишется', async (t) => {
+    const r = rig(t, { tickMs: 10, version: BUNDLE.version });
+    const ssh = new FakeSsh(r.daemon, r.home);
+    const { env } = managed(t, [{ name: 'ENVT_REMOTE_SET', candidates: [literal(1, 'v1')] }]);
+    useManagedEnv(env);
+    t.after(() => useManagedEnv(null));
+    const a = side(t, ssh, { deps: { env } });
+    const info = await a.remote.create(project, human, { origin: 'human' });
+    await until(() => r.spawned.length === 1);
+    const sid = sidOf(ssh);
+    const cwd = JSON.parse(fs.readFileSync(path.join(r.home, '.cyborg', 'sessions', sid, 'meta.json'), 'utf8')).cwd;
+    const journal = path.join(r.home, '.claude', 'projects', projectDirName(cwd));
+    fs.mkdirSync(journal, { recursive: true });
+    fs.writeFileSync(path.join(journal, `${sid}.jsonl`), JSON.stringify({ type: 'ai-title', aiTitle: 'разговор' }) + '\n');
+    assert.equal('ENVT_REMOTE_SET' in r.spawned[0].env, false);
+    await env.select('ENVT_REMOTE_SET', '00000001');
+    assert.deepEqual(a.sessions.staleSessions().map((s) => [s.id, s.names]), [[info.id, ['ENVT_REMOTE_SET']]]);
+    const woke = await a.remote.restart(project, info.id);
+    await until(() => r.spawned.length === 2);
+    assert.equal(r.spawned[1].env.ENVT_REMOTE_SET, 'v1');
+    assert.notEqual(woke.id, info.id);
+    assert.ok(a.closedTabs.includes(info.id));
+    assert.equal(a.events.some((e) => e.channel === 'remote:report'), false);
+    assert.deepEqual(a.sessions.staleSessions(), []);
+    assert.ok(fs.readFileSync(path.join(r.home, '.cyborg', 'sessions', sid, 'launch.sh'), 'utf8').includes(`'--resume' '${sid}'`));
+  });
+
+  it('перезапуск: демон без sleep - отказ с причиной, сессия работает', async (t) => {
+    const { r, ssh } = world(t);
+    const a = side(t, ssh);
+    const info = await a.remote.create(project, human, { origin: 'human' });
+    (a.remote as any).links.get('dev1').features = [];
+    await assert.rejects(a.remote.restart(project, info.id), /старой версии/);
+    assert.equal(ssh.seen.some((m) => m.type === 'sleep'), false);
+    assert.equal(a.remote.isRemote(info.id), true);
+    await until(() => r.spawned.length === 1);
+  });
+
+  it('перезапуск: вкладка, открытая другой сессией, не перезапускается и помечается без кнопки; сессия работает', async (t) => {
+    const r = rig(t, { tickMs: 10, version: BUNDLE.version });
+    const ssh = new FakeSsh(r.daemon, r.home);
+    const { env } = managed(t, [{ name: 'ENVT_REMOTE_SET', candidates: [literal(1, 'v1')] }]);
+    useManagedEnv(env);
+    t.after(() => useManagedEnv(null));
+    const a = side(t, ssh, { deps: { env } });
+    const caller = a.sessions.adopt({ project: 'p', term: { write() {}, resize() {}, kill() {} }, dirs: ['/loc/a', '/loc/b'], cwd: '/loc/a', remote: { host: 'local', origin: 'human', keep: false, online: true } });
+    const info = await a.remote.create(project, human, { origin: 'tool', spawnedBy: caller });
+    await until(() => r.spawned.length === 1);
+    await env.select('ENVT_REMOTE_SET', '00000001');
+    assert.deepEqual(a.sessions.staleSessions().filter((s) => s.id === info.id), [{ id: info.id, names: ['ENVT_REMOTE_SET'], noRestart: true }]);
+    await assert.rejects(a.remote.restart(project, info.id), /ведёт вызвавшая/);
+    assert.equal(ssh.seen.some((m) => m.type === 'sleep'), false);
+    assert.equal(a.remote.isRemote(info.id), true);
+    assert.equal(r.spawned.length, 1);
+  });
+
+  it('перезапуск: сессии нет - отказ', async (t) => {
+    const { ssh } = world(t);
+    await assert.rejects(side(t, ssh).remote.restart(project, 4242), /не найдена/);
   });
 });

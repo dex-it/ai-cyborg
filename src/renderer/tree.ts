@@ -202,8 +202,12 @@ export class TreeView {
     }
     // Удалённые файлы на диске уже не видны, но в дереве их надо показать.
     const names = new Set(entries.map((e) => e.name));
+    const gone = new Set<string>();
     for (const [file, code] of Object.entries(state.status)) {
-      if (code === 'D' && parentRel(file) === rel && !names.has(basename(file))) entries.push({ name: basename(file), isDir: false });
+      if (code === 'D' && parentRel(file) === rel && !names.has(basename(file))) {
+        entries.push({ name: basename(file), isDir: false });
+        gone.add(basename(file));
+      }
     }
     entries.sort((a, b) => Number(b.isDir) - Number(a.isDir) || a.name.localeCompare(b.name));
     const changedDirs = new Set<string>();
@@ -233,6 +237,8 @@ export class TreeView {
         row.append(el('span', 'badge st-M', '•'));
       }
       if (this.selected === childAbs) row.classList.add('selected');
+      // «Открыть в системе» и «Запустить в терминале» у такой строки выключены «файла нет на диске» (FR-22003).
+      if (!entry.isDir && gone.has(entry.name)) row.dataset.deleted = '1';
 
       row.addEventListener('click', () => {
         if (entry.isDir) {
@@ -249,11 +255,6 @@ export class TreeView {
           row.setAttribute('aria-selected', 'true');
           this.onOpenFile(childAbs, root);
         }
-      });
-      row.addEventListener('contextmenu', (event) => {
-        if (!event.shiftKey) return;
-        event.preventDefault();
-        void navigator.clipboard.writeText(childAbs).catch(() => undefined);
       });
       container.append(row);
       if (expanded) await this.renderDir(root, state, childAbs, childRel, depth + 1, container);

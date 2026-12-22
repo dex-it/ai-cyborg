@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <!-- frame-src широкий: чужой адрес фрейма отменяет главный процесс (guardNavigation), а отказ CSP оставил бы на месте вида страницу ошибки. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; frame-src cyborg-plugin: * data: blob:" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Cyborg Harness</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="shell">
+      <header id="banners">
+        <div id="banner-state" class="banner" role="status" hidden>
+          <span id="banner-text"></span>
+          <button id="banner-open" type="button">Открыть воркспейс…</button>
+          <button id="banner-create" type="button">Создать…</button>
+          <button id="banner-safe" type="button">Выйти из безопасного режима</button>
+        </div>
+        <div id="banner-problems" class="banner banner-problems" role="status" hidden></div>
+      </header>
+      <aside id="sidebar">
+        <div id="pinned" class="views"></div>
+        <div id="side-tabs" class="tabs" role="tablist" aria-label="Панели проекта"></div>
+        <div id="side-views" class="views deck"></div>
+      </aside>
+      <main id="main">
+        <div id="bar">
+          <div id="stage-tabs" class="tabs" role="tablist" aria-label="Основная область"></div>
+          <div id="toolbar" class="views"></div>
+          <button id="popup-toggle" type="button" aria-controls="popup" aria-expanded="false" hidden>Панель</button>
+          <button id="plugins-open" type="button">Плагины</button>
+        </div>
+        <div id="stage" class="views deck"></div>
+        <div id="strip" class="views"></div>
+      </main>
+      <aside id="popup" class="views" aria-label="Выезжающая панель" inert></aside>
+    </div>
+    <dialog id="plugins-panel" aria-labelledby="plugins-title">
+      <h2 id="plugins-title">Плагины</h2>
+      <ul id="plugins-list" aria-label="Плагины"></ul>
+      <h3>Журнал ядра</h3>
+      <ol id="plugins-journal"></ol>
+      <footer>
+        <button id="plugins-export" type="button">Выгрузить диагностику…</button>
+        <button id="plugins-close" type="button">Закрыть</button>
+      </footer>
+    </dialog>
+    <div id="lock-layer" hidden></div>
+    <script src="app.js"></script>
+  </body>
+</html>

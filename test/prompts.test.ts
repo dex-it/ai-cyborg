@@ -18,6 +18,7 @@ import {
   promptTemplate,
   promptTextProblem,
 } from '../src/main/prompts';
+import { MachineConfig } from '../src/main/machine-config';
 import { PromptStore } from '../src/main/prompt-store';
 import { taskPrompt } from '../src/main/trackers';
 
@@ -253,28 +254,31 @@ describe('Свои кнопки запуска: prompts.json', () => {
 });
 
 
-describe('PromptStore: общий файл промптов', () => {
+describe('PromptStore: промпты в настройках машины', () => {
   let dir: string;
-  let file: string;
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-prm-'));
-    file = path.join(dir, 'prompts.json');
   });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
   const prompts = { 'mr.ci': { text: 'свой' } };
 
   it('нет файла - undefined без замечаний; записанное читается как есть', () => {
-    const store = new PromptStore(file);
+    const store = new PromptStore(new MachineConfig(dir));
     assert.deepEqual(store.read(), { raw: undefined });
     assert.equal(store.load(), undefined);
     store.savePrompts(prompts);
-    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), prompts);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8')).prompts, prompts);
     assert.deepEqual(store.load(), prompts);
   });
 
+  it('прежний prompts.json читается, пока нет config.json', () => {
+    fs.writeFileSync(path.join(dir, 'prompts.json'), JSON.stringify(prompts));
+    assert.deepEqual(new PromptStore(new MachineConfig(dir)).load(), prompts);
+  });
+
   it('файл не JSON: редактору - замечание, старту сессии - ошибка, а не встроенный промпт молча', () => {
-    fs.writeFileSync(file, '{ не json');
-    const store = new PromptStore(file);
+    fs.writeFileSync(path.join(dir, 'prompts.json'), '{ не json');
+    const store = new PromptStore(new MachineConfig(dir));
     assert.match(store.read().problem ?? '', /не разобран/);
     assert.throws(() => store.load(), /не разобран.*Кнопки/s);
   });

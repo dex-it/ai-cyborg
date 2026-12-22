@@ -28,6 +28,7 @@ import { MrsService } from '../src/main/mrs-service';
 import { applyMrDetails } from '../src/renderer/mr-model';
 import type { Project } from '../src/main/projects';
 import { taskKey, TrackersService, type CliResult, type TrackerSettings } from '../src/main/trackers';
+import { fail, ok } from './helpers';
 
 const gh = { kind: 'github' as const, host: 'github.com', path: 'o/r', repos: ['/w/a'] };
 const gl = { kind: 'gitlab' as const, host: 'git.corp', path: 'g/s/p', repos: ['/w/a'] };
@@ -252,8 +253,6 @@ describe('runLimited', () => {
 
 // ---------- MrsService ----------
 
-const ok = (stdout: string, stderr = ''): CliResult => ({ code: 0, stdout, stderr, missing: false });
-const fail = (code: number, stderr: string): CliResult => ({ code, stdout: '', stderr, missing: false });
 const GLAB_STATUS = 'git.corp\n  ✓ Logged in to git.corp as mmx003 (/x)\n';
 const BOTH: TrackerSettings = { github: true, gitlab: true };
 const project: Project = { id: 'p1', name: 'P', description: '', repos: ['/w/a', '/w/b'], trackers: BOTH };

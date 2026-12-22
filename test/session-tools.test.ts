@@ -10,10 +10,16 @@ import {
   Handoffs,
   type HandoffRequest,
   MAX_TEXT_BYTES,
+  sessionTools,
+  type PassportToolsPort,
   validateClose,
   validateOpenSession,
   validateSend,
+  validateSetTask,
+  TASK_SUMMARY_MAX,
 } from '../src/main/session-tools';
+import { AUTO_ALLOWED_TOOLS, hookSettings } from '../src/main/session-state';
+import { modelArgs } from '../src/main/claude-args';
 
 const DIRS = ['/repo/a', '/repo/b'];
 
@@ -32,6 +38,20 @@ describe('validateOpenSession', () => {
     assert.match(validateOpenSession({ prompt: 'я'.repeat(MAX_TEXT_BYTES / 2 + 1), repo: '/repo/a' }, DIRS) as string, /байт/);
     assert.match(validateOpenSession({ prompt: 'x', repo: '/repo/c' }, DIRS) as string, /\/repo\/a, \/repo\/b/);
     assert.equal(typeof validateOpenSession(null, DIRS), 'string');
+  });
+
+  it('модель и effort - из перечня, без них ключей в итоге нет', () => {
+    assert.deepEqual(validateOpenSession({ prompt: 'x', repo: '/repo/a', model: 'sonnet', effort: 'medium' }, DIRS), { prompt: 'x', repo: '/repo/a', model: 'sonnet', effort: 'medium' });
+    assert.match(validateOpenSession({ prompt: 'x', repo: '/repo/a', model: 'gpt' }, DIRS) as string, /model - одно из: haiku, sonnet, opus, fable/);
+    assert.match(validateOpenSession({ prompt: 'x', repo: '/repo/a', effort: '--dangerously-skip-permissions' }, DIRS) as string, /effort - одно из/);
+  });
+});
+
+describe('modelArgs', () => {
+  it('ключи claude только для заданного', () => {
+    assert.deepEqual(modelArgs({ model: 'opus', effort: 'high' }), ['--model', 'opus', '--effort', 'high']);
+    assert.deepEqual(modelArgs({ effort: 'low' }), ['--effort', 'low']);
+    assert.deepEqual(modelArgs(undefined), []);
   });
 });
 
@@ -112,6 +132,13 @@ describe('describePeers', () => {
     assert.deepEqual(['parent' in list[3], 'child' in list[3]], [false, false]);
   });
 
+  it('чем занята: title и task - когда известны, last_request - только если отличается от task', () => {
+    const list = JSON.parse(describePeers([peer(1, 'working'), peer(2, 'waiting', { title: 'Ревью', task: 'сделай ревью', lastPrompt: 'сделай ревью' }), peer(3, 'working', { task: 'почини тест', lastPrompt: '[CC2 → CC3] вопрос' })], 1));
+    assert.deepEqual(['title' in list[0], 'task' in list[0], 'last_request' in list[0]], [false, false, false]);
+    assert.deepEqual([list[1].title, list[1].task, 'last_request' in list[1]], ['Ревью', 'сделай ревью', false]);
+    assert.deepEqual([list[2].task, list[2].last_request], ['почини тест', '[CC2 → CC3] вопрос']);
+  });
+
   it('exit_code - только у завершённой', () => {
     const list = JSON.parse(describePeers([peer(1, 'working'), peer(2, 'exited', { exitCode: 0 })], 1));
     assert.deepEqual([list[1].state, list[1].exit_code], ['exited', 0]);
@@ -130,6 +157,38 @@ describe('reportText', () => {
     assert.equal(childExitText(8, { code: 0, released: true }), 'Вкладку сессии CC8 закрыл человек.');
     assert.equal(childExitText(8, { code: 0, released: true, closedBy: 5 }), 'Вкладку сессии CC8 закрыла сессия CC5.');
     assert.equal(childExitText(8, { code: 0, released: true, closedBy: 8 }), 'Сессия CC8 закрыла свою вкладку.');
+  });
+});
+
+describe('set_task и подробность list_sessions', () => {
+  it('validateSetTask: одна строка в пределах, ref необязателен', () => {
+    assert.deepEqual(validateSetTask({ summary: ' ревью \n PR ' }), { summary: 'ревью PR' });
+    assert.deepEqual(validateSetTask({ ref: ' DEX-12 ', summary: 'чиню тест' }), { ref: 'DEX-12', summary: 'чиню тест' });
+    assert.match(validateSetTask({ summary: ' ' }) as string, /summary/);
+    assert.match(validateSetTask({ summary: 'x'.repeat(TASK_SUMMARY_MAX + 1) }) as string, /длиннее/);
+    assert.match(validateSetTask({ ref: 'x'.repeat(81), summary: 's' }) as string, /ref длиннее/);
+    assert.match(validateSetTask({ ref: 5, summary: 's' }) as string, /ref/);
+  });
+
+  it('объявленная задача видна соседке: brief - номер и состояние, full - ещё summary и всё прочее', async () => {
+    const declared = new Map<number, { ref?: string; summary: string }>();
+    const peers = (): SessionInfo[] => [peer(1, 'working', { title: 'Ревью', lastAnswer: 'хвост' }), peer(2, 'waiting', { ...declared.get(2), parent: 1 })];
+    const backend = createSessionTools(
+      { dirsOf: () => DIRS, peers, say: async () => 'sent', setTask: (id, task) => void declared.set(id, task) },
+      { request: async () => 1 },
+      () => {},
+    );
+    assert.equal(await backend.call(2, 'set_task', { ref: 'DEX-7', summary: 'пишу миграцию, этап тестов' }), 'Задача DEX-7 названа соседним сессиям.');
+    const brief = JSON.parse(await backend.call(1, 'list_sessions', { detail: 'brief' }));
+    assert.deepEqual(brief, [{ id: 1, self: true, state: 'working', title: 'Ревью' }, { id: 2, child: true, state: 'waiting', ref: 'DEX-7' }]);
+    const full = JSON.parse(await backend.call(1, 'list_sessions', {}));
+    assert.deepEqual([full[1].ref, full[1].summary, full[0].last_answer], ['DEX-7', 'пишу миграцию, этап тестов', 'хвост']);
+    await assert.rejects(backend.call(1, 'list_sessions', { detail: 'all' }), /brief или full/);
+  });
+
+  it('set_task разрешён настройками сессии: человек его не подтверждает', () => {
+    assert.deepEqual(hookSettings().permissions.allow, AUTO_ALLOWED_TOOLS);
+    assert.ok(AUTO_ALLOWED_TOOLS.every((t) => t.startsWith('mcp__cyborg__')) && AUTO_ALLOWED_TOOLS.includes('mcp__cyborg__set_task'));
   });
 });
 
@@ -214,7 +273,11 @@ describe('createSessionTools', () => {
   it('open_session передаёт задачу интерфейсу и называет номер новой сессии; list_sessions - перечень', async () => {
     const { backend, requested } = tools([peer(1, 'working')]);
     assert.match(await backend.call(1, 'open_session', { prompt: 'задача', repo: '/repo/b' }), /сессии 42 в \/repo\/b/);
-    assert.deepEqual(requested, [[1, '/repo/b', 'задача']]);
+    await backend.call(1, 'open_session', { prompt: 'механика', repo: '/repo/a', model: 'sonnet', effort: 'low' });
+    assert.deepEqual(requested, [
+      [1, '/repo/b', 'задача', undefined, { model: undefined, effort: undefined }],
+      [1, '/repo/a', 'механика', undefined, { model: 'sonnet', effort: 'low' }],
+    ]);
     assert.equal(JSON.parse(await backend.call(1, 'list_sessions', {}))[0].self, true);
   });
 
@@ -245,6 +308,7 @@ describe('Handoffs', () => {
     assert.equal(handoffs.take(hid, '/repo/b'), null);
     const taken = handoffs.take(hid, '/repo/a');
     assert.equal(taken?.prompt, 'задание');
+    assert.deepEqual(taken?.choice, {});
     assert.equal(handoffs.take(hid, '/repo/a'), null);
     taken!.resolve(7);
     assert.equal(await pending, 7);
@@ -259,5 +323,56 @@ describe('Handoffs', () => {
     await assert.rejects(handoffs.request(1, '/repo/a', 'x'), /за 0.02 с/);
     assert.equal(handoffs.take(sent[1].hid, '/repo/a'), null);
     await assert.rejects(new Handoffs(() => false).request(1, '/repo/a', 'x'), /окно Cyborg закрыто/);
+  });
+});
+
+describe('инструменты настройки паспорта', () => {
+  const names = (ctx: { passport?: boolean; passportFix?: boolean }) => sessionTools(DIRS, { kind: 'local', hosts: [], ...ctx }).map((t) => t.name);
+
+  it('список и закрытие выдаются только вкладке настройки, независимо от report_passport; прочая выдача прежняя', () => {
+    const base = names({});
+    assert.ok(!base.includes('list_passport_items') && !base.includes('close_passport_item') && !base.includes('report_passport'));
+    const fix = names({ passportFix: true });
+    assert.deepEqual(fix.filter((n) => !base.includes(n)), ['list_passport_items', 'close_passport_item']);
+    const probe = names({ passport: true });
+    assert.deepEqual(probe.filter((n) => !base.includes(n)), ['report_passport']);
+    assert.deepEqual(names({ passport: true, passportFix: true }).filter((n) => !base.includes(n)), ['report_passport', 'list_passport_items', 'close_passport_item']);
+  });
+
+  it('схема закрытия: repo - из каталогов сессии, все поля обязательны, лишних нет', () => {
+    const tool = sessionTools(DIRS, { kind: 'local', hosts: [], passportFix: true }).find((t) => t.name === 'close_passport_item')!;
+    const schema = tool.inputSchema as { properties: Record<string, { enum?: string[]; minLength?: number }>; required: string[]; additionalProperties: boolean };
+    assert.deepEqual(schema.properties.repo.enum, DIRS);
+    assert.deepEqual(schema.required, ['id', 'repo', 'answer', 'source']);
+    assert.equal(schema.additionalProperties, false);
+    assert.equal(schema.properties.answer.minLength, 1);
+  });
+
+  it('вызовы уходят в порт; вкладка без регистрации настройки получает отказ, а не данные', async () => {
+    const calls: string[] = [];
+    const fixTabs = new Set([2]);
+    const port: PassportToolsPort = {
+      isProbe: () => false,
+      report: () => 'r',
+      isFix: (id) => fixTabs.has(id),
+      items: async (caller) => (calls.push(`items ${caller}`), 'список'),
+      close: async (caller, args) => (calls.push(`close ${caller} ${JSON.stringify(args)}`), 'закрыто'),
+    };
+    const backend = createSessionTools({ dirsOf: () => DIRS, peers: () => [peer(1, 'working'), peer(2, 'working')], say: async () => 'sent' }, { request: async () => 1 }, () => {}, 10, undefined, undefined, port);
+    assert.ok(backend.tools(2).some((t) => t.name === 'close_passport_item'));
+    assert.ok(!backend.tools(1).some((t) => t.name === 'close_passport_item'));
+    assert.equal(await backend.call(2, 'list_passport_items', {}), 'список');
+    assert.equal(await backend.call(2, 'close_passport_item', { id: 'why' }), 'закрыто');
+    await assert.rejects(backend.call(1, 'list_passport_items', {}), /недоступен этой сессии/);
+    await assert.rejects(backend.call(1, 'close_passport_item', { id: 'why' }), /недоступен этой сессии/);
+    assert.deepEqual(calls, ['items 2', 'close 2 {"id":"why"}']);
+    fixTabs.clear();
+    await assert.rejects(backend.call(2, 'list_passport_items', {}), /недоступен этой сессии/);
+  });
+
+  it('закрытие пункта подтверждает человек в терминале: инструменты паспорта не в автоматически разрешённых', () => {
+    const allowed = hookSettings().permissions.allow;
+    assert.ok(!AUTO_ALLOWED_TOOLS.some((t) => /passport/.test(t)));
+    assert.ok(!allowed.some((t) => /passport/.test(t)));
   });
 });
