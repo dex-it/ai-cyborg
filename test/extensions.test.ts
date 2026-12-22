@@ -4,12 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { claudePaths, loadExtensions, parseJsonOutput, parseMcpList, probeMcp, type ClaudeResult, type ClaudeRunner, type ExtensionsEnv } from '../src/main/extensions';
+import { write } from './helpers';
 
 const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-ext-')));
-const write = (dir: string, rel: string, text: string) => {
-  fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-  fs.writeFileSync(path.join(dir, rel), text);
-};
 const ok = (stdout: string): ClaudeResult => ({ code: 0, stdout, stderr: '', missing: false, timedOut: false });
 
 interface Lab {

@@ -25,15 +25,10 @@ describe('childSlot', () => {
     return false;
   };
 
-  it('первый ребёнок встаёт сразу справа от родителя, а не в конец', () => {
-    assert.equal(childSlot(['p', 'x', 'y'], 'p', under('p')), 1);
-  });
-
-  it('следующий ребёнок - за уже открытыми детьми и их потомками, но перед чужой вкладкой', () => {
-    assert.equal(childSlot(['p', 'c1', 'g1', 'c2', 'x'], 'p', under('p')), 4);
-  });
-
-  it('родителя в списке нет - в конец', () => {
-    assert.equal(childSlot(['x', 'y'], 'p', under('p')), 2);
-  });
+  const cases: [name: string, tabs: string[], want: number][] = [
+    ['первый ребёнок встаёт сразу справа от родителя, а не в конец', ['p', 'x', 'y'], 1],
+    ['следующий ребёнок - за уже открытыми детьми и их потомками, но перед чужой вкладкой', ['p', 'c1', 'g1', 'c2', 'x'], 4],
+    ['родителя в списке нет - в конец', ['x', 'y'], 2],
+  ];
+  for (const [name, tabs, want] of cases) it(name, () => assert.equal(childSlot(tabs, 'p', under('p')), want));
 });

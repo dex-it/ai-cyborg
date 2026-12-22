@@ -8,16 +8,13 @@ import { gitDiffSearch, gitGrep, matchLines, parseDiff } from '../src/main/git-s
 import { validateSearchRequest } from '../src/main/search-args';
 import { SearchRunner } from '../src/main/search-run';
 import type { SearchOptions, SearchRequest } from '../src/shared/search-pattern';
+import { write } from './helpers';
 
 const plain: SearchOptions = { regex: false, caseSensitive: false, wholeWord: false };
 const req = (root: string, query: string, options: Partial<SearchOptions> = {}): SearchRequest => ({ root, query, options: { ...plain, ...options } });
 const signal = () => new AbortController().signal;
 
 const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-search-')));
-const write = (dir: string, rel: string, text: string) => {
-  fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-  fs.writeFileSync(path.join(dir, rel), text);
-};
 const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
 
 /** Репозиторий с одним коммитом: a.txt (3 строки), sub/b.ts. */

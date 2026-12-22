@@ -22,9 +22,8 @@ import {
 } from '../src/main/trackers';
 import { emptyView } from '../src/renderer/task-model';
 import { claudeArgs, SESSION_PROMPT } from '../src/main/claude-args';
+import { fail, ok } from './helpers';
 
-const ok = (stdout: string, stderr = ''): CliResult => ({ code: 0, stdout, stderr, missing: false });
-const fail = (code: number, stderr: string): CliResult => ({ code, stdout: '', stderr, missing: false });
 const GLAB_STATUS = `gitlab.com
   x gitlab.com: api call failed: GET https://gitlab.com/api/v4/user: 401 {message: 401 Unauthorized}
   ✓ Git operations for gitlab.com configured to use ssh protocol.
