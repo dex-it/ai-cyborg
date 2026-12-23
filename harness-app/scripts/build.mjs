@@ -6,6 +6,7 @@ import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { appVersion } from './lib/app-version.mjs';
 import { buildDelivery, readJson } from './lib/delivery.mjs';
 import { linkHarness } from './lib/link.mjs';
 
@@ -39,7 +40,8 @@ const bundle = buildDelivery({
   ...(process.env.CYBORG_BUNDLE_DIR ? { bundleDir: resolve(process.env.CYBORG_BUNDLE_DIR) } : { pluginsRepo: resolve(process.env.CYBORG_PLUGINS_DIR ?? sibling('cyborg-plugins')) }),
 });
 writeFileSync(join(dist, 'bundle.json'), `${JSON.stringify(bundle, null, 2)}\n`);
-const { name, productName, version } = readJson(join(app, 'package.json'));
+const { name, productName } = readJson(join(app, 'package.json'));
+const version = appVersion(app);
 // dist - самостоятельный каталог приложения: `electron dist` и упаковка берут его целиком. Бандлы - cjs, поэтому без "type": "module".
 writeFileSync(join(dist, 'package.json'), `${JSON.stringify({ name, productName, version, main: 'main.js' }, null, 2)}\n`);
 console.log(`harness-app: dist собран, бандл ${bundle.id} ${bundle.version}, плагинов ${bundle.enabled.length}`);

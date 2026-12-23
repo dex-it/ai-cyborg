@@ -23,6 +23,7 @@ export const SECTIONS = {
 } as const;
 
 export const DOCS_URL = 'https://dex-it.github.io/cyborg-plugins/';
+export const HOTKEYS_URL = `${DOCS_URL}hotkeys/`;
 export const ISSUES_URL = 'https://github.com/dex-it/ai-cyborg/issues';
 
 export interface MenuModel {
@@ -108,6 +109,7 @@ export function menuTemplate<E extends PluginMenuEntry>(model: Omit<MenuModel, '
   };
   const edit: MenuItemConstructorOptions = {
     label: 'Правка',
+    role: 'editMenu',
     submenu: [
       { role: 'undo', label: 'Отменить' },
       { role: 'redo', label: 'Повторить' },
@@ -147,6 +149,7 @@ export function menuTemplate<E extends PluginMenuEntry>(model: Omit<MenuModel, '
     submenu: joined(
       [
         { label: 'Документация плагинов', click: () => actions.openUrl(DOCS_URL) },
+        { label: 'Клавиши', click: () => actions.openUrl(HOTKEYS_URL) },
         { label: 'Сообщить о проблеме', click: () => actions.openUrl(ISSUES_URL) },
       ],
       mac ? [] : [about],

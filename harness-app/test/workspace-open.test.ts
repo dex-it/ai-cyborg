@@ -267,3 +267,14 @@ test('относительный --workspace считается от катал�
   const app = await launch(t);
   assert.deepEqual(recentOf(app.userData), [file]);
 });
+
+test('текущий файл - ничего не делается', async (t) => {
+  const app = await launch(t, (dir) => [workspace(dir, 'A.cyws')]);
+  const before = recentOf(app.userData);
+  os.pick = join(app.dir, 'A.cyws');
+  Object.defineProperty(app.PluginsService.prototype, 'livePty', { configurable: true, get: () => 1 });
+  await app.invoke('workspace:open');
+  assert.deepEqual(os.boxes, []);
+  assert.deepEqual(os.relaunched, []);
+  assert.deepEqual(recentOf(app.userData), before);
+});
