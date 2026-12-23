@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { AllowedPaths, createPathHandlers, isInside, type PathHandlerDeps } from '../src/main/allowed-paths';
+import { listDir, readTextFile, writeTextFile } from '../src/main/files';
+import { gitRoot } from '../src/main/git';
 
 const OUTSIDE = /Путь вне репозиториев проектов и каталогов сессий/;
 
@@ -219,6 +222,7 @@ describe('обработчики каналов fs:* и git:*', () => {
     const repo = mkdir('repo');
     const elsewhere = mkdir('elsewhere', 'proj', 'sub');
     const root = path.dirname(elsewhere);
+    mkdir('elsewhere', 'proj', '.git');
     const { handlers } = setup(repo, [elsewhere]);
     await assert.doesNotReject(async () => handlers.list(elsewhere));
     await assert.rejects(async () => handlers.status(root), OUTSIDE);
@@ -231,6 +235,7 @@ describe('обработчики каналов fs:* и git:*', () => {
   it('корень каталога, не принадлежащего сессии, не выдаётся: родитель выбранного каталога остаётся закрытым', async () => {
     const repo = mkdir('repo');
     const picked = mkdir('home', 'proj');
+    mkdir('home', '.git');
     const { handlers } = setup(repo);
     assert.equal(handlers.picked(picked), picked);
     assert.equal(await handlers.root(picked), path.dirname(picked));
@@ -276,5 +281,56 @@ describe('обработчики каналов fs:* и git:*', () => {
     await assert.rejects(async () => handlers.root(picked), OUTSIDE);
     assert.equal(handlers.picked(picked), picked);
     await assert.doesNotReject(async () => handlers.root(picked));
+  });
+});
+
+describe('корень от настоящего git', () => {
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'protocol.file.allow=always', '-C', cwd, ...args], { stdio: 'pipe' });
+  const init = (...parts: string[]) => {
+    const dir = mkdir(...parts);
+    git(dir, 'init', '-q', '-b', 'main');
+    git(dir, 'commit', '-q', '--allow-empty', '-m', 'init');
+    return dir;
+  };
+  /** Настоящие git и файлы; проектов нет, разрешены только каталоги живых сессий. */
+  const session = (live: string[]) =>
+    createPathHandlers({ allowed: new AllowedPaths(() => live), liveDirs: () => live, listDir, readTextFile, writeTextFile, gitRoot } as unknown as PathHandlerDeps);
+
+  for (const [name, target] of [
+    ['посторонний каталог', () => mkdir('private')],
+    ['каталог над репозиторием', () => base],
+  ] as const) {
+    it(`core.worktree на ${name} не добавляет его в разрешённые`, async () => {
+      const repo = init('downloads', 'repo');
+      const foreign = target();
+      const note = path.join(mkdir('private'), 'note.md');
+      fs.writeFileSync(note, 'личное\n');
+      git(repo, 'config', 'core.worktree', foreign);
+      const handlers = session([repo]);
+
+      // Ответа нет и диалогу выбора каталога: чужой путь не станет репозиторием проекта.
+      assert.equal(await handlers.root(repo), null);
+      assert.throws(() => handlers.list(foreign), OUTSIDE);
+      assert.throws(() => handlers.read(note), OUTSIDE);
+      assert.throws(() => handlers.write({ file: note, content: 'x', base: 'личное\n' }), OUTSIDE);
+      assert.equal(fs.readFileSync(note, 'utf8'), 'личное\n');
+    });
+  }
+
+  it('корень из подкаталога, связанного дерева и подмодуля разрешается', async () => {
+    const repo = init('repo');
+    const inner = init('inner');
+    git(repo, 'submodule', 'add', '-q', inner, 'sub');
+    git(repo, 'commit', '-qm', 'sub');
+    const tree = path.join(base, 'tree');
+    git(repo, 'worktree', 'add', '-q', '--detach', tree);
+    for (const root of [repo, path.join(repo, 'sub'), tree]) {
+      const dir = path.join(root, 'deep');
+      fs.mkdirSync(dir);
+      const handlers = session([dir]);
+      assert.equal(await handlers.root(dir), root);
+      await assert.doesNotReject(async () => handlers.list(root));
+    }
   });
 });
