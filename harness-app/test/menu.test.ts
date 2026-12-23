@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { MenuItemConstructorOptions } from 'electron';
-import { describeMenu, DOCS_URL, ISSUES_URL, menuTemplate, recentLabel, type MenuActions, type PluginMenuEntry } from '../src/main/menu.ts';
+import { describeMenu, DOCS_URL, HOTKEYS_URL, ISSUES_URL, menuTemplate, recentLabel, type MenuActions, type PluginMenuEntry } from '../src/main/menu.ts';
 
 const entry = (pluginId: string, menu: PluginMenuEntry['menu'], title: string, extra: Partial<PluginMenuEntry> = {}): PluginMenuEntry => ({ pluginId, id: title, menu, title, enabled: true, ...extra });
 
@@ -148,11 +148,11 @@ test('«О программе» - в меню приложения на macOS и
   assert.ok(helpRoles('linux').includes('about'));
 });
 
-test('«Справка» открывает документацию и трекер проблем', () => {
+test('«Справка» открывает документацию, клавиши и трекер проблем', () => {
   const opened: string[] = [];
   const help = itemsOf(full('linux', { openUrl: (url) => opened.push(url) }).find((item) => item.label === 'Справка'));
   for (const item of help) if (!item.role) (item.click as (() => void) | undefined)?.();
-  assert.deepEqual(opened, [DOCS_URL, ISSUES_URL]);
+  assert.deepEqual(opened, [DOCS_URL, HOTKEYS_URL, ISSUES_URL]);
 });
 
 test('адреса справки совпадают с адресом сайта плагинов и репозитория из site/site.config.mjs', () => {
@@ -161,6 +161,8 @@ test('адреса справки совпадают с адресом сайт�
   const repo = /REPO_NAME = '([^']+)'/.exec(config)?.[1];
   assert.equal(DOCS_URL, `https://${owner}.github.io/cyborg-plugins/`);
   assert.equal(ISSUES_URL, `https://github.com/${owner}/${repo}/issues`);
+  // Сама страница (docs/guide/hotkeys.md) лежит в cyborg-plugins, а CI берёт его по закреплённой ревизии старше неё.
+  assert.equal(HOTKEYS_URL, `https://${owner}.github.io/cyborg-plugins/hotkeys/`);
 });
 
 test('клики вызывают переданные функции, «Недавние» отдают путь', () => {
