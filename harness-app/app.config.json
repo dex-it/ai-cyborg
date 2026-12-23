@@ -1,6 +1,3 @@
 {
-  "bundle": "task-trackers",
-  "extra": {
-    "task-trackers": ["remote-sessions"]
-  }
+  "bundle": "ai-cyborg"
 }
