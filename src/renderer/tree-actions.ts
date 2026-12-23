@@ -205,8 +205,10 @@ export function bindTreeActions(container: HTMLElement, deps: TreeActionsDeps): 
         return;
       }
       const out = await deps.api.runAction({ place: 'tree', label, row: info.ref, ...(ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}), projectId: ctx.projectId });
-      if ('agent' in out) deps.send(out.agent.text, out.agent.submit);
-      else if ('refuse' in out) {
+      if ('agent' in out) {
+        deps.send(out.agent.text, out.agent.submit);
+        if (out.agent.note) deps.say(`${label}: ${out.agent.note}`);
+      } else if ('refuse' in out) {
         deps.say(`${label}: ${out.refuse}`);
         if (out.job !== undefined) deps.reveal(out.job);
       }

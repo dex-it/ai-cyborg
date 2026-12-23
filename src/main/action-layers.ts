@@ -507,6 +507,8 @@ function toBar(r: Row): BarRow {
 function toRecord(r: Row, effective: boolean): ActionRecord {
   const hotkey = effective && r.hotkeyLostTo ? undefined : r.hotkey;
   const gesture = effective && r.gestureLostTo ? undefined : r.gesture;
+  const projectRun =
+    r.from.submit === 'workspace' || r.from.disabled === 'workspace' || (hotkey !== undefined && r.from.hotkey === 'workspace') || (gesture !== undefined && r.from.gesture === 'workspace');
   return {
     place: r.place,
     label: r.label,
@@ -521,6 +523,8 @@ function toRecord(r: Row, effective: boolean): ActionRecord {
     ...(r.description ? { description: r.description } : {}),
     from: r.origin,
     disabled: r.disabled === true,
+    ...(r.from.text ? { textFrom: r.from.text } : {}),
+    ...(projectRun ? { projectRun } : {}),
   };
 }
 

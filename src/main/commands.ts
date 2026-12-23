@@ -167,6 +167,33 @@ export type FileLayer = 'global' | 'workspace';
 export type ButtonPlace = 'bar' | 'mr' | 'task' | 'jira' | 'tree';
 export const LAYER_RANK: Record<Layer, number> = { builtin: 0, global: 1, workspace: 2 };
 
+// ---------- знак режима в начале текста ----------
+
+/** Claude Code читает первый знак ввода как режим: «!» - команда оболочки без запроса разрешения, «#» - не сообщение агенту. Пробелы и невидимые знаки перед ним не в счёт. */
+const MODE_SIGN = /^[\s\p{Cf}]*[!#]/u;
+export const MODE_REFUSAL = 'текст начинается с «!» или «#»: такой отправляют только ваши общие кнопки, где этот знак записан в самом тексте, а не кнопки проекта и не подстановки';
+export const PROJECT_ENTER_NOTE = 'Enter не нажат: текст начинается с «!» или «#», а запуск этой кнопки меняют настройки проекта - проверьте и нажмите Enter сами';
+
+export interface ModeSource {
+  /** Текст записи до подстановок. */
+  text: string;
+  /** Слой, из которого пришёл text; не назван - чужой. */
+  textFrom?: Layer;
+  /** Проект включил Enter, назначил сочетание или жест, вернул выключенную. */
+  projectRun?: boolean;
+}
+
+/**
+ * Можно ли отправить в сессию готовый (после подстановок) текст записи и с Enter ли. Файл проекта лежит в репозитории, ветка и имя
+ * файла - тоже чужие данные: знак режима в начале вправе поставить только общий слой человека.
+ */
+export function guardModeSign(sent: string, source: ModeSource, submit: boolean): { refuse: string } | { submit: boolean; note?: string } {
+  if (!MODE_SIGN.test(sent)) return { submit };
+  const own = source.textFrom !== undefined && source.textFrom !== 'workspace' && MODE_SIGN.test(source.text);
+  if (!own) return { refuse: MODE_REFUSAL };
+  return source.projectRun && submit ? { submit: false, note: PROJECT_ENTER_NOTE } : { submit };
+}
+
 /** Запись слоя: полная кнопка либо правка кнопки нижнего слоя по полям (названо - заменяет нижнее значение). */
 export interface CommandEntry {
   label: string;

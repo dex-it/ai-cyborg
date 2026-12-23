@@ -42,6 +42,10 @@ export interface ActionRecord {
   description?: string;
   from: 'builtin' | 'global' | 'workspace';
   disabled: boolean;
+  /** Слой действующего text (from - слой, где запись появилась). */
+  textFrom?: 'builtin' | 'global' | 'workspace';
+  /** Как запись запускается (Enter, сочетание, жест, возврат выключенной), менял слой проекта. */
+  projectRun?: boolean;
 }
 
 /** Строка дерева: rel у корня - '.'. */

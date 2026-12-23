@@ -2,12 +2,14 @@
 
 import {
   expandCommand,
+  guardModeSign,
   hotkeyMatches,
   parseHotkey,
   placeholdersOf,
   type CommandButton,
   type CommandsConfig,
   type Hotkey,
+  type ModeSource,
   type Placeholder,
   type PlaceholderValues,
 } from '../main/commands';
@@ -46,8 +48,8 @@ export interface CommandBarsDeps {
   reveal?(job: number): void;
 }
 
-/** Кнопка полосы; kind 'console' - консольная команда фичи 22. */
-type BarButton = CommandButton & { kind?: 'console' };
+/** Кнопка полосы; kind 'console' - консольная команда фичи 22. У предложенной моделью textFrom нет. */
+type BarButton = CommandButton & Omit<ModeSource, 'text'> & { kind?: 'console' };
 
 interface Bar {
   root: HTMLElement;
@@ -118,7 +120,7 @@ export class CommandBars {
     const view = resolveActions(full, this.deps.mac);
     this.commands = view.records
       .filter((r) => r.place === 'bar')
-      .map((r): BarButton => ({ label: r.label, text: r.text, submit: r.submit, ...(r.hotkey ? { hotkey: r.hotkey } : {}), ...(r.description ? { description: r.description } : {}), ...(r.kind === 'console' ? { kind: 'console' as const } : {}) }));
+      .map((r): BarButton => ({ label: r.label, text: r.text, submit: r.submit, textFrom: r.textFrom, projectRun: r.projectRun, ...(r.hotkey ? { hotkey: r.hotkey } : {}), ...(r.description ? { description: r.description } : {}), ...(r.kind === 'console' ? { kind: 'console' as const } : {}) }));
     this.origins = new Map(view.bar.map((r) => [r.label.toLowerCase(), r.origin]));
     this.problems = [...(config.globalProblem ? [config.globalProblem] : []), ...view.problems];
     this.bound = this.commands.flatMap((button) => {
@@ -209,8 +211,13 @@ export class CommandBars {
         this.say(target, `${button.label}: ${out.reason}`, true);
         return;
       }
+      const guard = guardModeSign(out.text, button, button.submit);
+      if ('refuse' in guard) {
+        this.say(target, `${button.label}: ${guard.refuse}`, true);
+        return;
+      }
       this.deps.send(target.id, out.text);
-      if (button.submit) {
+      if (guard.submit) {
         // Enter отдельной записью: пакет «текст и Enter» TUI вправе принять за вставку, где Enter - перевод строки, а не отправка.
         await new Promise((resolve) => window.setTimeout(resolve, SUBMIT_DELAY_MS));
         if (target.isExited()) {
@@ -219,7 +226,7 @@ export class CommandBars {
         }
         this.deps.send(target.id, '\r');
       }
-      this.say(target, null);
+      this.say(target, guard.note ? `${button.label}: ${guard.note}` : null, true);
       target.focus();
     } catch (error) {
       this.say(target, `${button.label}: ${(error as Error).message}`, true);

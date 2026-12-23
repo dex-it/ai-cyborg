@@ -14,6 +14,7 @@ import {
 } from '../src/main/action-run';
 import type { SessionInfo, ValueCtx, ValuePorts } from '../src/main/action-values';
 import { useManagedEnv, NO_OVERLAY } from '../src/main/child-env';
+import { MODE_REFUSAL, PROJECT_ENTER_NOTE } from '../src/main/commands';
 import type { Mr, MrListResult } from '../src/main/mrs';
 import { RunApprovals } from '../src/main/run-approvals';
 import { AllowedPaths } from '../src/main/allowed-paths';
@@ -533,5 +534,49 @@ describe('Запуск действия: канал принимает толь�
     const r = rig([consoleTree('Тест', 'cat {path}')]);
     assert.deepEqual(await r.run({ place: 'tree', label: 'Тест', row: { root: '/etc', rel: 'passwd', kind: 'file' } }), { refuse: 'путь вне корней проекта' });
     assert.equal(r.confirms.length, 0);
+  });
+});
+
+describe('Запуск действия: ведущие «!» и «#» из файла проекта и из подстановок', LIMIT, () => {
+  const item = (text: string, extra: object = {}) => ({ place: 'tree', label: 'К', text, submit: true, ...extra });
+  // Общий слой и слой проекта; ветка git - чужие данные.
+  function layered(global: object[], workspace: object[], branch = 'feat') {
+    const r = rig([], { session: local({ cwd: '/x' }) });
+    const actions = (entries: object[]) => ({ version: 1, entries });
+    r.deps.view = () => resolveActions({ global: undefined, workspace: undefined, globalActions: actions(global), workspaceActions: actions(workspace) } as ActionsConfig, false);
+    r.deps.ports.branch = async () => branch;
+    const row = file(r.root, 'a.ts');
+    return { inSession: () => r.run({ place: 'tree', label: 'К', row, sessionId: 7 }), first: () => firstMessage(r, { label: 'К', row }) };
+  }
+
+  const blocked: [name: string, global: object[], workspace: object[], branch?: string][] = [
+    ['пункт проекта с «!»', [], [item('!id')]],
+    ['проект заменил текст общего пункта', [item('!make')], [{ place: 'tree', label: 'К', text: '!id', submit: true }]],
+    ['«!» из {branch} у общего пункта', [item('{branch}')], [], '!id'],
+    ['«#» из {branch} у пункта проекта', [], [item('{branch}')], '#x'],
+  ];
+  for (const [name, global, workspace, branch] of blocked) {
+    it(`${name} - в открытую сессию не идёт`, async () => {
+      assert.deepEqual(await layered(global, workspace, branch).inSession(), { refuse: MODE_REFUSAL });
+    });
+    it(`${name} - первым сообщением новой сессии не идёт`, async () => {
+      await assert.rejects(layered(global, workspace, branch).first(), { message: MODE_REFUSAL });
+    });
+  }
+
+  it('пункт проекта с «#» в открытую сессию не вставляется и без Enter', async () => {
+    assert.deepEqual(await layered([], [item('#запомни')]).inSession(), { refuse: MODE_REFUSAL });
+  });
+
+  it('свой общий пункт с «!» - как раньше, и в сессию, и первым сообщением', async () => {
+    const l = layered([item('!make {rel}')], []);
+    assert.deepEqual(await l.inSession(), { agent: { text: '!make a.ts', submit: true } });
+    assert.equal(await l.first(), '!make a.ts');
+  });
+
+  it('проект назначил жест общему пункту с «!» - без Enter с пометкой, новую сессию не открывает', async () => {
+    const l = layered([item('!make')], [{ place: 'tree', label: 'К', gesture: 'alt+left' }]);
+    assert.deepEqual(await l.inSession(), { agent: { text: '!make', submit: false, note: PROJECT_ENTER_NOTE } });
+    await assert.rejects(l.first(), { message: NO_ENTER });
   });
 });
