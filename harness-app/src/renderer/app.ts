@@ -9,6 +9,7 @@ import { DEFAULT_SIDE, EMPTY_STAGE, nextStage, pick, shellPlan, type ShellPlan, 
 import { notice } from './notice.ts';
 import { PluginsPanel } from './plugins-panel.ts';
 import { Tabs } from './tabs.ts';
+import { workspaceDialog } from './workspace-dialog.ts';
 
 const api = (window as unknown as { cyborgApp: AppApi }).cyborgApp;
 
@@ -22,6 +23,7 @@ function answered(what: string, reply: Promise<Reply | void>): void {
   );
 }
 
+const newWorkspace = workspaceDialog(api);
 const revive = (id: string) => answered(`Не удалось включить ${id}`, api.enablePlugin(id));
 const panel = new PluginsPanel({ revive, exportDiagnostics: () => answered('Диагностика не выгружена', api.exportDiagnostics()) });
 const frames = new Frames({ setViewVisible: (id, view, visible) => api.setViewVisible(id, view, visible), revive });
@@ -143,6 +145,7 @@ api.onWindowCommand((command) => {
   if (command === 'cyborg.window.focus-next') moveFocus(1);
   if (command === 'cyborg.window.focus-prev') moveFocus(-1);
   if (command === 'app.plugins') panel.open();
+  if (command === 'app.create-workspace') void newWorkspace.open();
 });
 popupToggle.addEventListener('click', () => {
   popupOpen = !popupOpen;
@@ -150,7 +153,8 @@ popupToggle.addEventListener('click', () => {
 });
 byId('plugins-open', HTMLButtonElement).addEventListener('click', () => panel.open());
 byId('banner-open', HTMLButtonElement).addEventListener('click', () => answered('Воркспейс не открыт', api.openWorkspace()));
-byId('banner-create', HTMLButtonElement).addEventListener('click', () => answered('Воркспейс не создан', api.createWorkspace()));
+byId('banner-create', HTMLButtonElement).addEventListener('click', () => void newWorkspace.open());
 byId('banner-safe', HTMLButtonElement).addEventListener('click', () => answered('Перезапуск не удался', api.setSafeMode(false)));
 
 void refresh();
+void api.workspaceForm().then(({ firstRun }) => (firstRun ? newWorkspace.open() : undefined));

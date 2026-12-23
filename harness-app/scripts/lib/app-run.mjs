@@ -2,7 +2,7 @@
 // записи журнала ядра - из stderr, куда приложение их пишет (`[plugins] {…}`).
 
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -72,6 +72,8 @@ export async function runApp({ executable, args = [], flags = [], env = {}, prep
   const home = join(root, 'home');
   mkdirSync(userData);
   mkdirSync(home);
+  // Без воркспейса плагины не запускаются, а первый запуск ждёт человека в окне создания (FR-1030): проверкам нужен готовый.
+  writeFileSync(join(home, 'workspace.cyws'), '{}\n');
   prepare?.(userData);
   const child = spawn(executable, [...args, `--user-data-dir=${userData}`, '--remote-debugging-port=0', ...flags], { env: { ...process.env, HOME: home, ...env }, stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';

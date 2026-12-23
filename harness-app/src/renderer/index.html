@@ -46,6 +46,29 @@
         <button id="plugins-close" type="button">Закрыть</button>
       </footer>
     </dialog>
+    <dialog id="workspace-dialog" aria-labelledby="workspace-dialog-title">
+      <h2 id="workspace-dialog-title">Новый воркспейс</h2>
+      <form id="workspace-form">
+        <label class="field">
+          <span>Имя воркспейса</span>
+          <input id="workspace-name" autocomplete="off" />
+        </label>
+        <div class="field">
+          <label for="workspace-file">Файл</label>
+          <div class="field-row">
+            <input id="workspace-file" autocomplete="off" />
+            <button id="workspace-pick-dir" type="button">Папка…</button>
+          </div>
+        </div>
+        <p class="hint">Первый проект и его репозитории - в следующем окне.</p>
+        <p id="workspace-error" class="dialog-error" role="alert" hidden></p>
+        <button id="workspace-open-existing" type="button" hidden>Открыть этот файл</button>
+        <footer>
+          <button id="workspace-cancel" type="button">Отмена</button>
+          <button id="workspace-create" type="submit" disabled>Создать</button>
+        </footer>
+      </form>
+    </dialog>
     <div id="lock-layer" hidden></div>
     <script src="app.js"></script>
   </body>

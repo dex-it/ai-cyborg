@@ -39,7 +39,7 @@ import {
 import { planEnabled } from './enabled.ts';
 import { describeMenu, menuTemplate, type MenuActions, type PluginMenuEntry } from './menu.ts';
 import { mergePath, readShellPath } from './shell-path.ts';
-import { CREATE_FILTERS, defaultWorkspaceFile, foreignWorkspaceProblem, newWorkspaceProblem, OPEN_FILTERS, OpenableWorkspaces, startupWorkspace, windowTitle } from './workspace-files.ts';
+import { createWorkspaceFile, foreignWorkspaceProblem, markNewWorkspace, OPEN_FILTERS, OpenableWorkspaces, readOpenDir, rememberOpenDir, startupWorkspace, takeNewWorkspace, windowTitle } from './workspace-files.ts';
 
 // Своё имя, а значит и своя папка данных: приложение в корне репозитория зовётся `cyborg`, и на macOS без учёта регистра имя «Cyborg» легло бы в его папку.
 const APP_NAME = 'Cyborg Harness';
@@ -82,11 +82,15 @@ const recentFile = path.join(userData, 'recent.json');
 const recent = new RecentWorkspaces(recentFile);
 const openable = new OpenableWorkspaces(recentFile);
 const workspaceArg = argument('--workspace=');
-const workspaceFile = process.argv.includes('--no-workspace')
+// Относительный `--workspace` - от каталога вызова: скрипт `cyborg` переходит в каталог приложения и передаёт его в CYBORG_CWD.
+const noWorkspace = process.argv.includes('--no-workspace');
+const workspaceFile = noWorkspace
   ? undefined
   : workspaceArg !== undefined
-    ? path.resolve(workspaceArg)
+    ? path.resolve(process.env.CYBORG_CWD || process.cwd(), workspaceArg)
     : startupWorkspace(recent.list(), userData, os.homedir());
+/** Открывать нечего: окно один раз само показывает создание воркспейса (FR-1030). */
+let firstRun = !noWorkspace && workspaceFile === undefined;
 const safeMode = process.argv.includes('--safe-mode');
 const userPlugins = process.argv.includes(USER_PLUGINS_FLAG);
 const traceArgs = process.argv.includes(TRACE_ARGS_FLAG);
@@ -114,19 +118,54 @@ registerViewChannels({ plugins, dragRoot: () => dragRoot });
 const control = restarts({ plugins, window: () => win, recent: openable, workspaceFile, safeMode });
 windowChannel('workspace:open', (file) => openWorkspace(file));
 windowChannel('workspace:open-new', (file) => openWorkspaceInNewWindow(file));
-windowChannel('workspace:create', () => createWorkspace());
+windowChannel('workspace:form', () => {
+  const form = { home: os.homedir(), sep: path.sep, firstRun };
+  firstRun = false;
+  return form;
+});
+windowChannel('workspace:pick-dir', (dir) => pickWorkspaceDir(dir));
+windowChannel('workspace:create', (request) => createWorkspace(request));
+windowChannel('workspace:open-offered', (file) => openOffered(file));
 windowChannel('app:safe-mode', (on) => control.switchSafeMode(on));
 
-/** Новый файл воркспейса и переход в него; существующий файл не перезаписывается, а открывается. */
-async function createWorkspace(): Promise<void> {
-  if (!win) return;
-  const picked = await dialog.showSaveDialog(win, { title: 'Новый воркспейс', defaultPath: defaultWorkspaceFile(os.homedir()), filters: CREATE_FILTERS });
-  if (picked.canceled || !picked.filePath) return;
-  const problem = newWorkspaceProblem(picked.filePath);
-  if (problem !== undefined) throw new Error(problem);
-  if (!fs.existsSync(picked.filePath)) writeFileAtomic(picked.filePath, '{}\n', { mode: PRIVATE_FILE_MODE });
-  refuseForeign(picked.filePath);
-  await control.openWorkspace(openable.pick(picked.filePath));
+/** «Папка…» окна создания воркспейса. */
+async function pickWorkspaceDir(defaultPath: unknown): Promise<string | null> {
+  if (!win) return null;
+  const picked = await dialog.showOpenDialog(win, {
+    title: 'Папка файла воркспейса',
+    buttonLabel: 'Выбрать',
+    properties: ['openDirectory', 'createDirectory'],
+    ...(typeof defaultPath === 'string' && { defaultPath }),
+  });
+  return picked.canceled ? null : (picked.filePaths[0] ?? null);
+}
+
+/** Путь, о котором главный процесс сам ответил «существует»: любой другой путь от окна открыть им нельзя. */
+let offered: string | undefined;
+
+/**
+ * Новый файл воркспейса и переход в него: без открытого воркспейса - этим окном, с ним - новым процессом. Открывший
+ * процесс предлагает первый проект формой плагина `projects`: выбор репозиториев в ней и даёт плагинам доступ к ним.
+ */
+async function createWorkspace(request: unknown): Promise<{ error?: string; exists?: boolean }> {
+  offered = undefined;
+  const created = createWorkspaceFile(request);
+  if ('error' in created) return created;
+  if ('exists' in created) {
+    offered = created.exists;
+    return { exists: true };
+  }
+  const file = openable.pick(created.file);
+  markNewWorkspace(userData, file);
+  await (workspaceFile === undefined ? control.openWorkspace(file) : control.openWorkspaceInNewWindow(file));
+  return {};
+}
+
+async function openOffered(file: unknown): Promise<void> {
+  if (offered === undefined || file !== offered) throw new Error('Открыть можно только предложенный файл');
+  refuseForeign(offered);
+  const chosen = openable.pick(offered);
+  await (workspaceFile === undefined ? control.openWorkspace(chosen) : control.openWorkspaceInNewWindow(chosen));
 }
 
 function refuseForeign(file: string): void {
@@ -141,10 +180,12 @@ function refuseForeign(file: string): void {
 async function chosenWorkspace(arg: unknown): Promise<unknown> {
   if (typeof arg === 'string') refuseForeign(arg);
   if (arg !== undefined) return arg;
-  const options = { title: 'Открыть воркспейс', filters: OPEN_FILTERS, properties: ['openFile' as const] };
+  const defaultPath = readOpenDir(userData, recent.list());
+  const options = { title: 'Открыть воркспейс', filters: OPEN_FILTERS, properties: ['openFile' as const], ...(defaultPath !== undefined && { defaultPath }) };
   const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
   const file = picked.canceled ? undefined : picked.filePaths[0];
   if (file === undefined) return undefined;
+  rememberOpenDir(userData, file);
   refuseForeign(file);
   return openable.pick(file);
 }
@@ -172,7 +213,7 @@ function confirmClose(): Promise<boolean> {
 const run = (what: string, work: Promise<unknown>) => void work.catch((error: unknown) => dialog.showErrorBox(what, error instanceof Error ? error.message : String(error)));
 
 const actions: MenuActions<PluginMenuEntry> = {
-  create: () => run('Новый воркспейс', createWorkspace()),
+  create: () => win?.webContents.send('window:command', 'app.create-workspace'),
   open: () => run('Открыть воркспейс', openWorkspace(undefined)),
   openInNewWindow: () => run('Открыть в новом окне', openWorkspaceInNewWindow(undefined)),
   openRecent: (file) => run('Открыть воркспейс', openWorkspace(file)),
@@ -316,6 +357,8 @@ async function start(): Promise<void> {
   if (plugins.snapshot().phase !== 'ready') return;
   recent.add(workspaceFile);
   plugins.setWorkspace(workspaceInfo(workspaceFile, recent));
+  // Команда ждёт закрытия формы: ответ не ждём.
+  if (takeNewWorkspace(userData, workspaceFile)) void plugins.run('projects.new');
 }
 
 void claim.then((kind) => {

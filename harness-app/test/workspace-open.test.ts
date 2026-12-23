@@ -91,24 +91,38 @@ const workspace = (dir: string, name: string) => {
 };
 
 let runs = 0;
-async function launch(t: TestContext, recent?: (dir: string) => readonly string[]) {
+async function launch(t: TestContext, recent?: (dir: string) => readonly string[], prepare?: (userData: string, dir: string) => void) {
   const dir = join(root, String(++runs));
   const userData = join(dir, 'data');
   const home = join(dir, 'home');
   for (const made of [userData, home, join(dir, 'run'), join(dir, 'dist', 'delivery')]) mkdirSync(made, { recursive: true });
   writeFileSync(join(dir, 'dist', 'bundle.json'), JSON.stringify({ id: 'empty', version: '0.0.0', enabled: [] }));
   if (recent) writeFileSync(join(userData, 'recent.json'), JSON.stringify({ recent: recent(dir) }));
+  prepare?.(userData, dir);
   Object.assign(os, { userData, pick: '', boxes: [], relaunched: [], title: '' });
   Object.assign(process.env, { HOME: home, XDG_RUNTIME_DIR: join(dir, 'run') });
   // main.ts собирается в cjs, в ESM-прогоне `__dirname` даёт тест.
   shared.__dirname = join(dir, 'dist');
   const { PluginsService } = await import('@cyborg-harness/electron');
+  const commands: unknown[] = [];
+  t.mock.method(PluginsService.prototype, 'run', (command: unknown) => {
+    commands.push(command);
+    return Promise.resolve({});
+  });
+  // Без воркспейса плагины не запускаются: запуск кончается на `withoutWorkspace`.
   const started = new Promise<void>((resolve) => {
-    const start = PluginsService.prototype.start;
-    PluginsService.prototype.start = async function (...args) {
-      PluginsService.prototype.start = start;
-      await start.apply(this, args);
+    const { start, withoutWorkspace } = PluginsService.prototype;
+    const done = () => {
+      Object.assign(PluginsService.prototype, { start, withoutWorkspace });
       setTimeout(resolve, 0);
+    };
+    PluginsService.prototype.start = async function (...args) {
+      await start.apply(this, args);
+      done();
+    };
+    PluginsService.prototype.withoutWorkspace = function () {
+      withoutWorkspace.call(this);
+      done();
     };
   });
   await import(`../src/main/main.ts?run=${String(runs)}`);
@@ -122,23 +136,22 @@ async function launch(t: TestContext, recent?: (dir: string) => readonly string[
     app.emit('will-quit');
     app.removeAllListeners();
   });
-  return { dir, userData, home, invoke, PluginsService };
+  return { dir, userData, home, invoke, commands, PluginsService };
 }
 
-for (const channel of ['workspace:open', 'workspace:create'])
-  test(`отказ от смены воркспейса не меняет «Недавние»: ${channel}`, async (t) => {
-    const app = await launch(t, (dir) => [workspace(dir, 'A.cyws')]);
-    const before = recentOf(app.userData);
-    assert.deepEqual(before, [join(app.dir, 'A.cyws')]);
-    os.pick = workspace(app.dir, 'B.cyws');
-    Object.defineProperty(app.PluginsService.prototype, 'livePty', { configurable: true, get: () => 1 });
-    await app.invoke(channel);
-    assert.deepEqual(os.boxes, ['Открыть B.cyws?']);
-    assert.deepEqual(os.relaunched, []);
-    assert.deepEqual(recentOf(app.userData), before);
-  });
+test('отказ от смены воркспейса не меняет «Недавние»', async (t) => {
+  const app = await launch(t, (dir) => [workspace(dir, 'A.cyws')]);
+  const before = recentOf(app.userData);
+  assert.deepEqual(before, [join(app.dir, 'A.cyws')]);
+  os.pick = workspace(app.dir, 'B.cyws');
+  Object.defineProperty(app.PluginsService.prototype, 'livePty', { configurable: true, get: () => 1 });
+  await app.invoke('workspace:open');
+  assert.deepEqual(os.boxes, ['Открыть B.cyws?']);
+  assert.deepEqual(os.relaunched, []);
+  assert.deepEqual(recentOf(app.userData), before);
+});
 
-for (const channel of ['workspace:open', 'workspace:open-new', 'workspace:create'])
+for (const channel of ['workspace:open', 'workspace:open-new'])
   test(`воркспейс прежнего Cyborg не открывается: ${channel}`, async (t) => {
     const app = await launch(t, (dir) => [workspace(dir, 'A.cyws')]);
     const before = recentOf(app.userData);
@@ -159,10 +172,80 @@ test('согласие на смену воркспейса перезапуск
   assert.equal(os.relaunched[0]?.at(-1), `--workspace=${os.pick}`);
 });
 
-test('первый запуск создаёт воркспейс .cyws в домашнем каталоге', async (t) => {
+type Form = { home: string; firstRun: boolean };
+
+test('первый запуск (FR-1030): файл сам не создаётся, окно один раз предлагает создание; созданный открывается этим окном', async (t) => {
   const app = await launch(t);
-  assert.equal(existsSync(join(app.userData, 'workspace.cyborg.json')), false, 'создан прежний workspace.cyborg.json в userData');
-  assert.equal(existsSync(join(app.home, 'workspace.cyws')), true);
+  assert.equal(existsSync(join(app.home, 'workspace.cyws')), false);
+  assert.equal(existsSync(join(app.userData, 'workspace.cyborg.json')), false);
+  const form = (await app.invoke('workspace:form')) as Form;
+  assert.deepEqual([form.home, form.firstRun], [app.home, true]);
+  assert.equal(((await app.invoke('workspace:form')) as Form).firstRun, false);
+  assert.deepEqual(app.commands, []);
+
+  const file = join(app.home, 'team.cyws');
+  assert.deepEqual(await app.invoke('workspace:create', { name: 'team', file }), {});
+  assert.equal(os.relaunched[0]?.at(-1), `--workspace=${file}`);
+  assert.equal(readFileSync(file, 'utf8'), '{}\n');
+  assert.equal(JSON.parse(readFileSync(join(app.userData, 'new-workspace.json'), 'utf8')).file, file);
+});
+
+test('созданный воркспейс один раз открывает форму первого проекта', async (t) => {
+  let marked = '';
+  const app = await launch(t, (dir) => [workspace(dir, 'A.cyws')], (userData, dir) => {
+    marked = join(userData, 'new-workspace.json');
+    writeFileSync(marked, JSON.stringify({ file: join(dir, 'A.cyws') }));
+  });
+  assert.deepEqual(app.commands, ['projects.new']);
+  assert.equal(existsSync(marked), false);
+});
+
+test('создание поверх открытого воркспейса - новым окном; существующий файл не перезаписывается и открывается только предложенный', async (t) => {
+  const app = await launch(t, (dir) => [workspace(dir, 'A.cyws')]);
+  assert.deepEqual(app.commands, []);
+  const execPath = process.execPath;
+  Object.defineProperty(process, 'execPath', { configurable: true, writable: true, value: '/usr/bin/true' });
+  t.after(() => void (process.execPath = execPath));
+
+  const file = join(app.dir, 'B.cyws');
+  assert.deepEqual(await app.invoke('workspace:create', { name: 'B', file }), {});
+  assert.equal(existsSync(file), true);
+  assert.deepEqual(os.relaunched, [], 'это окно не перезапускается');
+  assert.deepEqual(os.boxes, []);
+
+  const old = JSON.stringify({ projects: [], lastProjectId: null });
+  const foreign = join(app.dir, 'old.cyws');
+  writeFileSync(foreign, old);
+  await assert.rejects(app.invoke('workspace:open-offered', foreign), /только предложенный/, 'путь, о котором не спрашивали');
+  assert.deepEqual(await app.invoke('workspace:create', { name: 'old', file: foreign }), { exists: true });
+  await assert.rejects(app.invoke('workspace:open-offered', join(app.dir, 'A.cyws')), /только предложенный/);
+  await assert.rejects(app.invoke('workspace:open-offered', foreign), /воркспейс прежнего Cyborg/);
+  assert.equal(readFileSync(foreign, 'utf8'), old);
+
+  const existing = workspace(app.dir, 'C.cyws');
+  assert.deepEqual(await app.invoke('workspace:create', { name: 'C', file: existing }), { exists: true });
+  await app.invoke('workspace:open-offered', existing);
+  assert.deepEqual(os.relaunched, []);
+  assert.deepEqual(await app.invoke('workspace:create', { name: 'x', file: 'x.cyws' }), { error: 'Нужен полный путь' });
+});
+
+test('выбор файла воркспейса запоминает папку и начинается с неё', async (t) => {
+  const app = await launch(t, (dir) => [workspace(dir, 'A.cyws')]);
+  Object.defineProperty(app.PluginsService.prototype, 'livePty', { configurable: true, get: () => 0 });
+  const asked: (string | undefined)[] = [];
+  const dialog = electron.dialog as { showOpenDialog: (...args: unknown[]) => Promise<unknown> };
+  const plain = dialog.showOpenDialog;
+  dialog.showOpenDialog = (...args) => {
+    asked.push((args.at(-1) as { defaultPath?: string }).defaultPath);
+    return Promise.resolve({ canceled: false, filePaths: [os.pick] });
+  };
+  t.after(() => void (dialog.showOpenDialog = plain));
+  const other = join(app.dir, 'other');
+  mkdirSync(other);
+  os.pick = workspace(other, 'B.cyws');
+  await app.invoke('workspace:open');
+  await app.invoke('workspace:open');
+  assert.deepEqual(asked, [app.dir, other]);
 });
 
 for (const name of ['A.cyws', 'A.cyborg.json'])
@@ -170,3 +253,17 @@ for (const name of ['A.cyws', 'A.cyborg.json'])
     await launch(t, (dir) => [workspace(dir, name)]);
     assert.equal(os.title, 'A - Cyborg Harness');
   });
+
+test('относительный --workspace считается от каталога вызова скрипта cyborg (CYBORG_CWD)', async (t) => {
+  const callerDir = join(root, 'caller');
+  mkdirSync(callerDir);
+  const file = workspace(callerDir, 'rel.cyws');
+  process.env.CYBORG_CWD = callerDir;
+  process.argv.push('--workspace=rel.cyws');
+  t.after(() => {
+    delete process.env.CYBORG_CWD;
+    process.argv.pop();
+  });
+  const app = await launch(t);
+  assert.deepEqual(recentOf(app.userData), [file]);
+});

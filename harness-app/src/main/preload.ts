@@ -2,7 +2,13 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { exposeViewBridge, inWindowDocument, windowApi } from '@cyborg-harness/electron/preload';
 import type { Reply } from '@cyborg-harness/electron/window';
 
-const api = { ...windowApi(), createWorkspace: (): Promise<Reply> => ipcRenderer.invoke('workspace:create') };
+const api = {
+  ...windowApi(),
+  workspaceForm: (): Promise<{ home: string; sep: string; firstRun: boolean }> => ipcRenderer.invoke('workspace:form'),
+  pickWorkspaceDir: (dir?: string): Promise<string | null> => ipcRenderer.invoke('workspace:pick-dir', dir),
+  createWorkspace: (request: { name: string; file: string }): Promise<{ error?: string; exists?: boolean }> => ipcRenderer.invoke('workspace:create', request),
+  openOfferedWorkspace: (file: string): Promise<Reply> => ipcRenderer.invoke('workspace:open-offered', file),
+};
 
 /** Мост окна под именем `window.cyborgApp`. */
 export type AppApi = typeof api;
