@@ -577,6 +577,9 @@ export type Expanded = { ok: true; text: string } | { ok: false; reason: string 
 const PLACEHOLDER = /\{(branch|pr|task)\}/g;
 // Ветка приходит из git и попадает в запрос к модели: пробелов и управляющих символов в имени ветки git не допускает, прочее отсекается здесь.
 const SAFE_BRANCH = /^[A-Za-z0-9._/-]+$/;
+const UNSAFE_BRANCH = '{branch}: значение содержит недопустимые знаки';
+/** «!» в начале - команда оболочки: имя ветки в ней (чужие данные) проходит ту же проверку, что на полосе. Обычной реплике агенту ветка годится любая. */
+export const shellBranchProblem = (sent: string, branch: string | undefined): string | null => (branch !== undefined && /^[\s\p{Cf}]*!/u.test(sent) && !SAFE_BRANCH.test(branch) ? UNSAFE_BRANCH : null);
 const SAFE_REF = /^[^\s\u0000-\u001f\u007f]+$/;
 
 const MISSING: Record<Placeholder, string> = {
@@ -593,7 +596,7 @@ export function expandCommand(text: string, values: PlaceholderValues): Expanded
   for (const name of placeholdersOf(text)) {
     const value = values[name];
     if (!value) return { ok: false, reason: MISSING[name] };
-    if (!(name === 'branch' ? SAFE_BRANCH : SAFE_REF).test(value)) return { ok: false, reason: `{${name}}: значение содержит недопустимые знаки` };
+    if (!(name === 'branch' ? SAFE_BRANCH : SAFE_REF).test(value)) return { ok: false, reason: name === 'branch' ? UNSAFE_BRANCH : `{${name}}: значение содержит недопустимые знаки` };
   }
   return { ok: true, text: text.replace(PLACEHOLDER, (_all, name: Placeholder) => values[name] as string) };
 }

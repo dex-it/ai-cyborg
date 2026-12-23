@@ -574,6 +574,20 @@ describe('Запуск действия: ведущие «!» и «#» из фа
     assert.equal(await l.first(), '!make a.ts');
   });
 
+  it('{branch} в команде своего пункта с «!» проверяется как на полосе', async () => {
+    const reason = '{branch}: значение содержит недопустимые знаки';
+    const l = layered([item('!git log {branch}')], [], 'x;id');
+    assert.deepEqual(await l.inSession(), { refuse: reason });
+    await assert.rejects(l.first(), { message: reason });
+    assert.equal(await layered([item('!git log {branch}')], [], 'feature/x-1.2').first(), '!git log feature/x-1.2');
+  });
+
+  it('обычной реплике с {branch} годится ветка с «#» и кириллицей', async () => {
+    const l = layered([item('посмотри {branch}')], [item('посмотри {branch}', { label: 'Другой' })], 'feature/#12-кнопки');
+    assert.deepEqual(await l.inSession(), { agent: { text: 'посмотри feature/#12-кнопки', submit: true } });
+    assert.equal(await l.first(), 'посмотри feature/#12-кнопки');
+  });
+
   it('проект включил Enter общему пункту с «!» - без Enter с пометкой', async () => {
     const l = layered([item('!make', { submit: false })], [{ place: 'tree', label: 'К', submit: true }]);
     assert.deepEqual(await l.inSession(), { agent: { text: '!make', submit: false, note: PROJECT_ENTER_NOTE } });
