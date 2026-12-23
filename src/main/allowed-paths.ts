@@ -29,6 +29,27 @@ function realpath(dir: string): string | null {
 }
 
 /**
+ * Корень, названный git, свой для dir, только если это ближайший каталог с `.git` над ним: `core.worktree` конфига
+ * репозитория может назвать любой путь, а корень открывает чтение и запись. Сравнение по dev и ino: регистр имени на macOS.
+ */
+function isOwnRoot(dir: string, root: string): boolean {
+  let current = realpath(dir);
+  if (current === null) return false;
+  while (!fs.existsSync(path.join(current, '.git'))) {
+    const parent = path.dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+  try {
+    const found = fs.statSync(current);
+    const named = fs.statSync(root);
+    return found.dev === named.dev && found.ino === named.ino;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Каталоги, к которым главный процесс отвечает интерфейсу (ADR-0002, п.5): репозитории проектов, каталоги и cwd живых
  * сессий и каталоги, выданные явно (`grant`). Проверка строковая, символьные ссылки внутри каталога не раскрываются: дерево
  * и git ходят по ним так же, как сам репозиторий. Иначе написанный путь (`/tmp` и `/private/tmp`, регистр на macOS)
@@ -162,7 +183,9 @@ export function createPathHandlers(deps: PathHandlerDeps) {
     async root(dir: unknown) {
       allowed.assert(dir);
       const root = await deps.gitRoot(dir);
-      if (root !== null && deps.liveDirs().includes(dir)) allowed.grant(root);
+      // Чужой корень не отдаётся и без сессии: диалог выбора каталога сохранил бы его репозиторием проекта.
+      if (root === null || !isOwnRoot(dir, root)) return null;
+      if (deps.liveDirs().includes(dir)) allowed.grant(root);
       return root;
     },
     branch(root: unknown) {
