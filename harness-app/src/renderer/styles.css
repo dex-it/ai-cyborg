@@ -293,6 +293,65 @@ dialog {
   gap: 8px;
 }
 
+#workspace-dialog {
+  width: min(520px, 90vw);
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+#workspace-dialog h2 {
+  margin: 0 0 12px;
+  font-size: 1.15em;
+}
+
+#workspace-dialog .field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+#workspace-dialog input {
+  min-width: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-side);
+  color: inherit;
+  font: inherit;
+}
+
+.field-row {
+  display: flex;
+  gap: 8px;
+}
+
+.field-row input {
+  flex: 1;
+}
+
+.hint {
+  color: var(--fg-dim);
+}
+
+.dialog-error {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+#workspace-dialog footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+#workspace-dialog button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* Слой окна ядра: вопросы и меню плагинов, их модальные окна, экраны замков. */
 body[data-locked='true'] #shell {
   visibility: hidden;

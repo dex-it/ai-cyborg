@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildDelivery, readJson } from '../scripts/lib/delivery.mjs';
 import { planEnabled } from '../src/main/enabled.ts';
 import { mergePath, parseShellPath, readShellPath } from '../src/main/shell-path.ts';
-import { CREATE_FILTERS, defaultWorkspaceFile, newWorkspaceProblem, OPEN_FILTERS, startupWorkspace, windowTitle } from '../src/main/workspace-files.ts';
+import { createWorkspaceFile, defaultWorkspaceFile, markNewWorkspace, newWorkspaceProblem, OPEN_FILTERS, readOpenDir, rememberOpenDir, startupWorkspace, takeNewWorkspace, windowTitle } from '../src/main/workspace-files.ts';
 
 const app = join(import.meta.dirname, '..');
 
@@ -56,7 +56,6 @@ test('поставка - бандл из app.config.json: готовый бер�
 
 test('воркспейс: новый - только .cyws, прежний .json открывается, пункта «все файлы» нет', () => {
   assert.deepEqual(OPEN_FILTERS.map((f) => f.extensions), [['cyws'], ['json']]);
-  assert.deepEqual(CREATE_FILTERS.map((f) => f.extensions), [['cyws']]);
   assert.equal(defaultWorkspaceFile('/home/u'), '/home/u/workspace.cyws');
   assert.equal(newWorkspaceProblem('/a/team.cyws'), undefined);
   assert.equal(newWorkspaceProblem('/a/A.CYWS'), undefined);
@@ -73,13 +72,69 @@ test('запуск без аргументов: «Недавние», прежн
     const old = JSON.stringify({ projects: [], lastProjectId: null });
     writeFileSync(foreign, old);
     writeFileSync(own, '{}');
-    assert.equal(startupWorkspace([], dir, dir), fallback);
+    assert.equal(startupWorkspace([], dir, dir), undefined, 'первый запуск: открывать нечего (FR-1030)');
+    assert.equal(startupWorkspace([join(dir, 'gone.cyws'), own], dir, dir), own, 'пропавший файл из «Недавних» пропускается');
     assert.equal(startupWorkspace([own], dir, dir), own);
     assert.equal(startupWorkspace([foreign, own], dir, dir), own);
+    writeFileSync(fallback, '{}');
+    assert.equal(startupWorkspace([], dir, dir), fallback);
     writeFileSync(fallback, old);
     assert.equal(startupWorkspace([foreign], dir, dir), undefined);
     writeFileSync(previous, '{}');
     assert.equal(startupWorkspace([], dir, dir), previous);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('новый воркспейс (FR-1030): пустой файл .cyws; существующий не перезаписывается; негодный запрос - причина', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cyborg-app-create-'));
+  try {
+    const file = join(dir, 'team.cyws');
+    assert.deepEqual(createWorkspaceFile({ name: 'team', file }), { file });
+    assert.equal(readFileSync(file, 'utf8'), '{}\n');
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    writeFileSync(file, '{"keep":1}');
+    assert.deepEqual(createWorkspaceFile({ name: 'team', file }), { exists: file });
+    assert.equal(readFileSync(file, 'utf8'), '{"keep":1}');
+    const refused = (request: unknown, reason: RegExp): void => {
+      const reply = createWorkspaceFile(request);
+      assert.match('error' in reply ? reply.error : '', reason, JSON.stringify(request));
+    };
+    refused(undefined, /имя/);
+    refused({ name: ' ', file }, /имя/);
+    refused({ name: 'a', file: '' }, /Нужен файл/);
+    refused({ name: 'a', file: 'a.cyws' }, /полный путь/);
+    refused({ name: 'a', file: join(dir, 'a.json') }, /расширение \.cyws/);
+    refused({ name: 'a', file: join(dir, 'none', 'a.cyws') }, /Папка не существует/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('выбор воркспейса начинается с прошлой папки, без неё - с папки из «Недавних»; метка нового воркспейса разовая', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cyborg-app-open-dir-'));
+  try {
+    const work = join(dir, 'work');
+    const recentDir = join(dir, 'recent');
+    mkdirSync(work);
+    mkdirSync(recentDir);
+    const recent = [join(dir, 'gone', 'a.cyws'), join(recentDir, 'b.cyws')];
+    assert.equal(readOpenDir(dir, []), undefined);
+    assert.equal(readOpenDir(dir, recent), recentDir, 'первый существующий каталог списка');
+    rememberOpenDir(dir, join(work, 'c.cyws'));
+    assert.equal(readOpenDir(dir, recent), work);
+    rmSync(work, { recursive: true });
+    assert.equal(readOpenDir(dir, recent), recentDir, 'пропавшая папка не предлагается');
+    writeFileSync(join(dir, 'workspace-open-dir.json'), 'не json');
+    assert.equal(readOpenDir(dir, recent), recentDir);
+
+    const created = join(recentDir, 'new.cyws');
+    writeFileSync(created, '{}');
+    markNewWorkspace(dir, created);
+    assert.equal(takeNewWorkspace(dir, join(recentDir, 'other.cyws')), false);
+    assert.equal(takeNewWorkspace(dir, created), true);
+    assert.equal(takeNewWorkspace(dir, created), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
