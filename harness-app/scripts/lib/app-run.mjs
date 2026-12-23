@@ -66,7 +66,7 @@ async function connect(url) {
  * Запускает `executable ...args`, ждёт окно и отдаёт его `scenario`. После сценария приложение получает SIGTERM и обязано выйти само.
  * `prepare(userData)` кладёт файлы в userData до запуска.
  */
-export async function runApp({ executable, args = [], flags = [], env = {}, prepare, scenario }) {
+export async function runApp({ executable, args = [], flags = [], env = {}, prepare, scenario, portTimeout = 60_000 }) {
   const root = mkdtempSync(join(tmpdir(), 'cyborg-harness-run-'));
   const userData = join(root, 'data');
   const home = join(root, 'home');
@@ -81,7 +81,7 @@ export async function runApp({ executable, args = [], flags = [], env = {}, prep
   const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
   let page;
   try {
-    const port = await waitFor('порт DevTools', () => /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(stderr)?.[1], 60_000);
+    const port = await waitFor('порт DevTools', () => /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(stderr)?.[1], portTimeout);
     const targets = async () => (await fetch(`http://127.0.0.1:${port}/json`)).json();
     const target = await waitFor('окно приложения', async () => (await targets()).find((t) => t.type === 'page' && t.url.endsWith('/renderer/index.html')));
     page = await connect(target.webSocketDebuggerUrl);

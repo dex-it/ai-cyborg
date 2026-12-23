@@ -108,6 +108,7 @@ export function menuTemplate<E extends PluginMenuEntry>(model: Omit<MenuModel, '
   };
   const edit: MenuItemConstructorOptions = {
     label: 'Правка',
+    role: 'editMenu',
     submenu: [
       { role: 'undo', label: 'Отменить' },
       { role: 'redo', label: 'Повторить' },
