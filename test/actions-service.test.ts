@@ -5,6 +5,7 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { ActionApprovals } from '../src/main/action-approvals';
 import { resolveActions } from '../src/main/action-layers';
+import { MODE_REFUSAL } from '../src/main/commands';
 import { ButtonsService, type ButtonsNotice } from '../src/main/buttons-service';
 import { layerRig } from './layer-rig';
 
@@ -109,6 +110,20 @@ describe('писатель слоёв: «Сохранить» одобряет �
     assert.equal(r.record('bar', 'Деплой')?.text, 'д');
     assert.equal(r.record('bar', 'Тесты')?.kind, 'console');
     assert.equal(r.approvals.has('npm test'), false);
+  });
+
+  it('знак режима: текст агенту с «!» или «#» из слоя действий проекта не сохраняется; общий и консольная команда - как раньше', () => {
+    const r = rig();
+    const agent = { place: 'tree', label: 'К', text: '!id' };
+    for (const entry of [agent, { ...agent, text: '#запомни' }, { ...agent, place: 'bar', disabled: true }]) {
+      const reply = r.save('workspace', [entry]) as { error?: string };
+      assert.ok(reply.error?.includes(MODE_REFUSAL), JSON.stringify([entry, reply]));
+    }
+    assert.deepEqual(r.readOwn('workspace'), []);
+    assert.deepEqual(r.save('global', [agent]), {});
+    // Частичная запись проекта над общим пунктом сохраняется: текста в ней нет.
+    assert.deepEqual(r.save('workspace', [{ place: 'tree', label: 'К', gesture: 'alt+left' }, { ...TESTS, text: '!make' }]), {});
+    assert.equal(r.record('tree', 'К')?.projectRun, true);
   });
 
   it('запрос с actions без снимка файлов - некорректный, ничего не пишется', () => {

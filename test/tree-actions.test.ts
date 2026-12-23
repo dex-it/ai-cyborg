@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { BUILTIN_LABELS, BUILTIN_TREE, type ActionRecord, type RowRef } from '../src/shared/actions';
 import { resolveActions, type ActionsConfig, type ActionsView } from '../src/main/action-layers';
+import { MODE_REFUSAL, PROJECT_ENTER_NOTE } from '../src/main/commands';
 import { bindTreeActions, clickKind, decideClick, decideKey, type KeyLike, type RunOutcome, type TreeActionsDeps } from '../src/renderer/tree-actions';
 
 // ---------- подставной DOM: контейнер дерева, строки по разметке tree.ts ----------
@@ -257,6 +258,13 @@ describe('bindTreeActions: клик, меню, сочетания на стро�
     assert.deepEqual(h.log, ['run {"place":"tree","label":"Альт","row":{"root":"/r","rel":"a.ts","kind":"file"},"sessionId":7,"projectId":"p"}', 'send сделай /r/a.ts true']);
   });
 
+  it('знак режима: текст без Enter с пометкой главного процесса - вставлен, пометка показана', async () => {
+    const h = harness(viewOf({ globalActions: file([tree('Альт', { gesture: 'alt+left' })]) }), { outcome: { agent: { text: '!make', submit: false, note: 'почему' } } });
+    fire(h.row('a.ts'), 'click', { altKey: true });
+    await tick();
+    assert.deepEqual(h.log.slice(1), ['send !make false', 'say Альт: почему']);
+  });
+
   it('ST-22002 AC-2: Alt и левый клик не назначен - файл открывается, каталог раскрывается', async () => {
     const h = harness(viewOf({}));
     fire(h.row('a.ts'), 'click', { altKey: true });
@@ -481,4 +489,74 @@ describe('CommandBars: сочетание, отданное записи дер�
     await b.cb.run(b.target, { label: 'Сборка', text: 'make', submit: true, kind: 'console' } as never);
     assert.deepEqual(b.log, ['run {"place":"bar","label":"Сборка","sessionId":5}', 'reveal 2']);
   });
+
+  // Файл проекта лежит в репозитории: ведущие «!» и «#» из него и из подстановок в сессию не уходят.
+  const refused = `say К: ${MODE_REFUSAL}`;
+  async function pressed(config: Partial<ActionsConfig>, values: Record<string, string> = {}) {
+    const b = await bars(config);
+    const bar = b.cb as unknown as { say(t: unknown, text: string | null, warn?: boolean): void; commands: { label: string }[] };
+    // Только отказы и пометки: «ищу {task}…» - ход работы, не причина.
+    bar.say = (_t, text, warn) => void (text && warn && b.log.push(`say ${text}`));
+    const target = { ...b.target, values: async () => values };
+    return { ...b, target, click: () => b.cb.run(target, bar.commands[0] as never) };
+  }
+  const own = (text: string, extra: object = {}) => ({ label: 'К', text, submit: true, hotkey: 'Alt+T', ...extra });
+  const blocked: [name: string, config: Partial<ActionsConfig>, values?: Record<string, string>][] = [
+    ['кнопка проекта с «!»', { workspace: [own('!id')] }],
+    ['кнопка проекта с «#» без Enter', { workspace: [own('#запомни', { submit: false })] }],
+    ['проект заменил текст общей кнопки', { global: [own('!make')], workspace: [{ label: 'К', text: '!id', submit: true }] }],
+    ['кнопка из файла действий проекта', { workspaceActions: file([{ place: 'bar', ...own('!id'), after: null }]) }],
+    ['«!» из подстановки у общей кнопки', { global: [own('{task} сделай')] }, { task: '!id' }],
+    ['«#» из подстановки у кнопки проекта', { workspace: [own('{pr}')] }, { pr: '#1' }],
+  ];
+  for (const [name, config, values] of blocked)
+    it(`знак режима: ${name} - не отправлено, причина названа`, async () => {
+      const b = await pressed(config, values);
+      await b.click();
+      assert.deepEqual(b.log, [refused]);
+    });
+
+  it('знак режима: сочетание кнопки проекта с «!» - не отправлено, причина названа', async () => {
+    const b = await pressed({ workspace: [own('!id')] });
+    assert.equal(b.press({ code: 'KeyT', altKey: true, target: null }), true);
+    await tick();
+    assert.deepEqual(b.log, [refused]);
+  });
+
+  it('знак режима: своя общая кнопка с «!» - текст и Enter, как раньше', async () => {
+    const b = await pressed({ global: [own('!make')], workspace: [{ label: 'К', description: 'сборка' }] });
+    await b.click();
+    assert.deepEqual(b.log, ['send 5 !make', 'send 5 \r']);
+  });
+
+  it('знак режима: сочетание, которое проект дал общей кнопке с «!», только вставляет', async () => {
+    const b = await pressed({ global: [own('!make')], workspace: [{ label: 'К', hotkey: 'Alt+Y' }] });
+    assert.equal(b.press({ code: 'KeyY', altKey: true, target: null }), true);
+    await tick();
+    assert.deepEqual(b.log, ['send 5 !make', `say К: ${PROJECT_ENTER_NOTE}`]);
+  });
+
+  it('знак режима: проект освободил сочетание, выключив прежнюю кнопку, - общая кнопка с «!» по нему только вставляет', async () => {
+    const b = await pressed({ global: [{ label: 'Первая', text: 'п', hotkey: 'Alt+T' }, own('!make')], workspace: [{ label: 'Первая', disabled: true }] });
+    assert.equal(b.press({ code: 'KeyT', altKey: true, target: null }), true);
+    await tick();
+    assert.deepEqual(b.log, ['send 5 !make', `say К: ${PROJECT_ENTER_NOTE}`]);
+  });
+
+  it('знак режима: проект повторил submit и сочетание общей кнопки - Enter как раньше', async () => {
+    const b = await pressed({ global: [own('!make')], workspace: [{ label: 'К', submit: true, hotkey: 'Alt+T' }] });
+    await b.click();
+    assert.deepEqual(b.log, ['send 5 !make', 'send 5 \r']);
+  });
+
+  const noEnter: [name: string, global: object, workspace: object][] = [
+    ['включил Enter', { submit: false }, { submit: true }],
+    ['назначил сочетание', {}, { hotkey: 'Alt+Y' }],
+  ];
+  for (const [name, global, workspace] of noEnter)
+    it(`знак режима: проект ${name} общей кнопке с «!» - текст без Enter с пометкой`, async () => {
+      const b = await pressed({ global: [own('!make', global)], workspace: [{ label: 'К', ...workspace }] });
+      await b.click();
+      assert.deepEqual(b.log, ['send 5 !make', `say К: ${PROJECT_ENTER_NOTE}`]);
+    });
 });

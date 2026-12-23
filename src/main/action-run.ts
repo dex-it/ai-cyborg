@@ -6,13 +6,13 @@ import { findRecord, type ActionsView } from './action-layers';
 import { shellTemplateIssues, shownCommand, toShellScript } from './action-shell';
 import { agentText, checkRowPath, placeholdersIn, resolveValues, staticReason, treeValues, type ValueCtx, type ValuePorts } from './action-values';
 import { loginShell } from './child-env';
-import { LABEL_MAX } from './commands';
+import { guardModeSign, LABEL_MAX, shellBranchProblem } from './commands';
 import { findTerminal, noTerminalMessage, terminalLaunch, type IsExec } from './run-terminal';
 import { applicable, type ActionPlace, type ActionRecord, type RowRef, type RunMode } from '../shared/actions';
 
 export type RunRequest = { place: ActionPlace; label: string; row?: RowRef; sessionId?: number; projectId?: string };
 export type RunOutcome =
-  | { agent: { text: string; submit: boolean } }
+  | { agent: { text: string; submit: boolean; note?: string } }
   | { started: 'terminal' }
   | { started: 'job'; id: number }
   | { cancelled: true }
@@ -208,7 +208,11 @@ export function createActionRunner(deps: RunnerDeps): { run(req: unknown): Promi
     if (!ctx.session) return { refuse: 'нет открытой сессии' };
     const values = await resolveValues(placeholdersIn(rec.text, rec.place), ctx, deps.ports, false);
     if ('refuse' in values) return values;
-    return { agent: { text: agentText(rec, values.values), submit: sendsWithEnter(rec) } };
+    const text = agentText(rec, values.values);
+    const guard = guardModeSign(text, rec, sendsWithEnter(rec));
+    if ('refuse' in guard) return guard;
+    const unsafe = shellBranchProblem(text, values.values.branch);
+    return unsafe ? { refuse: unsafe } : { agent: { text, ...guard } };
   }
 
   return {
@@ -239,6 +243,12 @@ export function createActionRunner(deps: RunnerDeps): { run(req: unknown): Promi
       if ('refuse' in values) throw new Error(values.refuse);
       const text = agentText(rec, values.values);
       if (text.trim().startsWith('-')) throw new Error(DASH_FIRST);
+      const guard = guardModeSign(text, rec, true);
+      if ('refuse' in guard) throw new Error(guard.refuse);
+      // Первое сообщение уходит сразу: где Enter не положен, нужна открытая сессия.
+      if (!guard.submit) throw new Error(NO_ENTER);
+      const unsafe = shellBranchProblem(text, values.values.branch);
+      if (unsafe) throw new Error(unsafe);
       return text;
     },
   };

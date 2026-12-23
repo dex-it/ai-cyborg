@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import './legacy-commands';
 import { ButtonsService, type ButtonsNotice } from '../src/main/buttons-service';
+import { MODE_REFUSAL } from '../src/main/commands';
 
 function rig(opts: { workspace?: boolean; global?: unknown; ws?: unknown; prompts?: unknown; promptsProblem?: string } = {}) {
   const files = { global: opts.global, ws: opts.ws, prompts: opts.prompts };
@@ -41,6 +42,18 @@ describe('Кнопки: запись из окна', () => {
     assert.ok(reply.error);
     assert.deepEqual([reply.issues?.[0].label, reply.issues?.[0].field], ['A', 'hotkey']);
     assert.deepEqual(r.writes, []);
+  });
+
+  it('знак режима: слой проекта с ведущими «!» или «#» не сохраняется ни окном, ни commands:save; общий - как раньше', () => {
+    const r = rig();
+    for (const text of ['!id', '#запомни']) {
+      const entry = [{ label: 'К', text }];
+      for (const reply of [r.service.save({ scope: 'workspace', commands: entry, base: {} }), r.service.saveText(JSON.stringify(entry), 'workspace')]) {
+        assert.deepEqual([reply.issues?.[0].label, reply.issues?.[0].field, reply.error?.includes(MODE_REFUSAL)], ['К', 'text', true]);
+      }
+    }
+    assert.deepEqual(r.writes, []);
+    assert.deepEqual(r.service.save({ scope: 'global', commands: [{ label: 'К', text: '!make' }], base: {} }), {});
   });
 
   it('без воркспейса слой воркспейса отказывает; промпты в слое воркспейса - тоже', () => {
@@ -106,9 +119,9 @@ describe('Кнопки: инструменты сессии', () => {
 
   it('фильтры инструментов строже предложений: «#» у полосы без Enter, у кнопки запуска - отказ', () => {
     const r = rig();
-    const said = r.service.add(1, { label: 'Память', text: '# запомни', submit: true });
+    const said = r.service.add(1, { label: 'Память', text: '# запомни', submit: true, layer: 'all' });
     assert.match(said, /«#»/);
-    assert.deepEqual(r.files.ws, [{ label: 'Память', text: '# запомни' }]);
+    assert.deepEqual(r.files.global, [{ label: 'Память', text: '# запомни' }]);
     throws(() => r.service.add(1, { place: 'mr', label: 'Решётка', text: '#x {mr_url}', layer: 'all' }), /«#»/);
     throws(() => r.service.add(1, { place: 'mr', label: 'Шелл', text: '!x {mr_url}', layer: 'all' }), /«!»/);
   });

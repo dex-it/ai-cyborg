@@ -25,10 +25,13 @@ import {
   LABEL_MAX,
   LAYER_RANK,
   MAX_COMMANDS,
+  MODE_REFUSAL,
   parseHotkey,
   parseLayer,
   placeLayer,
+  sameHotkey,
   sameLabel,
+  startsWithModeSign,
   TEXT_MAX,
   type ActionsConfig,
   type BarRow,
@@ -521,6 +524,7 @@ function toRecord(r: Row, effective: boolean): ActionRecord {
     ...(r.description ? { description: r.description } : {}),
     from: r.origin,
     disabled: r.disabled === true,
+    ...(r.from.text ? { textFrom: r.from.text } : {}),
   };
 }
 
@@ -535,17 +539,30 @@ function layersOf(config: ActionsConfig, mac: boolean, issues: ButtonIssue[], up
   return out;
 }
 
+const effectiveRecords = (rows: Row[]): ActionRecord[] => rows.filter((r) => !r.disabled).map((r) => toRecord(r, true));
+
+/** Помечает записи, которые без слоя проекта тем же нажатием не отправились бы: сверка с набором без него ловит и отданное ему сочетание, и освобождённое. */
+function markProjectRun(records: ActionRecord[], without: ActionRecord[], mac: boolean): ActionRecord[] {
+  return records.map((rec) => {
+    const same = without.some(
+      (w) => w.place === rec.place && sameLabel(w.label, rec.label) && (w.submit || !rec.submit) && (!rec.hotkey || sameHotkey(w.hotkey, rec.hotkey, mac)) && (!rec.gesture || w.gesture === rec.gesture),
+    );
+    return same ? rec : { ...rec, projectRun: true };
+  });
+}
+
 /** Действующий набор двух мест: встроенные, общий слой, слой воркспейса; каждый слой - из двух файлов. */
 export function resolveActions(config: ActionsConfig, mac: boolean): ActionsView {
   const issues: ButtonIssue[] = [];
   const rows = resolveRows(layersOf(config, mac, issues), mac, issues);
+  const without = effectiveRecords(resolveRows(layersOf(config, mac, [], 'global'), mac, []));
   const problems = [config.globalActionsProblem, config.workspaceActionsProblem].filter((p): p is string => typeof p === 'string');
   return {
     bar: rows.filter((r) => r.place === 'bar').map(toBar),
     tree: rows
       .filter((r) => r.place === 'tree')
       .map((r) => ({ record: toRecord(r, false), ...(r.hotkeyLostTo ? { hotkeyLostTo: r.hotkeyLostTo } : {}), ...(r.gestureLostTo ? { gestureLostTo: r.gestureLostTo } : {}) })),
-    records: rows.filter((r) => !r.disabled).map((r) => toRecord(r, true)),
+    records: markProjectRun(effectiveRecords(rows), without, mac),
     issues,
     problems: [...problems, ...issues.map((i) => i.message)],
   };
@@ -566,6 +583,12 @@ export function checkActionsLayer(layer: FileLayer, entries: ActionEntry[], conf
   const resolved: ButtonIssue[] = [];
   const rows = resolveRows([...lower, { layer, entries: own }], mac, resolved);
   issues.push(...resolved.filter((i) => i.layer === layer));
+  // Текст агенту из слоя проекта с ведущими «!» или «#» в сессию не уйдёт: причина названа уже при сохранении.
+  if (layer === 'workspace') {
+    for (const r of rows) {
+      if (r.kind === 'agent' && r.from.text === layer && startsWithModeSign(r.text)) issues.push({ place: r.place, layer, label: r.label, field: 'text', message: `«${r.label}»: ${MODE_REFUSAL}` });
+    }
+  }
   for (const e of own) {
     if (typeof e.hotkey !== 'string') continue;
     const other = hotkeyProblem(e.hotkey, e.place, !mac);
