@@ -410,6 +410,15 @@ describe('daemon: report и close', () => {
     });
   }
 
+  it('close: сбор ключей клона идёт с тем же пределом времени, что и остальные git-вызовы проверки', async (t) => {
+    const limits: unknown[] = [];
+    const r = rig(t, { gitOverrides: async (_dir, timeoutMs) => (limits.push(timeoutMs), {}) });
+    const { c, conn, sid } = await open(r);
+    conn.receive({ type: 'close', rid: 7, sid, keep: false } as Msg);
+    await until(() => c.of('close').length === 1);
+    assert.deepEqual(limits, [20_000, 20_000]);
+  });
+
   it('close с keep не проверяет клоны и оставляет их', async (t) => {
     const r = rig(t);
     const { c, conn, sid } = await open(r);
@@ -436,7 +445,7 @@ describe('daemon: уборка клона на настоящем git', () => {
 
   /** Сессия с одним клоном из локального bare-репозитория: origin настоящий, команды git - настоящие. */
   async function started(t: { after: (fn: () => void) => void }) {
-    const r = rig(t, { exec: realExec });
+    const r = rig(t, { exec: realExec, gitOverrides: undefined });
     const origin = path.join(r.home, 'origin.git');
     git(r.home, 'init', '-q', '--bare', '-b', 'main', origin);
     const seed = path.join(r.home, 'seed');
@@ -461,6 +470,96 @@ describe('daemon: уборка клона на настоящем git', () => {
     assert.deepEqual(done.removed, [clone]);
     assert.equal(fs.existsSync(clone), false);
   });
+
+  it('проверка клона не запускает команды из его конфига', async (t) => {
+    const { c, conn, sid, clone, r } = await started(t);
+    const marker = path.join(r.home, 'marker');
+    const tracked = path.join(clone, 'f.txt');
+    fs.writeFileSync(tracked, 'a\n');
+    git(clone, 'add', '.');
+    git(clone, 'commit', '-q', '-m', 'two');
+    git(clone, 'push', '-q', 'origin', 'HEAD:main');
+    // Хуки из конфига есть с git 2.54; clean-фильтр git гоняет по файлу с изменившимся mtime.
+    git(clone, 'config', 'hook.x.command', `echo hook >> '${marker}' #`);
+    git(clone, 'config', 'hook.x.event', 'post-index-change');
+    fs.writeFileSync(path.join(clone, '.git', 'info', 'attributes'), '* filter=x\n');
+    git(clone, 'config', 'filter.x.clean', `echo filter >> '${marker}'; cat`);
+    fs.utimesSync(tracked, new Date('2020-01-01'), new Date('2020-01-01'));
+    const done = await closeAndSee(c, conn, sid);
+    assert.equal(fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : '', '');
+    assert.deepEqual(done.removed, [clone]);
+  });
+
+  /** Файл f.txt в клоне, закоммиченный и отправленный в origin. */
+  const pushed = (clone: string): string => {
+    const file = path.join(clone, 'f.txt');
+    fs.writeFileSync(file, 'a\n');
+    git(clone, 'add', '.');
+    git(clone, 'commit', '-q', '-m', 'two');
+    git(clone, 'push', '-q', 'origin', 'HEAD:main');
+    return file;
+  };
+
+  it('проверка stash не запускает gpg.program из конфига клона', async (t) => {
+    const { c, conn, sid, clone, r } = await started(t);
+    const marker = path.join(r.home, 'marker');
+    fs.writeFileSync(pushed(clone), 'b\n');
+    git(clone, 'stash', '-q');
+    const signed = git(clone, 'cat-file', 'commit', 'stash@{0}').replace('\n\n', '\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\n');
+    const object = path.join(r.home, 'commit');
+    fs.writeFileSync(object, signed);
+    const sha = git(clone, 'hash-object', '-t', 'commit', '-w', object).trim();
+    git(clone, 'stash', 'drop', '-q');
+    git(clone, 'stash', 'store', '-m', 'signed', sha);
+    const gpg = path.join(r.home, 'gpg.sh');
+    fs.writeFileSync(gpg, `#!/bin/sh\necho gpg >> '${marker}'\nexit 1\n`, { mode: 0o755 });
+    git(clone, 'config', 'log.showSignature', 'true');
+    git(clone, 'config', 'gpg.program', gpg);
+    const done = await closeAndSee(c, conn, sid);
+    assert.equal(fs.existsSync(marker), false, 'gpg.program из конфига клона выполнен');
+    assert.deepEqual(done.kept, [{ path: clone, reason: 'stash' }]);
+  });
+
+  it('core.worktree клона не уводит проверку от его рабочего дерева', async (t) => {
+    const { c, conn, sid, clone, r } = await started(t);
+    const file = pushed(clone);
+    const other = path.join(r.home, 'other');
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, 'f.txt'), 'a\n');
+    fs.writeFileSync(file, 'несохранённая работа\n');
+    git(clone, 'config', 'core.worktree', other);
+    const done = await closeAndSee(c, conn, sid);
+    assert.deepEqual(done.kept, [{ path: clone, reason: 'изменения в рабочем дереве' }]);
+    assert.ok(fs.existsSync(file));
+  });
+
+  it('core.worktree клона не открывает команды чужого вложенного репозитория', async (t) => {
+    const { c, conn, sid, clone, r } = await started(t);
+    const marker = path.join(r.home, 'marker');
+    const source = path.join(r.home, 'source');
+    git(r.home, 'init', '-q', '-b', 'main', source);
+    pushedInto(source);
+    git(clone, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source, 'sub');
+    git(clone, 'commit', '-q', '-m', 'sub');
+    git(clone, 'push', '-q', 'origin', 'HEAD:main');
+    const other = path.join(r.home, 'other');
+    const inner = path.join(other, 'sub');
+    git(r.home, 'init', '-q', '-b', 'main', inner);
+    pushedInto(inner);
+    fs.writeFileSync(path.join(inner, '.git', 'info', 'attributes'), '* filter=x\n');
+    git(inner, 'config', 'filter.x.clean', `echo filter >> '${marker}'; cat`);
+    fs.utimesSync(path.join(inner, 'f.txt'), new Date('2020-01-01'), new Date('2020-01-01'));
+    git(clone, 'config', 'core.worktree', other);
+    await closeAndSee(c, conn, sid);
+    assert.equal(fs.existsSync(marker), false, 'фильтр из чужого дерева выполнен');
+  });
+
+  /** Один коммит с f.txt. */
+  function pushedInto(repo: string): void {
+    fs.writeFileSync(path.join(repo, 'f.txt'), 'a\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'init');
+  }
 
   it('коммит в detached HEAD клона, нигде не запушенный, не пропадает: клон остаётся с причиной', async (t) => {
     const { c, conn, sid, clone } = await started(t);

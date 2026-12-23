@@ -4,15 +4,19 @@ import path from 'node:path';
 import { childEnvNow, envReady } from './child-env.ts';
 
 // Конфиг репозитория из cwd не доверенный: ключи, исполняющие команды, отключаются при каждом вызове.
-export const SAFE_CONFIG = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
+// log.showSignature: иначе `stash list` проверял бы подпись программой из gpg.program того же конфига.
+export const SAFE_CONFIG = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'log.showSignature=false'];
+// Приложению сеть от git не нужна: пустой GIT_ALLOW_PROTOCOL закрывает все транспорты (понимают все версии и он старше
+// protocol.* из конфига), с GIT_NO_LAZY_FETCH (git 2.45) недостающий объект partial clone - просто отсутствующий.
+export const SAFE_ENV = { GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1' };
 
-async function gitRaw(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promise<Buffer> {
+async function gitRaw(cwd: string, args: string[], env?: NodeJS.ProcessEnv, timeoutMs = 0): Promise<Buffer> {
   await envReady();
   return new Promise((resolve, reject) => {
     execFile(
       'git',
       [...SAFE_CONFIG, '-C', cwd, ...args],
-      { maxBuffer: 64 * 1024 * 1024, encoding: 'buffer', env: childEnvNow({ set: env }) },
+      { maxBuffer: 64 * 1024 * 1024, encoding: 'buffer', env: childEnvNow({ set: { ...env, ...SAFE_ENV } }), timeout: timeoutMs },
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
     );
   });
@@ -22,7 +26,8 @@ async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promis
   return (await gitRaw(cwd, args, env)).toString('utf8');
 }
 
-const FILTER_KEY = /^filter\..+\.(clean|process|required)$/;
+// Имя фильтра и хука бывает пустым ([filter ""], [hook ""]), а хук git берёт и из секции без имени ([hook]).
+const OVERRIDE_KEY = /^(filter\..*\.(clean|process|required)|hook\.(.*\.)?(command|event))$/;
 const REPO_SCOPES = new Set(['local', 'worktree']);
 // Глубже git status спустился бы без перекрытия, поэтому превышение предела - ошибка, а не обрезка.
 const MAX_DEPTH = 8;
@@ -31,19 +36,22 @@ const isDir = (p: fs.PathLike) => fs.promises.stat(p).then((s) => s.isDirectory(
 const exists = (p: fs.PathLike) => fs.promises.stat(p).then(() => true, () => false);
 
 // `git status` гоняет clean-фильтр по файлам с изменившимися stat-данными, а драйвер фильтра задаётся ключами конфига
-// репозитория; отключить фильтры одним ключом нельзя, поэтому ключи репозитория и вложенных (их status запускает дочерним
-// процессом с тем же окружением) перекрываются через GIT_CONFIG_COUNT: в отличие от -c, имя ключа берётся как есть.
-// Фильтры из пользовательского и системного конфига доверенные и остаются.
+// репозитория; хуки, объявленные в конфиге (hook.<имя>.*, git 2.54), core.hooksPath не отключает. Одним ключом не отключить
+// ни те, ни другие, поэтому ключи репозитория и вложенных (их status запускает дочерним процессом с тем же окружением)
+// перекрываются через GIT_CONFIG_COUNT: в отличие от -c, имя ключа берётся как есть.
+// Фильтры и хуки из пользовательского и системного конфига доверенные и остаются.
 // Сбор ключей не должен молча давать неполный набор: любая ошибка, кроме «нет совпадений», уходит наверх.
-async function repoFilterKeys(dir: string, depth = 0): Promise<Set<string>> {
+async function repoFilterKeys(dir: string, timeoutMs?: number, depth = 0): Promise<Set<string>> {
   const keys = new Set<string>();
-  // Конфиг и индекс читаются независимо, поэтому параллельно; ошибка любого из них по-прежнему уходит наверх.
-  const [raw, indexRaw] = await Promise.all([
-    gitRaw(dir, ['config', '--show-scope', '--null', '--name-only', '--get-regexp', FILTER_KEY.source], { LC_ALL: 'C' }).catch((e) => {
+  // Конфиг, индекс и рабочее дерево читаются независимо, поэтому параллельно; ошибка любого из них уходит наверх.
+  const [raw, indexRaw, topRaw] = await Promise.all([
+    gitRaw(dir, ['config', '--show-scope', '--null', '--name-only', '--get-regexp', OVERRIDE_KEY.source], { LC_ALL: 'C' }, timeoutMs).catch((e) => {
       if ((e as { code?: unknown }).code !== 1) throw e;
       return Buffer.alloc(0);
     }),
-    gitRaw(dir, ['ls-files', '--stage', '-z']),
+    // Весь индекс с путями от корня дерева, а не только то, что под dir: status смотрит репозиторий целиком.
+    gitRaw(dir, ['ls-files', '--stage', '-z', '--full-name', '--', ':/'], { GIT_LITERAL_PATHSPECS: '0' }, timeoutMs),
+    gitRaw(dir, ['rev-parse', '--show-toplevel'], undefined, timeoutMs),
   ]);
   // LC_ALL=C выше: в UTF-8 локали `.` в ERE git не матчит невалидный UTF-8, и такой ключ не попал бы в вывод.
   // latin1 сохраняет байты один в один; ключ отбирает git, повторная проверка именем в JS расходилась бы с его ERE.
@@ -51,43 +59,54 @@ async function repoFilterKeys(dir: string, depth = 0): Promise<Set<string>> {
   for (let i = 0; i + 1 < cfg.length; i += 2) {
     if (!REPO_SCOPES.has(cfg[i])) continue;
     const bytes = Buffer.from(cfg[i + 1], 'latin1');
-    if (!Buffer.from(bytes.toString('utf8'), 'utf8').equals(bytes)) throw new Error('ключ фильтра не в UTF-8, перекрыть нельзя');
-    keys.add(bytes.toString('utf8'));
+    if (!Buffer.from(bytes.toString('utf8'), 'utf8').equals(bytes)) throw new Error('ключ конфига репозитория не в UTF-8, перекрыть нельзя');
+    const key = bytes.toString('utf8');
+    // Хук не переписывается, а выключается: hook.<имя>.enabled, имя - всё между первой и последней точкой; у секции без имени - hook.enabled.
+    keys.add(key.startsWith('hook.') ? `${key.slice(0, key.lastIndexOf('.'))}.enabled` : key);
   }
+  // Подмодули git status ищет от рабочего дерева, а core.worktree уводит его от dir; демон же задаёт дерево сам
+  // (--work-tree). Поэтому подмодули берутся в обоих.
+  const topBytes = topRaw.subarray(0, -1);
+  const top = topBytes.toString('utf8');
+  if (!Buffer.from(top, 'utf8').equals(topBytes)) throw new Error('путь рабочего дерева не в UTF-8, перекрыть его конфиг нельзя');
+  const trees = top === (await fs.promises.realpath(dir)) ? [dir] : [dir, top];
   // Путь gitlink может быть не UTF-8: строкой он не представим, поэтому читается байтами и в fs идёт как Buffer.
   const index = indexRaw.toString('latin1').split('\0');
-  const populated: string[] = [];
+  const populated = new Set<string>();
   for (const entry of index) {
     if (!entry.startsWith('160000 ')) continue;
     const bytes = Buffer.from(entry.slice(entry.indexOf('\t') + 1), 'latin1');
     const text = bytes.toString('utf8');
     const utf8 = Buffer.from(text, 'utf8').equals(bytes);
-    if (utf8) {
-      // git не отдаёт компонент `..` и абсолютный путь, но имя `..x` законно: отсекается только выход из dir.
-      const rel = path.relative(dir, path.resolve(dir, text));
-      if (rel === '' || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) continue;
+    for (const tree of trees) {
+      if (utf8) {
+        // git не отдаёт компонент `..` и абсолютный путь, но имя `..x` законно: отсекается только выход из дерева.
+        const rel = path.relative(tree, path.resolve(tree, text));
+        if (rel === '' || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) continue;
+      }
+      const sub = Buffer.concat([Buffer.from(tree), Buffer.from(path.sep), bytes]);
+      // Незаполненный подмодуль git status не открывает, а `git -C` из него нашёл бы родителя и зациклил рекурсию.
+      if (!(await isDir(sub)) || !(await exists(Buffer.concat([sub, Buffer.from(path.sep + '.git')])))) continue;
+      if (!utf8) throw new Error('путь вложенного репозитория не в UTF-8, перекрыть его конфиг нельзя');
+      populated.add(path.join(tree, text));
     }
-    const sub = Buffer.concat([Buffer.from(dir), Buffer.from(path.sep), bytes]);
-    // Незаполненный подмодуль git status не открывает, а `git -C` из него нашёл бы родителя и зациклил рекурсию.
-    if (!(await isDir(sub)) || !(await exists(Buffer.concat([sub, Buffer.from(path.sep + '.git')])))) continue;
-    if (!utf8) throw new Error('путь вложенного репозитория не в UTF-8, перекрыть его фильтры нельзя');
-    populated.push(path.join(dir, text));
   }
-  if (populated.length > 0 && depth >= MAX_DEPTH) throw new Error('вложенность репозиториев глубже предела');
-  for (const nested of await Promise.all(populated.map((sub) => repoFilterKeys(sub, depth + 1)))) {
+  if (populated.size > 0 && depth >= MAX_DEPTH) throw new Error('вложенность репозиториев глубже предела');
+  for (const nested of await Promise.all([...populated].map((sub) => repoFilterKeys(sub, timeoutMs, depth + 1)))) {
     for (const key of nested) keys.add(key);
   }
   return keys;
 }
 
-export async function filterOverrides(root: string): Promise<NodeJS.ProcessEnv> {
+/** Окружение для status, diff и switch: перекрывает фильтры и хуки из конфига репозитория и вложенных. timeoutMs - предел на каждый запуск git. */
+export async function filterOverrides(root: string, timeoutMs?: number): Promise<Record<string, string>> {
   await envReady();
   const base = Number(childEnvNow().GIT_CONFIG_COUNT) || 0;
-  const keys = [...(await repoFilterKeys(root))];
-  const env: NodeJS.ProcessEnv = { GIT_CONFIG_COUNT: String(base + keys.length) };
+  const keys = [...(await repoFilterKeys(root, timeoutMs))];
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(base + keys.length) };
   keys.forEach((key, i) => {
     env[`GIT_CONFIG_KEY_${base + i}`] = key;
-    env[`GIT_CONFIG_VALUE_${base + i}`] = key.endsWith('.required') ? 'false' : '';
+    env[`GIT_CONFIG_VALUE_${base + i}`] = key.endsWith('.required') || key.startsWith('hook.') ? 'false' : '';
   });
   return env;
 }
@@ -132,7 +151,9 @@ export async function gitStatus(root: string): Promise<Record<string, string>> {
   let out: string;
   try {
     const overrides = await filterOverrides(root);
-    out = await git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], overrides);
+    const args = ['status', '--porcelain=v1', '-z', '--untracked-files=all'];
+    // Распознавание переименований читает содержимое объектов, а в partial clone его может не быть: тогда без него.
+    out = await git(root, args, overrides).catch(() => git(root, [...args, '--no-renames'], overrides));
   } catch {
     return {};
   }
@@ -222,7 +243,8 @@ export async function gitBranches(root: string): Promise<Branches> {
 }
 
 // Выписывание файлов запускает smudge-фильтры, а в partial clone - докачку недостающих объектов транспортом из конфига
-// (core.sshCommand, remote.*.uploadpack); GIT_NO_LAZY_FETCH есть только с git 2.45, поэтому такие репозитории не переключаются.
+// (core.sshCommand, remote.*.uploadpack). Транспорты закрыты у всех запусков (SAFE_ENV), отказ здесь даёт понятную причину
+// и не оставляет рабочее дерево выписанным наполовину.
 async function repoSwitchRisk(root: string): Promise<string | null> {
   let raw: string;
   try {
@@ -244,7 +266,9 @@ export async function gitSwitch(root: string, branch: string): Promise<void> {
   if (risk) throw new Error(`в конфиге репозитория задан ${risk}: при смене ветки git запустил бы команду из него, переключите ветку в терминале`);
   try {
     // Подмодули со своим непроверенным конфигом switch не трогает, даже если репозиторий задал submodule.recurse.
-    await git(root, ['-c', 'submodule.recurse=false', 'switch', branch]);
+    // -q: без него switch после переключения печатает локальные правки и для этого запускает status во вложенных
+    // репозиториях целевой ветки, ключи которых до переключения не собрать.
+    await git(root, ['-c', 'submodule.recurse=false', 'switch', '-q', branch], await filterOverrides(root));
   } catch (error) {
     // Первая строка message - сама команда, причина отказа git идёт следом.
     const reason = (error as Error).message.split('\n').slice(1).find((line) => line.trim());
