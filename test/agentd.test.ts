@@ -436,7 +436,7 @@ describe('daemon: уборка клона на настоящем git', () => {
 
   /** Сессия с одним клоном из локального bare-репозитория: origin настоящий, команды git - настоящие. */
   async function started(t: { after: (fn: () => void) => void }) {
-    const r = rig(t, { exec: realExec });
+    const r = rig(t, { exec: realExec, gitOverrides: undefined });
     const origin = path.join(r.home, 'origin.git');
     git(r.home, 'init', '-q', '--bare', '-b', 'main', origin);
     const seed = path.join(r.home, 'seed');
@@ -460,6 +460,25 @@ describe('daemon: уборка клона на настоящем git', () => {
     const done = await closeAndSee(c, conn, sid);
     assert.deepEqual(done.removed, [clone]);
     assert.equal(fs.existsSync(clone), false);
+  });
+
+  it('проверка клона не запускает команды из его конфига', async (t) => {
+    const { c, conn, sid, clone, r } = await started(t);
+    const marker = path.join(r.home, 'marker');
+    const tracked = path.join(clone, 'f.txt');
+    fs.writeFileSync(tracked, 'a\n');
+    git(clone, 'add', '.');
+    git(clone, 'commit', '-q', '-m', 'two');
+    git(clone, 'push', '-q', 'origin', 'HEAD:main');
+    // Хуки из конфига есть с git 2.54; clean-фильтр git гоняет по файлу с изменившимся mtime.
+    git(clone, 'config', 'hook.x.command', `echo hook >> '${marker}' #`);
+    git(clone, 'config', 'hook.x.event', 'post-index-change');
+    fs.writeFileSync(path.join(clone, '.git', 'info', 'attributes'), '* filter=x\n');
+    git(clone, 'config', 'filter.x.clean', `echo filter >> '${marker}'; cat`);
+    fs.utimesSync(tracked, new Date('2020-01-01'), new Date('2020-01-01'));
+    const done = await closeAndSee(c, conn, sid);
+    assert.equal(fs.existsSync(marker) ? fs.readFileSync(marker, 'utf8') : '', '');
+    assert.deepEqual(done.removed, [clone]);
   });
 
   it('коммит в detached HEAD клона, нигде не запушенный, не пропадает: клон остаётся с причиной', async (t) => {

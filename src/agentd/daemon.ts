@@ -4,7 +4,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { claudeArgs, modelArgs, readModelChoice, remoteSystemPrompt } from '../main/claude-args.ts';
 import { listDir, readTextFile, walkFiles } from '../main/files.ts';
-import { gitBranch, gitFiles, gitHeadContent, gitRoot, gitStatus } from '../main/git.ts';
+import { filterOverrides, gitBranch, gitFiles, gitHeadContent, gitRoot, gitStatus, SAFE_CONFIG, SAFE_ENV } from '../main/git.ts';
 import { gitDiffSearch, gitGrep } from '../main/git-search.ts';
 import { validateSearchRequest } from '../main/search-args.ts';
 import { SearchRunner } from '../main/search-run.ts';
@@ -52,6 +52,8 @@ export interface DaemonDeps {
   version: string;
   spawn(file: string, args: string[], opts: { cwd: string; env: Record<string, string> }): PtyProc;
   exec(file: string, args: string[], opts?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number }): Promise<ExecResult>;
+  /** Перекрытие конфига репозитория для git status клона; не задано - filterOverrides. Подменяют тесты с подставным git. */
+  gitOverrides?(dir: string): Promise<Record<string, string>>;
   /** CLAUDE_CONFIG_DIR демона: по нему claude на хосте ищет настройку. */
   claudeConfigDir?: string;
   /** Сигнал группе процессов с этим pgid. */
@@ -1069,12 +1071,15 @@ export class Daemon {
   }
 
   private async dirtyReason(clone: string): Promise<string | null> {
-    const run = (args: string[], cwd = clone): Promise<ExecResult> =>
-      this.deps.exec('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args], { cwd, timeoutMs: GIT_PROBE_TIMEOUT_MS });
+    // Конфиг клона правит агент сессии и тут не доверенный: команды из него проверка не запускает.
+    const run = (args: string[], cwd = clone, env?: Record<string, string>): Promise<ExecResult> =>
+      this.deps.exec('git', [...SAFE_CONFIG, ...args], { cwd, env: { ...env, ...SAFE_ENV }, timeoutMs: GIT_PROBE_TIMEOUT_MS });
     const trees = await run(['worktree', 'list', '--porcelain']);
     const paths = trees.code === 0 ? trees.stdout.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9)) : [clone];
     for (const tree of paths.length ? paths : [clone]) {
-      const status = await run(['status', '--porcelain=v1', '--untracked-files=all'], tree);
+      const overrides = await (this.deps.gitOverrides ?? filterOverrides)(tree).catch(() => null);
+      if (!overrides) return UNCHECKED_CLONE;
+      const status = await run(['status', '--porcelain=v1', '--untracked-files=all'], tree, overrides);
       if (status.code !== 0) return UNCHECKED_CLONE;
       if (status.stdout.trim()) return 'изменения в рабочем дереве';
     }

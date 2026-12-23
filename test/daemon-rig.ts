@@ -61,6 +61,8 @@ export function rig(t: { after: (fn: () => void) => void }, extra: Partial<Daemo
     home,
     version: 'v1',
     now: () => r.clock.now,
+    // Клоны стенда - пустые каталоги без репозитория, git подставной.
+    gitOverrides: async () => ({}),
     spawn: (file, args, opts) => {
       const p = fakeProc();
       r.procs.push(p);

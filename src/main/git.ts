@@ -5,6 +5,9 @@ import { childEnvNow, envReady } from './child-env.ts';
 
 // Конфиг репозитория из cwd не доверенный: ключи, исполняющие команды, отключаются при каждом вызове.
 export const SAFE_CONFIG = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
+// Приложению сеть от git не нужна: пустой GIT_ALLOW_PROTOCOL закрывает все транспорты (понимают все версии и он старше
+// protocol.* из конфига), с GIT_NO_LAZY_FETCH (git 2.45) недостающий объект partial clone - просто отсутствующий.
+export const SAFE_ENV = { GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1' };
 
 async function gitRaw(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promise<Buffer> {
   await envReady();
@@ -12,7 +15,7 @@ async function gitRaw(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Pro
     execFile(
       'git',
       [...SAFE_CONFIG, '-C', cwd, ...args],
-      { maxBuffer: 64 * 1024 * 1024, encoding: 'buffer', env: childEnvNow({ set: env }) },
+      { maxBuffer: 64 * 1024 * 1024, encoding: 'buffer', env: childEnvNow({ set: { ...env, ...SAFE_ENV } }) },
       (error, stdout) => (error ? reject(error) : resolve(stdout)),
     );
   });
@@ -22,7 +25,7 @@ async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promis
   return (await gitRaw(cwd, args, env)).toString('utf8');
 }
 
-const FILTER_KEY = /^filter\..+\.(clean|process|required)$/;
+const OVERRIDE_KEY = /^(filter\..+\.(clean|process|required)|hook\..+\.(command|event))$/;
 const REPO_SCOPES = new Set(['local', 'worktree']);
 // Глубже git status спустился бы без перекрытия, поэтому превышение предела - ошибка, а не обрезка.
 const MAX_DEPTH = 8;
@@ -31,15 +34,16 @@ const isDir = (p: fs.PathLike) => fs.promises.stat(p).then((s) => s.isDirectory(
 const exists = (p: fs.PathLike) => fs.promises.stat(p).then(() => true, () => false);
 
 // `git status` гоняет clean-фильтр по файлам с изменившимися stat-данными, а драйвер фильтра задаётся ключами конфига
-// репозитория; отключить фильтры одним ключом нельзя, поэтому ключи репозитория и вложенных (их status запускает дочерним
-// процессом с тем же окружением) перекрываются через GIT_CONFIG_COUNT: в отличие от -c, имя ключа берётся как есть.
-// Фильтры из пользовательского и системного конфига доверенные и остаются.
+// репозитория; хуки, объявленные в конфиге (hook.<имя>.*, git 2.54), core.hooksPath не отключает. Одним ключом не отключить
+// ни те, ни другие, поэтому ключи репозитория и вложенных (их status запускает дочерним процессом с тем же окружением)
+// перекрываются через GIT_CONFIG_COUNT: в отличие от -c, имя ключа берётся как есть.
+// Фильтры и хуки из пользовательского и системного конфига доверенные и остаются.
 // Сбор ключей не должен молча давать неполный набор: любая ошибка, кроме «нет совпадений», уходит наверх.
 async function repoFilterKeys(dir: string, depth = 0): Promise<Set<string>> {
   const keys = new Set<string>();
   // Конфиг и индекс читаются независимо, поэтому параллельно; ошибка любого из них по-прежнему уходит наверх.
   const [raw, indexRaw] = await Promise.all([
-    gitRaw(dir, ['config', '--show-scope', '--null', '--name-only', '--get-regexp', FILTER_KEY.source], { LC_ALL: 'C' }).catch((e) => {
+    gitRaw(dir, ['config', '--show-scope', '--null', '--name-only', '--get-regexp', OVERRIDE_KEY.source], { LC_ALL: 'C' }).catch((e) => {
       if ((e as { code?: unknown }).code !== 1) throw e;
       return Buffer.alloc(0);
     }),
@@ -51,8 +55,10 @@ async function repoFilterKeys(dir: string, depth = 0): Promise<Set<string>> {
   for (let i = 0; i + 1 < cfg.length; i += 2) {
     if (!REPO_SCOPES.has(cfg[i])) continue;
     const bytes = Buffer.from(cfg[i + 1], 'latin1');
-    if (!Buffer.from(bytes.toString('utf8'), 'utf8').equals(bytes)) throw new Error('ключ фильтра не в UTF-8, перекрыть нельзя');
-    keys.add(bytes.toString('utf8'));
+    if (!Buffer.from(bytes.toString('utf8'), 'utf8').equals(bytes)) throw new Error('ключ конфига репозитория не в UTF-8, перекрыть нельзя');
+    const key = bytes.toString('utf8');
+    // Хук не переписывается, а выключается: hook.<имя>.enabled, имя - всё между первой и последней точкой.
+    keys.add(key.startsWith('hook.') ? `${key.slice(0, key.lastIndexOf('.'))}.enabled` : key);
   }
   // Путь gitlink может быть не UTF-8: строкой он не представим, поэтому читается байтами и в fs идёт как Buffer.
   const index = indexRaw.toString('latin1').split('\0');
@@ -70,7 +76,7 @@ async function repoFilterKeys(dir: string, depth = 0): Promise<Set<string>> {
     const sub = Buffer.concat([Buffer.from(dir), Buffer.from(path.sep), bytes]);
     // Незаполненный подмодуль git status не открывает, а `git -C` из него нашёл бы родителя и зациклил рекурсию.
     if (!(await isDir(sub)) || !(await exists(Buffer.concat([sub, Buffer.from(path.sep + '.git')])))) continue;
-    if (!utf8) throw new Error('путь вложенного репозитория не в UTF-8, перекрыть его фильтры нельзя');
+    if (!utf8) throw new Error('путь вложенного репозитория не в UTF-8, перекрыть его конфиг нельзя');
     populated.push(path.join(dir, text));
   }
   if (populated.length > 0 && depth >= MAX_DEPTH) throw new Error('вложенность репозиториев глубже предела');
@@ -80,14 +86,15 @@ async function repoFilterKeys(dir: string, depth = 0): Promise<Set<string>> {
   return keys;
 }
 
-export async function filterOverrides(root: string): Promise<NodeJS.ProcessEnv> {
+/** Окружение для status, diff и switch: перекрывает фильтры и хуки из конфига репозитория и вложенных. */
+export async function filterOverrides(root: string): Promise<Record<string, string>> {
   await envReady();
   const base = Number(childEnvNow().GIT_CONFIG_COUNT) || 0;
   const keys = [...(await repoFilterKeys(root))];
-  const env: NodeJS.ProcessEnv = { GIT_CONFIG_COUNT: String(base + keys.length) };
+  const env: Record<string, string> = { GIT_CONFIG_COUNT: String(base + keys.length) };
   keys.forEach((key, i) => {
     env[`GIT_CONFIG_KEY_${base + i}`] = key;
-    env[`GIT_CONFIG_VALUE_${base + i}`] = key.endsWith('.required') ? 'false' : '';
+    env[`GIT_CONFIG_VALUE_${base + i}`] = key.endsWith('.required') || key.startsWith('hook.') ? 'false' : '';
   });
   return env;
 }
@@ -132,7 +139,9 @@ export async function gitStatus(root: string): Promise<Record<string, string>> {
   let out: string;
   try {
     const overrides = await filterOverrides(root);
-    out = await git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], overrides);
+    const args = ['status', '--porcelain=v1', '-z', '--untracked-files=all'];
+    // Распознавание переименований читает содержимое объектов, а в partial clone его может не быть: тогда без него.
+    out = await git(root, args, overrides).catch(() => git(root, [...args, '--no-renames'], overrides));
   } catch {
     return {};
   }
@@ -222,7 +231,8 @@ export async function gitBranches(root: string): Promise<Branches> {
 }
 
 // Выписывание файлов запускает smudge-фильтры, а в partial clone - докачку недостающих объектов транспортом из конфига
-// (core.sshCommand, remote.*.uploadpack); GIT_NO_LAZY_FETCH есть только с git 2.45, поэтому такие репозитории не переключаются.
+// (core.sshCommand, remote.*.uploadpack). Транспорты закрыты у всех запусков (SAFE_ENV), отказ здесь даёт понятную причину
+// и не оставляет рабочее дерево выписанным наполовину.
 async function repoSwitchRisk(root: string): Promise<string | null> {
   let raw: string;
   try {
@@ -244,7 +254,7 @@ export async function gitSwitch(root: string, branch: string): Promise<void> {
   if (risk) throw new Error(`в конфиге репозитория задан ${risk}: при смене ветки git запустил бы команду из него, переключите ветку в терминале`);
   try {
     // Подмодули со своим непроверенным конфигом switch не трогает, даже если репозиторий задал submodule.recurse.
-    await git(root, ['-c', 'submodule.recurse=false', 'switch', branch]);
+    await git(root, ['-c', 'submodule.recurse=false', 'switch', branch], await filterOverrides(root));
   } catch (error) {
     // Первая строка message - сама команда, причина отказа git идёт следом.
     const reason = (error as Error).message.split('\n').slice(1).find((line) => line.trim());

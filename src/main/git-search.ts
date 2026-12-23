@@ -4,7 +4,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { lineHit, MAX_HITS, patternOf, type LineHit, type MatchRange, type SearchReply, type SearchRequest } from '../shared/search-pattern';
 import { childEnvNow, envReady } from './child-env';
-import { filterOverrides, gitRoot, SAFE_CONFIG } from './git';
+import { filterOverrides, gitRoot, SAFE_CONFIG, SAFE_ENV } from './git';
 
 /** Поиск по содержимому и по изменениям: только читающие команды git (ADR-0005), пределы по времени, объёму и числу результатов. */
 
@@ -32,7 +32,7 @@ async function run(cwd: string, args: string[], env: NodeJS.ProcessEnv | undefin
     execFile(
       'git',
       [...SAFE_CONFIG, '-c', 'core.quotePath=false', '-C', cwd, ...args],
-      { maxBuffer: MAX_OUTPUT_BYTES, encoding: 'buffer', env: childEnvNow({ set: env }), signal, timeout: GIT_TIMEOUT_MS },
+      { maxBuffer: MAX_OUTPUT_BYTES, encoding: 'buffer', env: childEnvNow({ set: { ...env, ...SAFE_ENV } }), signal, timeout: GIT_TIMEOUT_MS },
       (error, stdout, stderr) => {
         if (!error) return resolve({ stdout, stderr: '', code: 0, overflow: false });
         const failure = error as NodeJS.ErrnoException & { killed?: boolean; code?: number | string };
@@ -58,7 +58,8 @@ function gitProblem(run: GitRun, regex: boolean): string {
   if (/Perl-compatible|USE_LIBPCRE|PCRE/i.test(text) && /not compiled|cannot use|does not support|support/i.test(text)) {
     return 'Регулярные выражения недоступны: этот git собран без PCRE';
   }
-  const line = text.split('\n').find((l) => l.trim()) ?? '';
+  // Предупреждения (например, об отключённой докачке partial clone) идут раньше причины отказа.
+  const line = text.split('\n').find((l) => l.trim() && !l.startsWith('warning: ')) ?? '';
   const reason = line.replace(/^(fatal|error): /, '').replace(/^command line, '[^']*': /, '').trim();
   return regex ? `Выражение не разобрано: ${reason || 'ошибка git'}` : reason || 'git не выполнил поиск';
 }
@@ -255,7 +256,7 @@ export function matchLines(texts: string[], request: SearchRequest, limit: numbe
 export async function gitDiffSearch(request: SearchRequest, signal: AbortSignal): Promise<SearchReply> {
   const { root } = request;
   if ((await gitRoot(root)) === null) return empty({ error: 'Не git-репозиторий' });
-  // git diff, как и status, гоняет clean-фильтры из конфига репозитория: ключи перекрываются (ADR-0005), внешний diff и textconv выключены.
+  // git diff, как и status, гоняет clean-фильтры и хуки из конфига репозитория: ключи перекрываются (ADR-0005), внешний diff и textconv выключены.
   const overrides = await filterOverrides(root);
   // Отказ «нет HEAD» распознаётся по тексту stderr, а git переводит его по локали; строки сверяет JS, так что C-локаль поиску не мешает.
   const diff = await run(
