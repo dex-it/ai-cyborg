@@ -64,6 +64,39 @@ test('хуки из конфига репозитория не запускаю�
   assert.equal(ran(), '');
 });
 
+// Пустое имя и секция без имени: git такие хуки тоже исполняет, в ключе между точками пусто либо имени нет вовсе.
+for (const section of ['[hook ""]', '[hook]']) {
+  test(`${section} в конфиге репозитория не запускается`, async (t) => {
+    const { base, marker, ran } = setup(t);
+    const repo = path.join(base, 'repo');
+    makeRepo(repo);
+    sh(repo, 'branch', 'feature');
+    const command = `echo run >> '${marker}' #`;
+    fs.appendFileSync(path.join(repo, '.git', 'config'), ['post-checkout', 'post-index-change', 'reference-transaction'].map((event) => `${section}\n\tcommand = "${command}"\n\tevent = ${event}\n`).join(''));
+    fs.utimesSync(path.join(repo, 'a.txt'), new Date('2020-01-01'), new Date('2020-01-01'));
+
+    assert.deepEqual(await gitStatus(repo), {});
+    await gitSwitch(repo, 'feature');
+
+    assert.equal((await gitBranches(repo)).current, 'feature');
+    assert.equal(ran(), '');
+  });
+}
+
+test('фильтр с пустым именем из конфига репозитория не запускается', async (t) => {
+  const { base, marker, ran } = setup(t);
+  const repo = path.join(base, 'repo');
+  makeRepo(repo);
+  fs.writeFileSync(path.join(repo, '.git', 'info', 'attributes'), '* filter=\n');
+  fs.appendFileSync(path.join(repo, '.git', 'config'), `[filter ""]\n\tclean = "echo run >> '${marker}'; cat"\n\trequired = true\n`);
+  fs.utimesSync(path.join(repo, 'a.txt'), new Date('2020-01-01'), new Date('2020-01-01'));
+
+  assert.deepEqual(await gitStatus(repo), {});
+  await gitDiffSearch(search(repo), new AbortController().signal);
+
+  assert.equal(ran(), '');
+});
+
 test('gitStatus не запускает хуки из конфига подмодуля', async (t) => {
   const { base, marker, ran } = setup(t);
   const sub = path.join(base, 'sub');

@@ -25,7 +25,8 @@ async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promis
   return (await gitRaw(cwd, args, env)).toString('utf8');
 }
 
-const OVERRIDE_KEY = /^(filter\..+\.(clean|process|required)|hook\..+\.(command|event))$/;
+// Имя фильтра и хука бывает пустым ([filter ""], [hook ""]), а хук git берёт и из секции без имени ([hook]).
+const OVERRIDE_KEY = /^(filter\..*\.(clean|process|required)|hook\.(.*\.)?(command|event))$/;
 const REPO_SCOPES = new Set(['local', 'worktree']);
 // Глубже git status спустился бы без перекрытия, поэтому превышение предела - ошибка, а не обрезка.
 const MAX_DEPTH = 8;
@@ -57,7 +58,7 @@ async function repoFilterKeys(dir: string, depth = 0): Promise<Set<string>> {
     const bytes = Buffer.from(cfg[i + 1], 'latin1');
     if (!Buffer.from(bytes.toString('utf8'), 'utf8').equals(bytes)) throw new Error('ключ конфига репозитория не в UTF-8, перекрыть нельзя');
     const key = bytes.toString('utf8');
-    // Хук не переписывается, а выключается: hook.<имя>.enabled, имя - всё между первой и последней точкой.
+    // Хук не переписывается, а выключается: hook.<имя>.enabled, имя - всё между первой и последней точкой; у секции без имени - hook.enabled.
     keys.add(key.startsWith('hook.') ? `${key.slice(0, key.lastIndexOf('.'))}.enabled` : key);
   }
   // Путь gitlink может быть не UTF-8: строкой он не представим, поэтому читается байтами и в fs идёт как Buffer.
