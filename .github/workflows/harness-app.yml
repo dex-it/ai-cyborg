@@ -36,14 +36,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: dex-it/cyborg-harness
-          ref: ${{ vars.HARNESS_APP_CORE_REF || '6bc9078927e1c2cf12a9f615deaf60633b87e1c0' }}
+          ref: ${{ vars.HARNESS_APP_CORE_REF || '49e4f0004cfceb83220a8992ea6b807ba0d015f0' }}
           path: .harness
           persist-credentials: false
       - name: Плагины (клон)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: dex-it/cyborg-plugins
-          ref: ${{ vars.HARNESS_APP_PLUGINS_REF || '8ff5b2c7282e7d405aecfba854cf29c4404faeb3' }}
+          ref: ${{ vars.HARNESS_APP_PLUGINS_REF || '928afd4875e9d5801328546b02d6302cb2d30582' }}
           path: .plugins
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
