@@ -53,7 +53,7 @@ export interface DaemonDeps {
   spawn(file: string, args: string[], opts: { cwd: string; env: Record<string, string> }): PtyProc;
   exec(file: string, args: string[], opts?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number }): Promise<ExecResult>;
   /** Перекрытие конфига репозитория для git status клона; не задано - filterOverrides. Подменяют тесты с подставным git. */
-  gitOverrides?(dir: string): Promise<Record<string, string>>;
+  gitOverrides?(dir: string, timeoutMs: number): Promise<Record<string, string>>;
   /** CLAUDE_CONFIG_DIR демона: по нему claude на хосте ищет настройку. */
   claudeConfigDir?: string;
   /** Сигнал группе процессов с этим pgid. */
@@ -1077,9 +1077,10 @@ export class Daemon {
     const trees = await run(['worktree', 'list', '--porcelain']);
     const paths = trees.code === 0 ? trees.stdout.split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9)) : [clone];
     for (const tree of paths.length ? paths : [clone]) {
-      const overrides = await (this.deps.gitOverrides ?? filterOverrides)(tree).catch(() => null);
+      const overrides = await (this.deps.gitOverrides ?? filterOverrides)(tree, GIT_PROBE_TIMEOUT_MS).catch(() => null);
       if (!overrides) return UNCHECKED_CLONE;
-      const status = await run(['status', '--porcelain=v1', '--untracked-files=all'], tree, overrides);
+      // --work-tree: core.worktree конфига не уводит проверку от дерева, которое будет удалено.
+      const status = await run([`--work-tree=${tree}`, 'status', '--porcelain=v1', '--untracked-files=all'], tree, overrides);
       if (status.code !== 0) return UNCHECKED_CLONE;
       if (status.stdout.trim()) return 'изменения в рабочем дереве';
     }

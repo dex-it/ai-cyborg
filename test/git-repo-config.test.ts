@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { gitBranches, gitFiles, gitHeadContent, gitRemotes, gitRoot, gitStatus, gitSwitch } from '../src/main/git';
+import { filterOverrides, gitBranches, gitFiles, gitHeadContent, gitRemotes, gitRoot, gitStatus, gitSwitch } from '../src/main/git';
 import { gitDiffSearch, gitGrep } from '../src/main/git-search';
 
 process.env.GIT_CONFIG_GLOBAL = '/dev/null';
@@ -97,6 +97,129 @@ test('фильтр с пустым именем из конфига репози
   assert.equal(ran(), '');
 });
 
+/** Команды вложенного репозитория: clean-фильтр и хук; mtime файла изменён, чтобы git прочитал его заново. */
+function nestedCommands(dir: string, marker: string): void {
+  // У подмодуля .git - файл: путь служебного файла называет git.
+  const attributes = execFileSync('git', ['-C', dir, 'rev-parse', '--path-format=absolute', '--git-path', 'info/attributes'], { encoding: 'utf8' }).trim();
+  fs.mkdirSync(path.dirname(attributes), { recursive: true });
+  fs.writeFileSync(attributes, '* filter=x\n');
+  sh(dir, 'config', 'filter.x.clean', `echo filter >> '${marker}'; cat`);
+  configHooks(dir, marker);
+  fs.utimesSync(path.join(dir, 'a.txt'), new Date('2020-01-01'), new Date('2020-01-01'));
+}
+
+/** Репозиторий с подмодулем `sub`. */
+function withSubmodule(base: string, name = 'repo'): string {
+  const source = path.join(base, `${name}-source`);
+  makeRepo(source);
+  const repo = path.join(base, name);
+  makeRepo(repo);
+  sh(repo, 'submodule', 'add', '-q', source, 'sub');
+  sh(repo, 'commit', '-qm', 'sub');
+  return repo;
+}
+
+/** Второй экземпляр файлов рабочего дерева в `dir` с вложенным репозиторием на месте подмодуля. */
+function otherTree(dir: string, marker: string): void {
+  makeRepo(path.join(dir));
+  fs.rmSync(path.join(dir, '.git'), { recursive: true });
+  makeRepo(path.join(dir, 'sub'));
+  nestedCommands(path.join(dir, 'sub'), marker);
+}
+
+test('gitSwitch не запускает команды вложенного репозитория, чей gitlink есть только в целевой ветке', async (t) => {
+  const { base, marker, ran } = setup(t);
+  const repo = path.join(base, 'repo');
+  makeRepo(repo);
+  const inner = path.join(repo, 'sub');
+  makeRepo(inner);
+  sh(repo, 'switch', '-q', '-c', 'feature');
+  sh(repo, 'add', 'sub');
+  sh(repo, 'commit', '-qm', 'gitlink');
+  sh(repo, 'switch', '-q', 'main');
+  nestedCommands(inner, marker);
+
+  await gitSwitch(repo, 'feature');
+
+  assert.equal((await gitBranches(repo)).current, 'feature');
+  assert.equal(ran(), '');
+});
+
+test('gitSwitch называет причину отказа git', async (t) => {
+  const { base } = setup(t);
+  const repo = path.join(base, 'repo');
+  makeRepo(repo);
+  sh(repo, 'switch', '-q', '-c', 'feature');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'feature\n');
+  sh(repo, 'commit', '-qam', 'feature');
+  sh(repo, 'switch', '-q', 'main');
+  fs.writeFileSync(path.join(repo, 'a.txt'), 'local\n');
+
+  await assert.rejects(gitSwitch(repo, 'feature'), /would be overwritten by checkout/);
+});
+
+test('gitStatus не запускает команды подмодуля в рабочем дереве, заданном core.worktree', async (t) => {
+  const { base, marker, ran } = setup(t);
+  const repo = withSubmodule(base);
+  otherTree(path.join(repo, 'w'), marker);
+  sh(repo, 'config', 'core.worktree', '../w');
+
+  await gitStatus(repo);
+
+  assert.equal(ran(), '');
+});
+
+test('gitStatus не запускает команды репозитория внутри подмодуля с core.worktree', async (t) => {
+  const { base, marker, ran } = setup(t);
+  const repo = withSubmodule(base);
+  const inner = path.join(repo, 'sub');
+  const deep = path.join(base, 'deep-source');
+  makeRepo(deep);
+  sh(inner, 'submodule', 'add', '-q', deep, 'sub');
+  sh(inner, 'commit', '-qm', 'deep');
+  const other = path.join(base, 'other');
+  otherTree(other, marker);
+  sh(inner, 'config', 'core.worktree', other);
+
+  await gitStatus(repo);
+
+  assert.equal(ran(), '');
+});
+
+test('gitStatus из подкаталога не запускает команды подмодуля вне него', async (t) => {
+  const { base, marker, ran } = setup(t);
+  const repo = withSubmodule(base);
+  fs.mkdirSync(path.join(repo, 'dir'));
+  nestedCommands(path.join(repo, 'sub'), marker);
+
+  await gitStatus(path.join(repo, 'dir'));
+
+  assert.equal(ran(), '');
+});
+
+test('сбор ключей с пределом времени не ждёт зависший git', { timeout: 20_000 }, async (t) => {
+  const { base } = setup(t);
+  const repo = path.join(base, 'repo');
+  makeRepo(repo);
+  const pipe = path.join(base, 'pipe');
+  execFileSync('mkfifo', [pipe]);
+  fs.appendFileSync(path.join(repo, '.git', 'config'), `[include]\n\tpath = ${pipe}\n`);
+
+  // Без предела git ждал бы писателя в канал вечно: через 5 с писатель появляется на каждое открытие, и тест падает, а не висит.
+  const release = () => {
+    try {
+      fs.closeSync(fs.openSync(pipe, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK));
+    } catch {
+      // читателей нет: открывать некому
+    }
+  };
+  let repeat: NodeJS.Timeout | undefined;
+  const late = setTimeout(() => (repeat = setInterval(release, 100)), 5_000);
+  t.after(() => (clearTimeout(late), clearInterval(repeat)));
+
+  await assert.rejects(filterOverrides(repo, 500));
+});
+
 test('gitStatus не запускает хуки из конфига подмодуля', async (t) => {
   const { base, marker, ran } = setup(t);
   const sub = path.join(base, 'sub');
@@ -167,8 +290,8 @@ for (const [key, configure] of Object.entries(TRANSPORTS)) {
       const status = await gitStatus(dir);
 
       assert.equal(ran(), '');
-      // Старый git без прежнего содержимого статус не считает: отказ, а не докачка.
-      if (!old) assert.deepEqual(status, { 'a.txt': 'D', 'b.txt': 'A' });
+      // С распознаванием переименований прежнего содержимого не хватает: проходит повтор без него.
+      assert.deepEqual(status, { 'a.txt': 'D', 'b.txt': 'A' });
     });
   }
 }
