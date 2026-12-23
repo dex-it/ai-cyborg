@@ -17,7 +17,14 @@ const frame = { url: 'file:///index.html' };
 
 class FakeWindow extends EventEmitter {
   static getAllWindows = () => [];
-  webContents = Object.assign(new EventEmitter(), { mainFrame: frame, setWindowOpenHandler: () => undefined, send: () => undefined });
+  // `session` и политику WebRTC трогает `guardNavigation` ядра.
+  webContents = Object.assign(new EventEmitter(), {
+    mainFrame: frame,
+    session: { setPermissionRequestHandler: () => undefined, setPermissionCheckHandler: () => undefined, setProxy: () => Promise.resolve() },
+    setWebRTCIPHandlingPolicy: () => undefined,
+    setWindowOpenHandler: () => undefined,
+    send: () => undefined,
+  });
   isDestroyed = () => false;
   isFocused = () => true;
   loadFile = () => Promise.resolve();
