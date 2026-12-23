@@ -529,6 +529,26 @@ describe('CommandBars: сочетание, отданное записи дер�
     assert.deepEqual(b.log, ['send 5 !make', 'send 5 \r']);
   });
 
+  it('знак режима: сочетание, которое проект дал общей кнопке с «!», только вставляет', async () => {
+    const b = await pressed({ global: [own('!make')], workspace: [{ label: 'К', hotkey: 'Alt+Y' }] });
+    assert.equal(b.press({ code: 'KeyY', altKey: true, target: null }), true);
+    await tick();
+    assert.deepEqual(b.log, ['send 5 !make', `say К: ${PROJECT_ENTER_NOTE}`]);
+  });
+
+  it('знак режима: проект освободил сочетание, выключив прежнюю кнопку, - общая кнопка с «!» по нему только вставляет', async () => {
+    const b = await pressed({ global: [{ label: 'Первая', text: 'п', hotkey: 'Alt+T' }, own('!make')], workspace: [{ label: 'Первая', disabled: true }] });
+    assert.equal(b.press({ code: 'KeyT', altKey: true, target: null }), true);
+    await tick();
+    assert.deepEqual(b.log, ['send 5 !make', `say К: ${PROJECT_ENTER_NOTE}`]);
+  });
+
+  it('знак режима: проект повторил submit и сочетание общей кнопки - Enter как раньше', async () => {
+    const b = await pressed({ global: [own('!make')], workspace: [{ label: 'К', submit: true, hotkey: 'Alt+T' }] });
+    await b.click();
+    assert.deepEqual(b.log, ['send 5 !make', 'send 5 \r']);
+  });
+
   const noEnter: [name: string, global: object, workspace: object][] = [
     ['включил Enter', { submit: false }, { submit: true }],
     ['назначил сочетание', {}, { hotkey: 'Alt+Y' }],

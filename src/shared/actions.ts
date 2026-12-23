@@ -44,7 +44,7 @@ export interface ActionRecord {
   disabled: boolean;
   /** Слой действующего text (from - слой, где запись появилась). */
   textFrom?: 'builtin' | 'global' | 'workspace';
-  /** Как запись запускается (Enter, сочетание, жест, возврат выключенной), менял слой проекта. */
+  /** Без слоя проекта запись не отправилась бы тем же нажатием (Enter, сочетание, жест, выключение - его). */
   projectRun?: boolean;
 }
 

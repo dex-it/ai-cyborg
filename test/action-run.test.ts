@@ -574,6 +574,12 @@ describe('Запуск действия: ведущие «!» и «#» из фа
     assert.equal(await l.first(), '!make a.ts');
   });
 
+  it('проект включил Enter общему пункту с «!» - без Enter с пометкой', async () => {
+    const l = layered([item('!make', { submit: false })], [{ place: 'tree', label: 'К', submit: true }]);
+    assert.deepEqual(await l.inSession(), { agent: { text: '!make', submit: false, note: PROJECT_ENTER_NOTE } });
+    await assert.rejects(l.first(), { message: NO_ENTER });
+  });
+
   it('проект назначил жест общему пункту с «!» - без Enter с пометкой, новую сессию не открывает', async () => {
     const l = layered([item('!make')], [{ place: 'tree', label: 'К', gesture: 'alt+left' }]);
     assert.deepEqual(await l.inSession(), { agent: { text: '!make', submit: false, note: PROJECT_ENTER_NOTE } });

@@ -172,6 +172,7 @@ export const LAYER_RANK: Record<Layer, number> = { builtin: 0, global: 1, worksp
 /** Claude Code читает первый знак ввода как режим: «!» - команда оболочки без запроса разрешения, «#» - не сообщение агенту. Пробелы и невидимые знаки перед ним не в счёт. */
 const MODE_SIGN = /^[\s\p{Cf}]*[!#]/u;
 export const MODE_REFUSAL = 'текст начинается с «!» или «#»: такой отправляют только ваши общие кнопки, где этот знак записан в самом тексте, а не кнопки проекта и не подстановки';
+export const startsWithModeSign = (text: string): boolean => MODE_SIGN.test(text);
 export const PROJECT_ENTER_NOTE = 'Enter не нажат: текст начинается с «!» или «#», а запуск этой кнопки меняют настройки проекта - проверьте и нажмите Enter сами';
 
 export interface ModeSource {
@@ -179,7 +180,7 @@ export interface ModeSource {
   text: string;
   /** Слой, из которого пришёл text; не назван - чужой. */
   textFrom?: Layer;
-  /** Проект включил Enter, назначил сочетание или жест, вернул выключенную. */
+  /** Без слоя проекта запись не отправлялась бы этим нажатием: проект включил Enter, дал сочетание или жест, вернул выключенную. */
   projectRun?: boolean;
 }
 
@@ -188,8 +189,8 @@ export interface ModeSource {
  * файла - тоже чужие данные: знак режима в начале вправе поставить только общий слой человека.
  */
 export function guardModeSign(sent: string, source: ModeSource, submit: boolean): { refuse: string } | { submit: boolean; note?: string } {
-  if (!MODE_SIGN.test(sent)) return { submit };
-  const own = source.textFrom !== undefined && source.textFrom !== 'workspace' && MODE_SIGN.test(source.text);
+  if (!startsWithModeSign(sent)) return { submit };
+  const own = source.textFrom !== undefined && source.textFrom !== 'workspace' && startsWithModeSign(source.text);
   if (!own) return { refuse: MODE_REFUSAL };
   return source.projectRun && submit ? { submit: false, note: PROJECT_ENTER_NOTE } : { submit };
 }
@@ -556,6 +557,8 @@ export function checkLayer(layer: FileLayer, raw: unknown, config: Pick<Commands
   const issues = resolved.issues.filter((i) => i.layer === layer);
   const parsed = parseLayer(raw, mac, layer);
   for (const entry of parsed.entries) {
+    // Такой текст из слоя проекта всё равно не уйдёт: причина названа уже при сохранении.
+    if (layer === 'workspace' && entry.text !== undefined && startsWithModeSign(entry.text)) issues.push({ place: 'bar', layer, label: entry.label, field: 'text', message: `«${entry.label}»: ${MODE_REFUSAL}` });
     const other = typeof entry.hotkey === 'string' ? parseHotkey(entry.hotkey, !mac) : null;
     if (other && 'error' in other) issues.push({ place: 'bar', layer, label: entry.label, field: 'hotkey', message: `«${entry.label}»: сочетание ${entry.hotkey} не годится на ${mac ? 'Linux и Windows' : 'macOS'}: ${other.error}` });
   }
