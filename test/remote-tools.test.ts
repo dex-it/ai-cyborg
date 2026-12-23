@@ -37,13 +37,11 @@ describe('набор инструментов по виду сессии', () =>
 describe('инструменты кнопок', () => {
   const buttonNames = ['list_buttons', 'add_button', 'update_button', 'disable_button'];
 
-  it('с портом локальная получает прежние инструменты и четыре инструмента кнопок', () => {
-    assert.deepEqual(names(sessionTools(DIRS, { kind: 'local', hosts: [], buttons: true })), ['open_session', 'list_sessions', 'send_to_session', 'set_task', 'close_session', ...buttonNames]);
-  });
-
-  it('с портом удалённая получает list_sessions, send_to_session, report_done и кнопки', () => {
-    assert.deepEqual(names(sessionTools(DIRS, { kind: 'remote', hosts: [], buttons: true })), ['list_sessions', 'send_to_session', 'set_task', 'report_done', ...buttonNames]);
-  });
+  const withPort: [kind: 'local' | 'remote', name: string, tools: string[]][] = [
+    ['local', 'с портом локальная получает прежние инструменты и четыре инструмента кнопок', ['open_session', 'list_sessions', 'send_to_session', 'set_task', 'close_session']],
+    ['remote', 'с портом удалённая получает list_sessions, send_to_session, report_done и кнопки', ['list_sessions', 'send_to_session', 'set_task', 'report_done']],
+  ];
+  for (const [kind, name, tools] of withPort) it(name, () => assert.deepEqual(names(sessionTools(DIRS, { kind, hosts: [], buttons: true })), [...tools, ...buttonNames]));
 
   it('без порта перечни прежние', () => {
     assert.ok(!names(sessionTools(DIRS, { kind: 'local', hosts: [] })).some((n) => buttonNames.includes(n)));

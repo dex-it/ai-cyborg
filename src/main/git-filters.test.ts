@@ -29,7 +29,8 @@ function touchOld(file: string): void {
 
 function setup(t: { after: (fn: () => void) => void }) {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-flt-')));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  // После ошибки одной команды git gitStatus не ждёт вторую: она ещё может писать в каталог.
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const marker = path.join(base, 'filter-ran');
   const script = path.join(base, 'filter.sh');
   fs.writeFileSync(script, `#!/bin/sh\ntouch '${marker}'\ncat\n`, { mode: 0o755 });

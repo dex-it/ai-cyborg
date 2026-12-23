@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
-import { parseSideAnswer, type SideQuestions } from './side-questions.ts';
+import { isSideId, parseSideAnswer, type SideQuestions } from './side-questions.ts';
 
 // Порт на 127.0.0.1 виден всем пользователям машины: вызывающую сессию называет только токен из её --mcp-config.
 
@@ -133,7 +133,7 @@ export class McpServer {
       else res.writeHead(status, { ...headers, 'Content-Type': 'application/json' }).end(JSON.stringify(body));
     };
     const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
-    const sideRoute = this.side && (pathname === '/side/next' || pathname === '/side/answer');
+    const sideRoute = this.side && (pathname === '/side/next' || pathname === '/side/answer' || pathname === '/side/alive');
     if (pathname !== '/mcp' && !sideRoute) return send(404);
     // Страница в браузере дотянется до 127.0.0.1, но всегда шлёт Origin; клиент CC его не шлёт.
     if (req.headers.origin !== undefined) return send(403);
@@ -159,7 +159,7 @@ export class McpServer {
     send('error' in answer && answer.id === null ? 400 : 200, answer);
   }
 
-  /** Долгий опрос мода cyborg-ask и его ответы; вопрос, отданный в оборванное соединение, возвращается в очередь. */
+  /** Долгий опрос мода cyborg-ask, его ответы и проверка, не снят ли вопрос; вопрос, отданный в оборванное соединение, возвращается в очередь. */
   private async serveSide(side: SideQuestions, pathname: string, caller: number, body: string, res: http.ServerResponse, send: Send): Promise<void> {
     if (pathname === '/side/next') {
       const gone = new AbortController();
@@ -174,6 +174,11 @@ export class McpServer {
       parsed = JSON.parse(body);
     } catch {
       return send(400);
+    }
+    if (pathname === '/side/alive') {
+      const id = (parsed as { id?: unknown } | null)?.id;
+      if (!isSideId(id)) return send(400);
+      return send(side.alive(caller, id) ? 204 : 410);
     }
     const reply = parseSideAnswer(parsed);
     if (!reply) return send(400);

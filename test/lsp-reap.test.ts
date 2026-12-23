@@ -4,17 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { alive } from './helpers';
 
 const script = path.join(process.cwd(), 'plugins', 'cyborg', 'hooks', 'lsp-reap.sh');
 const hooks = path.join(process.cwd(), 'plugins', 'cyborg', 'hooks', 'hooks.json');
-
-function alive(pid: number): boolean {
-  try {
-    return !/^\d+ \(.*\) Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8'));
-  } catch {
-    return false;
-  }
-}
 
 async function until(cond: () => boolean, what: string): Promise<void> {
   for (let i = 0; i < 100; i++) {

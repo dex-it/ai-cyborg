@@ -3,6 +3,8 @@ import { sessionProject } from './trackers';
 
 export interface ResumeDeps {
   envReady(): Promise<void>;
+  /** Команда проекта перед запуском подтверждена для этого места; отказ - исключение. */
+  prelaunchReady(project: string): Promise<void>;
   projects(): ProjectsState;
   historyExists(cwd: string, id: string): boolean;
   isSessionId(id: unknown): id is string;
@@ -16,6 +18,7 @@ export async function resumeSession(deps: ResumeDeps, projectId: unknown, cwd: u
   const project = sessionProject(deps.projects(), projectId, cwd, addDirs)?.id;
   if (!deps.isSessionId(id) || !project) throw new Error('Некорректное продолжение сессии');
   if (!deps.historyExists(cwd as string, id)) throw new Error('Журнал сессии не найден');
+  await deps.prelaunchReady(project);
   const opener = typeof parent === 'number' && deps.projectOf(parent) === project ? parent : undefined;
   return deps.create(project, cwd as string, addDirs as string[], undefined, id, opener);
 }

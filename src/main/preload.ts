@@ -64,7 +64,8 @@ const api = {
   /** Перезапуск сессии с новым окружением: локальная продолжается с --resume, удалённая засыпает и просыпается. */
   restartSession: (projectId: string, id: number): Promise<{ resume?: string; parent?: number; remote?: RemoteInfo }> => ipcRenderer.invoke('session:restart', projectId, id),
   /** Вопрос по выделению форку сессии через её мод cyborg-ask. */
-  sideAsk: (id: number, prompt: string): Promise<SideAnswer> => ipcRenderer.invoke('side:ask', id, prompt),
+  sideAsk: (id: number, prompt: string, askId: string): Promise<SideAnswer> => ipcRenderer.invoke('side:ask', id, prompt, askId),
+  sideCancel: (id: number, askId: string): void => ipcRenderer.send('side:cancel', id, askId),
   loadCommands: (): Promise<LoadedCommands> => ipcRenderer.invoke('commands:load'),
   saveCommands: (text: string, scope: CommandsScope): Promise<{ error?: string }> => ipcRenderer.invoke('commands:save', text, scope),
   loadPrompts: (): Promise<{ raw: unknown; problem?: string }> => ipcRenderer.invoke('prompts:load'),

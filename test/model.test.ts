@@ -18,9 +18,12 @@ describe('sortTasks', () => {
   const a = task(1, { createdAt: '2026-03-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' });
   const b = task(2, { createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z' });
   const c = task(3, { createdAt: '2026-02-01T00:00:00Z', updatedAt: '2026-02-01T00:00:00Z' });
-  it('по дате обновления новые сверху', () => assert.deepEqual(sortTasks([a, b, c], 'updated').map((t) => t.number), [2, 3, 1]));
-  it('по дате создания', () => assert.deepEqual(sortTasks([a, b, c], 'created').map((t) => t.number), [1, 3, 2]));
-  it('по номеру по убыванию', () => assert.deepEqual(sortTasks([a, b, c], 'number').map((t) => t.number), [3, 2, 1]));
+  const orders: [name: string, key: Parameters<typeof sortTasks>[1], want: number[]][] = [
+    ['по дате обновления новые сверху', 'updated', [2, 3, 1]],
+    ['по дате создания', 'created', [1, 3, 2]],
+    ['по номеру по убыванию', 'number', [3, 2, 1]],
+  ];
+  for (const [name, key, want] of orders) it(name, () => assert.deepEqual(sortTasks([a, b, c], key).map((t) => t.number), want));
   it('при равенстве - по ключу, вход не меняется', () => {
     const x = task(5, { key: 'b' });
     const y = task(5, { key: 'a' });
@@ -49,12 +52,15 @@ describe('заголовок сессии', () => {
 
 describe('emptyView и поиск', () => {
   const base: TasksResult = { tasks: [], sources: [], tracked: [], enabled: { github: true, gitlab: false } };
-  it('нет включённых источников', () => assert.equal(emptyView({ ...base, enabled: { github: false, gitlab: false } }), 'disabled'));
-  it('нет remote трекера', () => assert.equal(emptyView(base), 'no-remotes'));
-  it('источник без задач', () => assert.equal(emptyView({ ...base, sources: [{ kind: 'github', host: 'github.com', path: 'o/r' }] }), 'no-tasks'));
-  it('все источники упали - только ошибки', () =>
-    assert.equal(emptyView({ ...base, sources: [{ kind: 'github', host: 'github.com', path: 'o/r', error: 'x' }] }), null));
-  it('есть задачи - список', () => assert.equal(emptyView({ ...base, tasks: [task(1)] }), null));
+  const source = { kind: 'github', host: 'github.com', path: 'o/r' } as const;
+  const views: [name: string, over: Partial<TasksResult>, want: ReturnType<typeof emptyView>][] = [
+    ['нет включённых источников', { enabled: { github: false, gitlab: false } }, 'disabled'],
+    ['нет remote трекера', {}, 'no-remotes'],
+    ['источник без задач', { sources: [source] }, 'no-tasks'],
+    ['все источники упали - только ошибки', { sources: [{ ...source, error: 'x' }] }, null],
+    ['есть задачи - список', { tasks: [task(1)] }, null],
+  ];
+  for (const [name, over, want] of views) it(name, () => assert.equal(emptyView({ ...base, ...over }), want));
   it('findTask ищет в списке и в tracked', () => {
     const r = { ...base, tasks: [task(1)], tracked: [task(2)] };
     assert.equal(findTask(r, task(2).key)?.number, 2);

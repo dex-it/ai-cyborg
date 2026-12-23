@@ -42,6 +42,7 @@ const open = async (req: MenuRequest, s: Setup = {}) => {
   return { items: shown[0], label };
 };
 const byLabel = (items: MenuItem[], label: string) => items.find((i) => i.label === label);
+const actions = (items: MenuItem[]) => items.filter((i) => !i.separator);
 
 describe('action-menu', () => {
   it('ST-22001 AC-1: маска *.test.ts - пункт у a.test.ts и нет у a.ts', async () => {
@@ -55,8 +56,8 @@ describe('action-menu', () => {
   it('ST-22001 AC-6: у скрипта с битом исполнения шесть пунктов, у текстового файла пять', async () => {
     const script = await open({ row: file('run.sh'), projectId: 'p' }, { session: session(), runnable: true });
     const text = await open({ row: file('a.md'), projectId: 'p' }, { session: session(), runnable: false });
-    assert.equal(script.items.length, 6);
-    assert.equal(text.items.length, 5);
+    assert.equal(actions(script.items).length, 6);
+    assert.equal(actions(text.items).length, 5);
     assert.equal(byLabel(text.items, BUILTIN_LABELS.run), undefined);
   });
 
@@ -134,11 +135,11 @@ describe('action-menu', () => {
   it('ST-22003 AC-6: сессия завершилась - текст агенту и вставка выключены «сессия завершена»; удалённая сессия - текст агенту работает', async () => {
     const paste = BUILTIN_TREE.find((r) => r.label === BUILTIN_LABELS.paste)!;
     const ended = await open({ row: file('a.ts'), projectId: 'p' }, { records: [agent(), paste], session: session({ exited: true }) });
-    for (const it of ended.items) {
+    for (const it of actions(ended.items)) {
       assert.equal(it.enabled, false);
       assert.match(it.text, / - сессия завершена$/);
     }
-    assert.equal(ended.items.length, 2);
+    assert.equal(actions(ended.items).length, 2);
     const remote = await open({ row: file('a.ts'), projectId: 'p' }, { records: [agent()], session: session({ remote: true }) });
     assert.equal(remote.items[0].enabled, true);
   });
@@ -185,6 +186,15 @@ describe('action-menu', () => {
     const recs = [consoleRec({ label: 'Второй' }), consoleRec({ label: 'Первый' })];
     const items = menuItems(recs, file('a.ts'), new Map([['Второй', null], ['Первый', null]]), false, false);
     assert.deepEqual(items.map((i) => i.label), ['Второй', 'Первый']);
+  });
+
+  it('группы: действия с файлом, путь, остальное; внутри группы - порядок набора, пустая группа без разделителя', () => {
+    const recs = [...BUILTIN_TREE, consoleRec({ label: 'Терминал' }), consoleRec({ label: 'Переименовать', applies: 'file' })];
+    const shape = (row: RowRef) => menuItems(recs, row, new Map(), true, false).map((i) => (i.separator ? '---' : i.label));
+    const { copyPath, copyRel, paste, open: openIn, run, trash } = BUILTIN_LABELS;
+    assert.deepEqual(shape(file('a.sh')), [openIn, run, 'Переименовать', trash, '---', copyPath, copyRel, paste, '---', 'Терминал']);
+    assert.deepEqual(shape(rootRow), [openIn, '---', copyPath, copyRel, paste, '---', 'Терминал']);
+    assert.deepEqual(menuItems([consoleRec()], file('a.ts'), new Map(), false, false).map((i) => i.separator), [undefined]);
   });
 
   it('цель п.7.4: некорректный запрос меню отвергается, а не открывает пустое меню', async () => {

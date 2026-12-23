@@ -9,12 +9,13 @@ export interface MenuRequest {
   projectId: string;
 }
 
-/** Пункт системного меню; label null - пункт «Нет действий»; hint - сочетание и жест, подсказка пункта на macOS. */
+/** Пункт системного меню; label null - пункт «Нет действий» либо разделитель групп; hint - сочетание и жест, подсказка пункта на macOS. */
 export interface MenuItem {
   label: string | null;
   text: string;
   enabled: boolean;
   hint?: string;
+  separator?: true;
 }
 
 export interface MenuDeps {
@@ -37,17 +38,30 @@ export function menuHint(rec: ActionRecord, mac: boolean): string | undefined {
   return keys.length ? keys.join(' · ') : undefined;
 }
 
-/** Пункты меню строки в порядке набора; runnable - показать ли «Запустить в терминале». */
+const FILE_BUILTINS: readonly string[] = [BUILTIN_LABELS.open, BUILTIN_LABELS.run, BUILTIN_LABELS.trash];
+const PATH_BUILTINS: readonly string[] = [BUILTIN_LABELS.copyPath, BUILTIN_LABELS.copyRel, BUILTIN_LABELS.paste];
+const SEPARATOR: MenuItem = { label: null, text: '', enabled: false, separator: true };
+
+/** Группа пункта: 0 - действия с файлом, 1 - путь строки, 2 - остальное. */
+function menuGroup(rec: ActionRecord): number {
+  if (rec.kind !== 'builtin') return rec.applies === 'file' ? 0 : 2;
+  return FILE_BUILTINS.includes(rec.label) ? 0 : PATH_BUILTINS.includes(rec.label) ? 1 : 2;
+}
+
+/** Пункты меню строки: группы через разделитель, внутри группы - порядок набора; runnable - показать ли «Запустить в терминале». */
 export function menuItems(records: ActionRecord[], row: RowRef, reasons: ReadonlyMap<string, string | null>, runnable: boolean, mac: boolean): MenuItem[] {
   const name = treeValues(row).name;
-  const items: MenuItem[] = [];
+  const groups: MenuItem[][] = [[], [], []];
   for (const rec of records) {
     if (rec.place !== 'tree' || !applicable(rec, { kind: row.kind, name })) continue;
     if (rec.kind === 'builtin' && rec.label === BUILTIN_LABELS.run && !runnable) continue;
     const reason = reasons.get(rec.label) ?? null;
     const hint = menuHint(rec, mac);
-    items.push({ label: rec.label, text: menuText(rec, reason), enabled: reason === null, ...(hint ? { hint } : {}) });
+    groups[menuGroup(rec)].push({ label: rec.label, text: menuText(rec, reason), enabled: reason === null, ...(hint ? { hint } : {}) });
   }
+  // «Удалить» замыкает группу файла: пользовательские пункты не должны вставать после него.
+  groups[0].sort((a, b) => Number(a.label === BUILTIN_LABELS.trash) - Number(b.label === BUILTIN_LABELS.trash));
+  const items = groups.filter((g) => g.length).flatMap((g, i) => (i ? [SEPARATOR, ...g] : g));
   return items.length ? items : [{ label: null, text: 'Нет действий', enabled: false }];
 }
 

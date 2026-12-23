@@ -5,18 +5,10 @@ import { describe, it } from 'node:test';
 import { ActionJobs, jobArgv, systemJobsDeps } from '../src/main/action-jobs';
 import { EventEmitter } from 'node:events';
 import { bindJobsTeardown, confirmEnd, endSessionsQuestion, type QuitQuestion } from '../src/main/quit-confirm';
+import { groupAlive } from './helpers';
 
 const root = process.cwd();
 const mainSource = (): string => readFileSync(join(root, 'src/main/main.ts'), 'utf8');
-
-const groupAlive = (pid: number): boolean => {
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 
 async function until(check: () => boolean, ms = 3000): Promise<boolean> {
   const end = Date.now() + ms;
@@ -93,6 +85,7 @@ describe('выход из Cyborg и фоновые команды', () => {
   it('цель п.7.5: выход закрывает открытые окна согласия как «Отмена»', () => {
     const src = mainSource();
     assert.match(src, /app\.on\('before-quit', \(\) => \{\s*for \(const c of consents\) c\.abort\(\);/);
-    assert.match(src, /return !controller\.signal\.aborted && response === 1;/);
+    assert.match(src, /return controller\.signal\.aborted \? 0 : response;/);
+    assert.match(src, /\(await askConsent\(consentDialog\(info\)\)\) === 1;/);
   });
 });

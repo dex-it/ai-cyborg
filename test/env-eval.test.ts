@@ -4,18 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { evaluate, loginPath, type EvalOptions } from '../src/main/env-eval';
+import { alive } from './helpers';
 
 const fakeBin = path.resolve('fixtures', 'fake-bin');
 const home = fs.realpathSync(os.tmpdir());
 const opts = (over: Partial<EvalOptions> = {}): EvalOptions => ({ env: { ENVT_A: 'from-env' }, home, path: process.env.PATH ?? '/usr/bin:/bin', signal: new AbortController().signal, ...over });
-const alive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
 const waitDead = async (pid: number): Promise<boolean> => {
   for (let i = 0; i < 100 && alive(pid); i++) await new Promise((r) => setTimeout(r, 50));
   return !alive(pid);

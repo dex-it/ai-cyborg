@@ -145,7 +145,13 @@ export async function stop(proc, timeout = 8000) {
   }
   if (proc.exitCode !== null) return true;
   proc.kill('SIGTERM');
-  const exited = await Promise.race([new Promise((r) => (proc.exitCode !== null ? r(true) : proc.once('exit', () => r(true)))), sleep(timeout).then(() => false)]);
+  const exited = await new Promise((r) => {
+    const timer = setTimeout(() => r(false), timeout);
+    proc.once('exit', () => {
+      clearTimeout(timer);
+      r(true);
+    });
+  });
   if (!exited) proc.kill('SIGKILL');
   return exited;
 }

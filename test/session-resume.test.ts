@@ -12,6 +12,7 @@ const rig = (owners: Record<number, string> = { 7: 'p', 8: 'other' }) => {
   const order: string[] = [];
   const deps: ResumeDeps = {
     envReady: async () => void order.push('ready'),
+    prelaunchReady: async () => void order.push('prelaunch'),
     projects: () => ({ projects: [project], lastProjectId: null }),
     historyExists: () => true,
     isSessionId: (id): id is string => id === SID,
@@ -26,7 +27,7 @@ describe('session:resume: продолжение разговора, в том �
     const { deps, calls, order } = rig();
     assert.equal(await resumeSession(deps, 'p', '/a', ['/b'], SID, 7), 41);
     assert.deepEqual(calls, [['p', '/a', ['/b'], undefined, SID, 7]]);
-    assert.deepEqual(order, ['ready', 'create']);
+    assert.deepEqual(order, ['ready', 'prelaunch', 'create']);
   });
 
   it('чужая, закрытая и не число открывшая отбрасываются: вкладка встаёт без родителя', async () => {
@@ -43,7 +44,10 @@ describe('session:resume: продолжение разговора, в том �
     await assert.rejects(resumeSession(a.deps, 'p', '/a', [], 'bad'), /Некорректное продолжение/);
     const b = rig();
     await assert.rejects(resumeSession({ ...b.deps, historyExists: () => false }, 'p', '/a', [], SID), /Журнал сессии не найден/);
-    assert.deepEqual([...a.calls, ...b.calls], []);
+    const c = rig();
+    await assert.rejects(resumeSession({ ...c.deps, prelaunchReady: async () => Promise.reject(new Error('не подтверждена')) }, 'p', '/a', [], SID), /не подтверждена/);
+    assert.deepEqual([...a.calls, ...b.calls, ...c.calls], []);
+    assert.ok(!a.order.includes('prelaunch'), 'вопрос о команде задан при негодном запросе');
   });
 });
 

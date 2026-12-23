@@ -32,8 +32,8 @@ import { mrPrompt, validateSessionStart } from '../src/main/mrs';
 import { MAX_JIRA_PROJECTS, PROJECT_KEY, readJira, validateJira, type Project, type ProjectsState } from '../src/main/projects';
 import type { CliResult, JiraRunner } from '../src/main/trackers';
 import { saveProjectsState, validateProjectsState } from '../src/main/trackers';
+import { ok } from './helpers';
 
-const ok = (stdout: string): CliResult => ({ code: 0, stdout, stderr: '', missing: false });
 const fail = (stderr: string, code = 1): CliResult => ({ code, stdout: '', stderr, missing: false });
 
 /** Запись списка в виде jira-cli (`issue list --raw`): issueType, плоские имена, категории статуса нет. */

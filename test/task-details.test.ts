@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createTaskHandlers, TaskDetailsService, validateTaskDetailsArgs } from '../src/main/task-details';
 import { taskKey, taskUrl, type CliResult, type Task, type TaskRef, type TasksResult } from '../src/main/trackers';
+import { ok } from './helpers';
 
-const ok = (stdout: string, stderr = ''): CliResult => ({ code: 0, stdout, stderr, missing: false });
 const gh: TaskRef = { kind: 'github', host: 'github.com', path: 'o/r', number: 5 };
 const gl: TaskRef = { kind: 'gitlab', host: 'git.corp', path: 'g/sub/p', number: 7 };
 const asTask = (ref: TaskRef): Task => ({ ...ref, key: taskKey(ref), title: '', state: 'open', workflow: [], labels: [], author: '', assignees: [], url: '', createdAt: '', updatedAt: '', repos: [] });

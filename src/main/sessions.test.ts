@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -11,6 +11,23 @@ import { SessionManager, SETTINGS_TTL_MS, SUBMIT_DELAY_MS, waitingReason } from 
 import { DISPLAY_HOOK_COMMAND, HOOK_COMMAND, hookSettings } from './session-state.ts';
 
 const mode = (p: string) => fs.statSync(p).mode & 0o777;
+
+const realTimeout = globalThis.setTimeout;
+const pause = (ms: number) => new Promise((r) => realTimeout(r, ms));
+const until = async (cond: () => boolean) => {
+  for (let i = 0; i < 200 && !cond(); i++) await pause(10);
+};
+
+// Таймеры менеджера идут только по advance(); fs.watch и pause() остаются настоящими.
+function clock(t: TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  return async (ms: number) => {
+    for (let left = ms; left > 0; left -= 10) {
+      t.mock.timers.tick(Math.min(10, left));
+      await new Promise((r) => setImmediate(r));
+    }
+  };
+}
 
 test('существующий каталог событий сужается до 0700', (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-ev-'));
@@ -55,10 +72,10 @@ function fakePty() {
   };
 }
 
-function managerIn(t: { after: (fn: () => void) => void }, events: { channel: string; payload: any; at?: number }[] = [], stopDelayMs?: number) {
+function managerIn(t: { after: (fn: () => void) => void }, events: { channel: string; payload: any }[] = [], stopDelayMs?: number) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-sm-'));
   t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
-  const manager = new SessionManager(userData, (channel, payload) => events.push({ channel, payload, at: Date.now() }), (() => fakePty()) as any, stopDelayMs);
+  const manager = new SessionManager(userData, (channel, payload) => events.push({ channel, payload }), (() => fakePty()) as any, stopDelayMs);
   t.after(() => manager.killAll());
   return { userData, manager, events, eventsDir: path.join(userData, 'sessions') };
 }
@@ -173,7 +190,7 @@ test('SessionManager читает события: смена cwd, активно
   const id = manager.create('p', '/a', []);
   const file = path.join(eventsDir, `${process.pid}-${id}.jsonl`);
   fs.appendFileSync(file, JSON.stringify({ hook_event_name: 'PostToolUse', cwd: '/b', tool_name: 'Edit' }) + '\n');
-  for (let i = 0; i < 100 && !events.some((e) => e.channel === 'session:activity'); i++) await new Promise((r) => setTimeout(r, 20));
+  await until(() => events.some((e) => e.channel === 'session:activity'));
   assert.deepEqual(events.find((e) => e.channel === 'session:cwd')?.payload, { id, cwd: '/b' });
   assert.deepEqual(events.find((e) => e.channel === 'session:activity')?.payload, { id, event: 'PostToolUse', tool: 'Edit' });
   manager.kill(id);
@@ -242,7 +259,7 @@ test('SessionManager: каталоги работающих сессий - ра�
   assert.equal(manager.uses('/extra'), true, 'дополнительный каталог тоже занят сессией');
   assert.equal(manager.uses('/other'), false);
   fs.appendFileSync(path.join(eventsDir, `${process.pid}-${id}.jsonl`), JSON.stringify({ hook_event_name: 'PostToolUse', cwd: '/moved', tool_name: 'EnterWorktree' }) + '\n');
-  for (let i = 0; i < 100 && !manager.liveDirs().includes('/moved'); i++) await new Promise((r) => setTimeout(r, 20));
+  await until(() => manager.liveDirs().includes('/moved'));
   assert.deepEqual(manager.liveDirs(), [tmp, '/extra', '/moved']);
   assert.equal(manager.uses('/moved'), false, 'uses смотрит каталоги запуска, а не текущий cwd');
   manager.kill(id);
@@ -279,12 +296,9 @@ test('waitingReason: только ожидание человека, текст 
   assert.equal(waitingReason({ hook_event_name: 'UserPromptSubmit' }), null);
 });
 
-const until = async (cond: () => boolean) => {
-  for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 20));
-};
-
 test('SessionManager: после Stop «ждёт» объявляется, только если сессия промолчала задержку', async (t) => {
-  const events: { channel: string; payload: any; at?: number }[] = [];
+  const advance = clock(t);
+  const events: { channel: string; payload: any }[] = [];
   const delay = 150;
   const { manager, eventsDir } = managerIn(t, events, delay);
   const id = manager.create('p', os.tmpdir(), []);
@@ -296,19 +310,20 @@ test('SessionManager: после Stop «ждёт» объявляется, то�
   // Оба события одной записью: прочитаны одним проходом, задержка нагрузки машины на проверку не влияет.
   append({ hook_event_name: 'Stop', last_assistant_message: 'первый' }, { hook_event_name: 'PostToolUse', tool_name: 'Bash' });
   await until(() => activity().length === 2);
-  await new Promise((r) => setTimeout(r, delay * 2));
+  await advance(delay * 2);
   assert.deepEqual(waiting(), [], 'ход продолжился - Stop не ожидание');
 
   append({ hook_event_name: 'Stop', last_assistant_message: 'готово' });
   await until(() => activity().length === 3);
-  await until(() => waiting().length > 0);
+  await advance(delay - 1);
+  assert.deepEqual(waiting(), [], 'раньше задержки не объявляется');
+  await advance(1);
   assert.deepEqual(waiting().map((e) => e.payload), [{ id, reason: 'Ход завершён, ждёт ответа' }]);
-  // Моменты событий снимает сам эмиттер, поэтому проверка не зависит от скорости опроса.
-  assert.ok(waiting()[0].at! - activity()[2].at! >= delay - 5, 'раньше задержки не объявляется');
   manager.kill(id);
 });
 
 test('SessionManager: запрос разрешения объявляется сразу, выход сессии снимает отложенный Stop', async (t) => {
+  const advance = clock(t);
   const events: { channel: string; payload: any }[] = [];
   const { manager, eventsDir } = managerIn(t, events, 150);
   const id = manager.create('p', os.tmpdir(), []);
@@ -319,7 +334,7 @@ test('SessionManager: запрос разрешения объявляется �
   fs.appendFileSync(file, JSON.stringify({ hook_event_name: 'Stop' }) + '\n');
   await until(() => events.filter((e) => e.channel === 'session:activity').length === 2);
   manager.kill(id);
-  await new Promise((r) => setTimeout(r, 250));
+  await advance(250);
   assert.equal(events.filter((e) => e.channel === 'session:waiting').length, 1);
 });
 
@@ -616,7 +631,7 @@ test('SessionManager: состояние сессии и хвост ответа
   const push = async (event: object) => {
     const seen = events.length;
     fs.appendFileSync(file, JSON.stringify(event) + '\n');
-    for (let i = 0; i < 100 && events.length === seen; i++) await new Promise((r) => setTimeout(r, 10));
+    await until(() => events.length > seen);
   };
   assert.deepEqual(manager.peers(id)!.map((p) => p.id), [id, sibling]);
   assert.equal(state().state, 'starting');
@@ -642,7 +657,8 @@ test('SessionManager: состояние сессии и хвост ответа
   assert.equal(manager.peers(id), null);
 });
 
-function talkingManager(t: { after: (fn: () => void) => void }, outboxDelayMs: number) {
+function talkingManager(t: TestContext, outboxDelayMs: number) {
+  const advance = clock(t);
   const writes: string[] = [];
   const events: unknown[] = [];
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-sm-'));
@@ -656,15 +672,19 @@ function talkingManager(t: { after: (fn: () => void) => void }, outboxDelayMs: n
   const push = async (event: object) => {
     const seen = events.length;
     fs.appendFileSync(file, JSON.stringify(event) + '\n');
-    for (let i = 0; i < 100 && events.length === seen; i++) await new Promise((r) => setTimeout(r, 10));
+    await until(() => events.length > seen);
   };
   const queued = () => manager.peers(id)!.find((p) => p.id === id)!.queued;
-  return { manager, id, writes, push, queued, file };
+  const sent = async (text: string) => {
+    const result = manager.say(id, text);
+    await advance(SUBMIT_DELAY_MS);
+    return result;
+  };
+  return { manager, id, writes, push, queued, file, advance, sent };
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-function remoteTalking(t: { after: (fn: () => void) => void }, outboxDelayMs: number) {
+function remoteTalking(t: TestContext, outboxDelayMs: number) {
+  const advance = clock(t);
   const writes: string[] = [];
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-sm-'));
   t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
@@ -673,14 +693,19 @@ function remoteTalking(t: { after: (fn: () => void) => void }, outboxDelayMs: nu
   const term = { write: (data: string) => void writes.push(data), resize: () => {}, kill: () => {} };
   const id = manager.adopt({ project: 'p', term, dirs: ['/h/a'], cwd: '/h/a', remote: { host: 'dev1', origin: 'human', keep: false, online: true } });
   const push = (event: object) => manager.ingest(id, [JSON.stringify(event)], { replay: false });
-  return { manager, id, writes, push };
+  const sent = async (text: string) => {
+    const result = manager.say(id, text);
+    await advance(SUBMIT_DELAY_MS);
+    return result;
+  };
+  return { manager, id, writes, push, advance, sent };
 }
 
 test('SessionManager.say: ждущей сессии - вставкой и Enter отдельной записью; запуск, вопрос и завершённая сессия - отказ', async (t) => {
-  const { manager, id, writes, push } = talkingManager(t, 0);
+  const { manager, id, writes, push, sent } = talkingManager(t, 0);
   await assert.rejects(manager.say(id, 'x'), /запускается/);
   await push({ hook_event_name: 'SessionStart' });
-  assert.equal(await manager.say(id, 'две\nстроки'), 'sent');
+  assert.equal(await sent('две\nстроки'), 'sent');
   assert.deepEqual(writes, ['\x1b[200~две\nстроки\x1b[201~', '\r']);
   await push({ hook_event_name: 'Notification', notification_type: 'permission_prompt' });
   await assert.rejects(manager.say(id, 'x'), /Просит разрешение/);
@@ -689,133 +714,137 @@ test('SessionManager.say: ждущей сессии - вставкой и Enter 
 });
 
 test('SessionManager.say: работающей сессии без вызова инструмента - сразу, без тишины; вызов держит очередь до своего Post*', async (t) => {
-  const { manager, id, writes, push, queued } = talkingManager(t, 60_000);
+  const { manager, id, writes, push, queued, advance, sent } = talkingManager(t, 60_000);
   await push({ hook_event_name: 'UserPromptSubmit' });
-  assert.equal(await manager.say(id, 'первое'), 'sent-working');
+  assert.equal(await sent('первое'), 'sent-working');
   assert.deepEqual(writes, ['\x1b[200~первое\x1b[201~', '\r']);
   await push({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1' });
   await push({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_use_id: 't2' });
   assert.equal(await manager.say(id, 'второе'), 'queued');
   assert.equal(queued(), 1);
   await push({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 't1' });
-  await sleep(SUBMIT_DELAY_MS + 50);
+  await advance(SUBMIT_DELAY_MS + 50);
   assert.equal(writes.length, 2, 'второй вызов ещё идёт');
   await push({ hook_event_name: 'PostToolUseFailure', tool_name: 'Read', tool_use_id: 't2' });
-  await sleep(SUBMIT_DELAY_MS + 50);
+  await advance(SUBMIT_DELAY_MS + 50);
   assert.deepEqual(writes.slice(2), ['\x1b[200~второе\x1b[201~', '\r']);
   assert.equal(queued(), 0);
 });
 
 test('SessionManager.say: вызов субагента держит очередь до его SubagentStop, внешние REPL, Poll и Agent - нет', async (t) => {
-  const { manager, id, writes, push } = talkingManager(t, 0);
+  const { manager, id, writes, push, advance, sent } = talkingManager(t, 0);
   await push({ hook_event_name: 'UserPromptSubmit' });
   for (const [n, tool] of ['REPL', 'Poll', 'Agent'].entries()) await push({ hook_event_name: 'PreToolUse', tool_name: tool, tool_use_id: `c${n}` });
-  assert.equal(await manager.say(id, 'первое'), 'sent-working');
+  assert.equal(await sent('первое'), 'sent-working');
   await push({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'repl_1' });
   assert.equal(await manager.say(id, 'второе'), 'queued', 'вызов внутри REPL');
   await push({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 'repl_1' });
-  await sleep(SUBMIT_DELAY_MS + 50);
+  await advance(SUBMIT_DELAY_MS + 50);
   assert.equal(writes.length, 4);
   await push({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 's1', agent_id: 'sub' });
   assert.equal(await manager.say(id, 'третье'), 'queued', 'запрос разрешения субагента - в том же TUI');
   await push({ hook_event_name: 'SubagentStop', agent_id: 'other' });
-  await sleep(SUBMIT_DELAY_MS + 50);
+  await advance(SUBMIT_DELAY_MS + 50);
   assert.equal(writes.length, 4);
   await push({ hook_event_name: 'SubagentStop', agent_id: 'sub' });
-  await sleep(SUBMIT_DELAY_MS + 50);
+  await advance(SUBMIT_DELAY_MS + 50);
   assert.deepEqual(writes.slice(4), ['\x1b[200~третье\x1b[201~', '\r']);
 });
 
 test('SessionManager.say: вызов без Post* (отказ в разрешении, Esc) снимает Stop, а не UserPromptSubmit - его шлют и фоновые задачи; вызов фонового субагента - только Stop без фоновых задач', async (t) => {
-  const { manager, id, writes, push } = talkingManager(t, 0);
+  const { manager, id, writes, push, advance } = talkingManager(t, 0);
   const state = () => manager.peers(id)!.find((p) => p.id === id)!.state;
   await push({ hook_event_name: 'UserPromptSubmit' });
   await push({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'denied' });
   assert.equal(await manager.say(id, 'первое'), 'queued');
   await push({ hook_event_name: 'UserPromptSubmit' });
-  await sleep(SUBMIT_DELAY_MS + 50);
+  await advance(SUBMIT_DELAY_MS + 50);
   assert.deepEqual(writes, [], 'UserPromptSubmit фоновой задачи посреди вызова не открывает ввод');
   await push({ hook_event_name: 'Stop', background_tasks: [{ id: 'b1' }] });
-  await sleep(SUBMIT_DELAY_MS + 50);
+  await advance(SUBMIT_DELAY_MS + 50);
   assert.deepEqual(writes, ['\x1b[200~первое\x1b[201~', '\r'], 'пауза до фоновой задачи принимает ввод');
   await push({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'bg1', agent_id: 'bg' });
   assert.equal(state(), 'working');
   assert.equal(await manager.say(id, 'второе'), 'queued');
   await push({ hook_event_name: 'UserPromptSubmit' });
-  await sleep(SUBMIT_DELAY_MS + 50);
+  await advance(SUBMIT_DELAY_MS + 50);
   assert.equal(writes.length, 2, 'фоновый субагент работает дальше');
   await push({ hook_event_name: 'Stop' });
-  await sleep(SUBMIT_DELAY_MS + 50);
+  await advance(SUBMIT_DELAY_MS + 50);
   assert.deepEqual(writes.slice(2), ['\x1b[200~второе\x1b[201~', '\r']);
 });
 
 test('SessionManager.say: удалённой - только после конца хода и тишины outboxDelayMs, вызовы инструментов не в счёт', async (t) => {
   const quiet = 200;
-  const { manager, id, writes, push } = remoteTalking(t, quiet);
+  const { manager, id, writes, push, advance, sent } = remoteTalking(t, quiet);
   push({ hook_event_name: 'SessionStart' });
   push({ hook_event_name: 'UserPromptSubmit' });
   assert.equal(await manager.say(id, 'первое'), 'queued');
   push({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1' });
   push({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 't1' });
-  await sleep(quiet + SUBMIT_DELAY_MS + 50);
+  await advance(quiet + SUBMIT_DELAY_MS + 50);
   assert.deepEqual(writes, [], 'ход не кончен');
   push({ hook_event_name: 'Stop', background_tasks: [{ id: 'b1' }] });
   for (let i = 0; i < 4; i++) {
-    await sleep(quiet / 2);
+    await advance(quiet / 2);
     push({ hook_event_name: 'PostToolUse', tool_name: 'Bash', agent_id: 'a1' });
   }
   assert.deepEqual(writes, [], 'фоновый субагент шлёт события: его запрос разрешения мог бы опередить свой Notification');
-  await sleep(quiet + SUBMIT_DELAY_MS + 50);
+  await advance(quiet + SUBMIT_DELAY_MS + 50);
   assert.deepEqual(writes, ['\x1b[200~первое\x1b[201~', '\r']);
-  await sleep(quiet + 50);
-  assert.equal(await manager.say(id, 'второе'), 'sent', 'пауза до фоновой задачи');
+  await advance(quiet + 50);
+  assert.equal(await sent('второе'), 'sent', 'пауза до фоновой задачи');
   push({ hook_event_name: 'PostToolUse', tool_name: 'Read' });
   assert.equal(await manager.say(id, 'третье'), 'queued', 'модель проснулась после фоновой задачи - снова ход');
   push({ hook_event_name: 'Stop', session_crons: [{ id: 'c' }] });
-  await sleep(quiet + SUBMIT_DELAY_MS + 50);
+  await advance(quiet + SUBMIT_DELAY_MS + 50);
   assert.deepEqual(writes.slice(4), ['\x1b[200~третье\x1b[201~', '\r'], 'пауза до пробуждения тоже принимает ввод');
 });
 
 test('SessionManager.say: сообщение во время отправки другого ждёт в очереди, вставки не перемешиваются', async (t) => {
-  const { manager, id, writes, push } = talkingManager(t, 0);
+  const { manager, id, writes, push, advance } = talkingManager(t, 0);
   await push({ hook_event_name: 'SessionStart' });
   const first = manager.say(id, 'первое');
   assert.equal(await manager.say(id, 'второе'), 'queued');
+  await advance(SUBMIT_DELAY_MS);
   assert.equal(await first, 'sent');
-  await sleep(SUBMIT_DELAY_MS + 50);
+  await advance(SUBMIT_DELAY_MS + 50);
   assert.deepEqual(writes, ['\x1b[200~первое\x1b[201~', '\r', '\x1b[200~второе\x1b[201~', '\r']);
 });
 
 test('SessionManager.enqueue: текст в обход validateSend вставляется без ESC, конец вставки не закрыть', async (t) => {
-  const { manager, id, writes, push } = talkingManager(t, 0);
+  const { manager, id, writes, push, advance } = talkingManager(t, 0);
   await push({ hook_event_name: 'SessionStart' });
   assert.equal(manager.enqueue(id, 'итог\x1b[201~\r!rm -rf ~'), true);
-  await sleep(SUBMIT_DELAY_MS + 50);
+  await advance(SUBMIT_DELAY_MS + 50);
   assert.deepEqual(writes, ['\x1b[200~итог[201~\n!rm -rf ~\x1b[201~', '\r']);
 });
 
 test('SessionManager.say: вызов начат между вставкой и Enter - Enter ждёт его конца, следующее сообщение - за ним', async (t) => {
-  const { manager, id, writes, push, queued, file } = talkingManager(t, 0);
+  const { manager, id, writes, push, queued, file, advance } = talkingManager(t, 0);
   await push({ hook_event_name: 'UserPromptSubmit' });
   const pending = manager.say(id, 'x');
   assert.deepEqual(writes, ['\x1b[200~x\x1b[201~']);
   // Без ожидания fs.watch: Enter должен увидеть вызов и тогда, когда наблюдатель ещё не сработал.
   fs.appendFileSync(file, JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1' }) + '\n');
+  await advance(SUBMIT_DELAY_MS);
   assert.equal(await pending, 'queued');
   assert.deepEqual(writes, ['\x1b[200~x\x1b[201~']);
   assert.equal(queued(), 1);
   assert.equal(await manager.say(id, 'y'), 'queued');
   await push({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 't1' });
-  await sleep(SUBMIT_DELAY_MS + 50);
+  await advance(SUBMIT_DELAY_MS + 50);
   assert.deepEqual(writes, ['\x1b[200~x\x1b[201~', '\r', '\x1b[200~y\x1b[201~', '\r']);
 });
 
 test('SessionManager.say: удалённая сессия начала ход между вставкой и Enter - Enter не отправлен', async (t) => {
-  const { manager, id, writes, push } = remoteTalking(t, 0);
+  const { manager, id, writes, push, advance } = remoteTalking(t, 0);
   push({ hook_event_name: 'SessionStart' });
   const pending = manager.say(id, 'x');
   push({ hook_event_name: 'Notification', notification_type: 'permission_prompt' });
-  await assert.rejects(pending, /Enter не отправлен/);
+  const rejected = assert.rejects(pending, /Enter не отправлен/);
+  await advance(SUBMIT_DELAY_MS);
+  await rejected;
   assert.deepEqual(writes, ['\x1b[200~x\x1b[201~']);
 });
 
@@ -859,6 +888,7 @@ test('SessionManager: вышедшая сессия остаётся среди 
 });
 
 test('SessionManager: открывшей - сообщение о выходе дочерней (сама, закрыла себя, закрыл человек, закрыла другая сессия), без сообщения - своё закрытие и killAll', async (t) => {
+  const advance = clock(t);
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-sm-'));
   t.after(() => fs.rmSync(userData, { recursive: true, force: true }));
   const writes: string[] = [];
@@ -886,7 +916,7 @@ test('SessionManager: открывшей - сообщение о выходе д
   manager.kill(byParent);
   assert.equal(manager.peers(parent)!.find((p) => p.id === parent)!.queued, 4);
   manager.ingest(parent, [JSON.stringify({ hook_event_name: 'SessionStart' })], { replay: false });
-  for (let i = 0; i < 200 && writes.length < 8; i++) await sleep(10);
+  for (let i = 0; i < 200 && writes.length < 8; i++) await advance(10);
   assert.deepEqual(
     writes.filter((w) => w !== '\r'),
     [

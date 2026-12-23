@@ -37,20 +37,18 @@ describe('runnableOf', () => {
     assert.deepEqual(await runnableOf(f), [f]);
   });
 
-  it('без бита, shebang: интерпретатор из shebang', async () => {
-    const f = write('a', '#!/usr/bin/env python3\nprint(1)\n');
-    assert.deepEqual(await runnableOf(f), ['/usr/bin/env', 'python3', f]);
-  });
-
-  it('shebang с аргументами - один аргумент, как в Linux', async () => {
-    const f = write('a', '#!/bin/bash -e -x\n');
-    assert.deepEqual(await runnableOf(f), ['/bin/bash', '-e -x', f]);
-  });
-
-  it('shebang из одной строки без перевода строки', async () => {
-    const f = write('a', '#!/bin/sh');
-    assert.deepEqual(await runnableOf(f), ['/bin/sh', f]);
-  });
+  const shebangs: [name: string, text: string, argv: string[]][] = [
+    ['без бита, shebang: интерпретатор из shebang', '#!/usr/bin/env python3\nprint(1)\n', ['/usr/bin/env', 'python3']],
+    ['shebang с аргументами - один аргумент, как в Linux', '#!/bin/bash -e -x\n', ['/bin/bash', '-e -x']],
+    ['shebang из одной строки без перевода строки', '#!/bin/sh', ['/bin/sh']],
+    ['вторая строка с #! не читается', '#!/bin/sh\n#!/bin/evil\n', ['/bin/sh']],
+  ];
+  for (const [name, text, argv] of shebangs) {
+    it(name, async () => {
+      const f = write('a', text);
+      assert.deepEqual(await runnableOf(f), [...argv, f]);
+    });
+  }
 
   it('негодный shebang: относительный, пустой, управляющие символы, не UTF-8, длинный', async () => {
     for (const [i, head] of ['#!python3\n', '#!\n', '#!/bin/sh\r\n', '#!/bin/sh\t-e\n', '#!/bin/sh\u202e\n'].entries()) {
@@ -58,11 +56,6 @@ describe('runnableOf', () => {
     }
     assert.equal(await runnableOf(write('bin.sh', Buffer.from([0x23, 0x21, 0x2f, 0xff, 0xfe, 0x0a]))), null);
     assert.equal(await runnableOf(write('long.sh', `#!/${'a'.repeat(300)}\n`)), null);
-  });
-
-  it('вторая строка с #! не читается', async () => {
-    const f = write('a', '#!/bin/sh\n#!/bin/evil\n');
-    assert.deepEqual(await runnableOf(f), ['/bin/sh', f]);
   });
 
   it('без бита и shebang - по расширению', async () => {

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { useManagedEnv, type EnvPort, type Overlay } from '../src/main/child-env';
+import { useManagedEnv } from '../src/main/child-env';
 import { createClaudeRunner } from '../src/main/extensions';
 import { filterOverrides, gitOriginUrl, gitRoot } from '../src/main/git';
 import { gitGrep } from '../src/main/git-search';
@@ -12,11 +12,9 @@ import { openTarget, type OpenSpawn } from '../src/main/open-external';
 import { systemClaudeAvailable } from '../src/main/passport';
 import { systemSsh } from '../src/main/remote/ssh';
 import { createCliRunner } from '../src/main/trackers';
+import { envPort as portOf, overlay, sleep as pause } from './helpers';
 
 const fakeBin = path.resolve('fixtures', 'fake-bin');
-const overlay = (set: Record<string, string> = {}, unset: string[] = []): Overlay => ({ set: new Map(Object.entries(set)), unset: new Set(unset) });
-const portOf = (o: Overlay, ready: Promise<void> = Promise.resolve()): EnvPort => ({ overlay: () => o, ready: () => ready, stamp: (remote) => ({ digests: new Map(), remote }), stale: () => [] });
-const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 let dir: string;
 let saved: NodeJS.ProcessEnv;

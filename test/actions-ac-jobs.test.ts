@@ -15,6 +15,7 @@ import { noteStartRefs, registerActionChannels, type Handler } from '../src/main
 import { SessionRefs } from '../src/main/action-values';
 import { initJobNotices } from '../src/renderer/action-jobs';
 import { bindTreeActions, type RunOutcome } from '../src/renderer/tree-actions';
+import { groupAlive, sleep, until } from './helpers';
 
 // Стенд ST-22005: раннер и реестр на настоящем /bin/sh, канал окна - структурная копия, окно - на подставном DOM.
 
@@ -67,16 +68,6 @@ after(() => {
 });
 let seq = 0;
 const PATH = process.env.PATH ?? '/usr/bin:/bin';
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function until(check: () => boolean, ms = 10_000): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    if (check()) return true;
-    await sleep(20);
-  }
-  return check();
-}
-const groupAlive = (pid: number): boolean => { try { process.kill(-pid, 0); return true; } catch { return false; } };
 const clone = <T>(v: T): T => (v === undefined ? v : structuredClone(v));
 
 const empty: ActionsConfig = { global: undefined, workspace: undefined, globalActions: undefined, workspaceActions: undefined };
@@ -212,19 +203,27 @@ const linesOf = (box: El | undefined) => box?.all().find((n) => n.tag === 'pre')
 const doneJob = (st: Stand, id: number, ms = 10_000) => until(() => st.s.jobs.list().find((j) => j.id === id)?.state === 'done', ms);
 const started = (st: Stand) => st.s.runs.filter((r): r is { started: 'job'; id: number } => 'started' in r && r.started === 'job');
 
-/** Задержка цикла событий главного процесса: сколько ждёт обработчик, поставленный в очередь. */
+/** Сколько мс главный поток был готов работать, но ждал ядра; вне Linux неизвестно - 0. */
+function queuedMs(): number {
+  try {
+    return Number(readFileSync('/proc/thread-self/schedstat', 'utf8').split(' ')[1]) / 1e6;
+  } catch {
+    return 0;
+  }
+}
+
+/** Наибольший промежуток между оборотами цикла событий без ожидания ядра: счёт и синхронное ожидание входят, чужая нагрузка - нет. */
 function lagProbe() {
+  const now = () => performance.now() - queuedMs();
   let max = 0;
-  let live = true;
-  const loop = (): void => {
-    const t = Date.now();
-    setImmediate(() => {
-      max = Math.max(max, Date.now() - t);
-      if (live) setTimeout(loop, 5);
-    });
+  let last = now();
+  const mark = (): void => {
+    const t = now();
+    max = Math.max(max, t - last);
+    last = t;
   };
-  loop();
-  return { stop: () => { live = false; return max; } };
+  const timer = setInterval(mark, 5);
+  return { stop: () => { clearInterval(timer); mark(); return max; } };
 }
 
 const LIMIT = { timeout: 30_000, skip: process.platform === 'win32' };
@@ -415,7 +414,7 @@ describe('ST-22005: фоновая команда через раннер, ка�
     const lag = probe.stop();
     assert.ok(presses.length > 0);
     assert.ok(Math.max(...presses) < 200, 'кнопка ждала: ' + Math.max(...presses) + ' мс');
-    assert.ok(lag < 500, 'цикл событий занят ' + lag + ' мс');
+    assert.ok(lag < 500, 'цикл событий занят ' + Math.round(lag) + ' мс');
     // 10 запусков и 10 итогов: вывод в окно по строкам не идёт.
     assert.equal(st.s.toWindow.length, 20);
     for (const j of started(st)) assert.equal(st.s.jobs.list().find((v) => v.id === j.id)!.lines.length, 20);
