@@ -30,6 +30,8 @@ await build({ ...node, stdin: { contents: "import '@cyborg-harness/electron/host
 await build({ ...node, stdin: { contents: "import '@cyborg-harness/electron/pty-host-entry';", resolveDir: app }, outfile: join(dist, 'pty-host.js'), format: 'cjs' });
 await build({ ...common, platform: 'browser', format: 'iife', target: 'chrome130', entryPoints: [join(src, 'renderer', 'app.ts')], outfile: join(dist, 'renderer', 'app.js') });
 for (const file of ['index.html', 'styles.css']) cpSync(join(src, 'renderer', file), join(dist, 'renderer', file));
+// Значок Dock при запуске из исходников; у упакованного приложения он свой (pack.mjs).
+cpSync(join(app, '..', 'assets', 'icon.png'), join(dist, 'icon.png'));
 // Оболочку вида собирает адаптер; приложение кладёт её рядом с окном и отдаёт видам через serveViews.
 const shell = dirname(fileURLToPath(import.meta.resolve('@cyborg-harness/electron/shell/shell.js')));
 for (const file of ['shell.js', 'shell.js.map', 'shell.css']) cpSync(join(shell, file), join(dist, 'renderer', 'shell', file));

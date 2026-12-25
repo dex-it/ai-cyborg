@@ -11,7 +11,7 @@ type Handler = (event: unknown, arg?: unknown) => unknown;
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'cyborg-app-ws-')));
 after(() => rmSync(root, { recursive: true, force: true }));
 
-const os = { userData: '', pick: '', boxes: [] as string[], relaunched: [] as string[][], exited: [] as number[], title: '', about: {} as object, quit: (): void => undefined };
+const os = { userData: '', pick: '', boxes: [] as string[], relaunched: [] as string[][], exited: [] as number[], title: '', about: {} as object, dockIcons: [] as string[], quit: (): void => undefined };
 const handlers = new Map<string, Handler>();
 const frame = { url: 'file:///index.html' };
 
@@ -38,6 +38,7 @@ const emitter = (extra: object = {}) => Object.assign(new EventEmitter(), extra)
 const electron: Record<string, unknown> = {
   app: emitter({
     isPackaged: false,
+    dock: { setIcon: (file: string) => void os.dockIcons.push(file) },
     setName: () => undefined,
     setPath: () => undefined,
     getPath: () => os.userData,
@@ -324,3 +325,13 @@ test('пропавший файл из «Недавних»: причина на
   assert.deepEqual(os.relaunched, []);
   assert.deepEqual(recentOf(app.userData), [join(app.dir, 'A.cyws')]);
 });
+
+for (const packaged of [false, true])
+  test(`значок Dock из сборки ставит только запуск из исходников (упакованное: ${String(packaged)})`, async (t) => {
+    const electronApp = electron.app as { isPackaged: boolean };
+    electronApp.isPackaged = packaged;
+    t.after(() => void (electronApp.isPackaged = false));
+    os.dockIcons.length = 0;
+    const app = await launch(t);
+    assert.deepEqual(os.dockIcons, packaged ? [] : [join(app.dir, 'dist', 'icon.png')]);
+  });

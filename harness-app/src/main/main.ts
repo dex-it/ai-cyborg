@@ -318,6 +318,8 @@ async function start(): Promise<void> {
     app.exit(2);
     return;
   }
+  // Из исходников на macOS в Dock иначе значок самого Electron (FR-5004).
+  if (!app.isPackaged) app.dock?.setIcon(path.join(__dirname, 'icon.png'));
   guardMicrophone(session.defaultSession, plugins.microphone, plugins);
   serveViews((url) => resolveViewRequest(url, (id) => plugins.uiOf(id), (id) => plugins.wake(id)), path.join(__dirname, 'renderer', 'shell'));
   watchTheme(() => win);
