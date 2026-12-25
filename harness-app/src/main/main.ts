@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog, Menu, powerMonitor, session, shell } from 'electron';
 import { PRIVATE_FILE_MODE, RecentWorkspaces, withFileLock, writeFileAtomic } from '@cyborg-harness/core';
@@ -36,6 +37,7 @@ import {
   workspaceInstance,
   workspaceNeighbors,
 } from '@cyborg-harness/electron';
+import { liveDetail } from './close-question.ts';
 import { planEnabled } from './enabled.ts';
 import { describeMenu, menuTemplate, type MenuActions, type PluginMenuEntry } from './menu.ts';
 import { mergePath, readShellPath } from './shell-path.ts';
@@ -207,10 +209,18 @@ async function openWorkspaceInNewWindow(arg: unknown): Promise<void> {
   if (file !== undefined) await control.openWorkspaceInNewWindow(file);
 }
 
+/** Идущие сессии по словам плагина `sessions`. Плагина нет, он не отвечает секунду или отказал - 0: вопрос назовёт процессы. */
+async function runningSessions(): Promise<number> {
+  if (!plugins.snapshot().plugins.some((p) => p.id === 'sessions' && p.state === 'active')) return 0;
+  const reply = await Promise.race([plugins.run('sessions.running'), sleep(1000, undefined, { ref: false })]);
+  return Array.isArray(reply?.value) ? reply.value.length : 0;
+}
+
 /** Работающие сессии и несохранённая правка: закрытие окна и пункт «Выход» сначала спрашивают. */
 function confirmClose(): Promise<boolean> {
-  return plugins.loss.confirm({ action: 'Закрыть', question: `Закрыть ${APP_NAME}?`, livePty: true }, async (prompt) => {
-    const detail = prompt.message === `Закрыть ${APP_NAME}?` ? `Работающих процессов плагинов: ${String(plugins.livePty)}. Они будут завершены.` : prompt.detail;
+  const question = `Закрыть ${APP_NAME}?`;
+  return plugins.loss.confirm({ action: 'Закрыть', question, livePty: true }, async (prompt) => {
+    const detail = prompt.message === question ? liveDetail({ sessions: await runningSessions(), processes: plugins.livePty }) : prompt.detail;
     const options = { type: 'question' as const, buttons: [prompt.action, 'Отмена'], defaultId: 1, cancelId: 1, message: prompt.message, detail };
     const answer = win ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options);
     return answer.response === 0;

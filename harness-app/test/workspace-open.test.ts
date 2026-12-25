@@ -11,12 +11,17 @@ type Handler = (event: unknown, arg?: unknown) => unknown;
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'cyborg-app-ws-')));
 after(() => rmSync(root, { recursive: true, force: true }));
 
-const os = { userData: '', pick: '', boxes: [] as string[], relaunched: [] as string[][], exited: [] as number[], title: '', about: {} as object, dockIcons: [] as string[], quit: (): void => undefined };
+const os = { userData: '', pick: '', boxes: [] as string[], relaunched: [] as string[][], exited: [] as number[], title: '', about: {} as object, details: [] as string[], dockIcons: [] as string[], quit: (): void => undefined };
 const handlers = new Map<string, Handler>();
 const frame = { url: 'file:///index.html' };
 
 class FakeWindow extends EventEmitter {
   static getAllWindows = () => [];
+  static last: FakeWindow | undefined;
+  constructor() {
+    super();
+    FakeWindow.last = this;
+  }
   // `session` и политику WebRTC трогает `guardNavigation` ядра.
   webContents = Object.assign(new EventEmitter(), {
     mainFrame: frame,
@@ -54,8 +59,9 @@ const electron: Record<string, unknown> = {
     showOpenDialog: () => Promise.resolve({ canceled: false, filePaths: [os.pick] }),
     showSaveDialog: () => Promise.resolve({ canceled: false, filePath: os.pick }),
     showMessageBox: (...args: unknown[]) => {
-      const { message, cancelId } = args.at(-1) as { message: string; cancelId: number };
+      const { message, detail, cancelId } = args.at(-1) as { message: string; detail?: string; cancelId: number };
       os.boxes.push(message);
+      os.details.push(detail ?? '');
       return Promise.resolve({ response: cancelId });
     },
     showErrorBox: (title: string, text: string) => void os.boxes.push(`${title}: ${text}`),
@@ -334,4 +340,25 @@ for (const packaged of [false, true])
     os.dockIcons.length = 0;
     const app = await launch(t);
     assert.deepEqual(os.dockIcons, packaged ? [] : [join(app.dir, 'dist', 'icon.png')]);
+  });
+
+for (const [name, answer, expected] of [
+  ['число сессий называет плагин sessions', () => Promise.resolve({ value: [{}, {}] }), 'Работающих сессий: 2. Других процессов плагинов: 1. Они будут завершены.'],
+  ['плагин sessions отказал - названы процессы', () => Promise.resolve({ error: 'нет команды' }), 'Работающих процессов плагинов: 3. Они будут завершены.'],
+] as const)
+  test(`вопрос о закрытии окна: ${name}`, async (t) => {
+    const app = await launch(t, (dir) => [workspace(dir, 'A.cyws')]);
+    const real = app.PluginsService.prototype.snapshot;
+    t.mock.method(app.PluginsService.prototype, 'snapshot', function (this: InstanceType<typeof app.PluginsService>) {
+      return { ...real.call(this), plugins: [{ id: 'sessions', state: 'active' }] };
+    });
+    t.mock.method(app.PluginsService.prototype, 'run', answer);
+    Object.defineProperty(app.PluginsService.prototype, 'livePty', { configurable: true, get: () => 3 });
+    os.details.length = 0;
+    let stopped = false;
+    FakeWindow.last?.emit('close', { preventDefault: () => (stopped = true) });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(stopped, true);
+    assert.deepEqual(os.boxes, ['Закрыть Cyborg Harness?']);
+    assert.deepEqual(os.details, [expected]);
   });

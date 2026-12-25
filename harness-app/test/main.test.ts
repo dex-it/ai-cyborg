@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { buildDelivery, readJson } from '../scripts/lib/delivery.mjs';
+import { liveDetail } from '../src/main/close-question.ts';
 import { planEnabled } from '../src/main/enabled.ts';
 import { mergePath, parseShellPath, readShellPath } from '../src/main/shell-path.ts';
 import { createWorkspaceFile, defaultWorkspaceFile, markNewWorkspace, newWorkspaceProblem, OPEN_FILTERS, readOpenDir, readWorkspaceArg, rememberOpenDir, startupWorkspace, takeNewWorkspace, workspaceName } from '../src/main/workspace-files.ts';
@@ -24,6 +25,12 @@ test('новый плагин поставки включается, убран�
 
 test('непонятный cyborg.json не переписывается', () => {
   assert.deepEqual(planEnabled([], ['a'], ['a', 'b']), { offered: ['a'] });
+});
+
+test('вопрос о закрытии: сессии отдельно от прочих процессов', () => {
+  assert.equal(liveDetail({ sessions: 2, processes: 2 }), 'Работающих сессий: 2. Они будут завершены.');
+  assert.equal(liveDetail({ sessions: 0, processes: 1 }), 'Работающих процессов плагинов: 1. Они будут завершены.');
+  assert.equal(liveDetail({ sessions: 3, processes: 2 }), 'Работающих сессий: 3. Они будут завершены.');
 });
 
 test('PATH из оболочки: между метками, впереди своего, без повторов', () => {
