@@ -21,7 +21,6 @@ import {
   registerViewChannels,
   registerViewScheme,
   registerWindowChannels,
-  resolveViewRequest,
   restarts,
   serveViews,
   showWindow,
@@ -115,8 +114,8 @@ const claimInstance = () => workspaceInstance(
 );
 
 registerWindowChannels({ plugins, window: () => win });
-// Вид называет перетаскиваемый файл или каталог полным путём, права на него ядро проверяет по `fs.read` плагина. Этот каталог -
-// корень только для относительных путей; виды поставки их не называют, поэтому он пуст.
+// Относительный путь перетаскиваемого файла ядро берёт от этого корня; корни проектов приложению не называются, поэтому он
+// пуст. Абсолютный путь (дерево плагина `files`) ядро принимает в пределах `fs.read` плагина вида и от корня не зависит.
 const dragRoot = path.join(userData, 'drag-root');
 registerViewChannels({ plugins, dragRoot: () => dragRoot });
 
@@ -179,8 +178,8 @@ function refuseForeign(file: string): void {
 }
 
 /**
- * Воркспейс из «Недавних» (`arg` - путь) или из окна выбора. Окно своё: у ядра фильтр только `.json`
- * (`restarts` в @cyborg-harness/electron), и файл `.cyws` в нём не выбрать.
+ * Воркспейс из «Недавних» (`arg` - путь) или из окна выбора. Окно своё, а не из `restarts` ядра: оно помнит прошлую
+ * папку между запусками и отвергает файл воркспейса Cyborg.
  */
 async function chosenWorkspace(arg: unknown): Promise<unknown> {
   if (typeof arg === 'string') {
@@ -339,7 +338,7 @@ async function start(): Promise<void> {
   // Из исходников на macOS в Dock иначе значок самого Electron (FR-5004).
   if (!app.isPackaged) app.dock?.setIcon(path.join(__dirname, 'icon.png'));
   guardMicrophone(session.defaultSession, plugins.microphone, plugins);
-  serveViews((url) => resolveViewRequest(url, (id) => plugins.uiOf(id), (id) => plugins.wake(id)), path.join(__dirname, 'renderer', 'shell'));
+  serveViews((url) => plugins.resolveView(url), path.join(__dirname, 'renderer', 'shell'));
   watchTheme(() => win);
   fs.mkdirSync(dragRoot, { recursive: true });
   createWindow();
