@@ -39,7 +39,7 @@ import {
 import { planEnabled } from './enabled.ts';
 import { describeMenu, menuTemplate, type MenuActions, type PluginMenuEntry } from './menu.ts';
 import { mergePath, readShellPath } from './shell-path.ts';
-import { createWorkspaceFile, foreignWorkspaceProblem, markNewWorkspace, OPEN_FILTERS, OpenableWorkspaces, readOpenDir, rememberOpenDir, startupWorkspace, takeNewWorkspace, windowTitle } from './workspace-files.ts';
+import { createWorkspaceFile, foreignWorkspaceProblem, markNewWorkspace, OPEN_FILTERS, OpenableWorkspaces, readOpenDir, readWorkspaceArg, rememberOpenDir, startupWorkspace, takeNewWorkspace, windowTitle } from './workspace-files.ts';
 
 // Своё имя, а значит и своя папка данных: приложение в корне репозитория зовётся `cyborg`, и на macOS без учёта регистра имя «Cyborg» легло бы в его папку.
 const APP_NAME = 'Cyborg Harness';
@@ -77,18 +77,14 @@ function reportError(kind: string, error: unknown): void {
 process.on('uncaughtException', (error) => reportError('uncaughtException', error));
 process.on('unhandledRejection', (reason) => reportError('unhandledRejection', reason));
 
-const argument = (prefix: string) => process.argv.find((a) => a.startsWith(prefix))?.slice(prefix.length);
 const recentFile = path.join(userData, 'recent.json');
 const recent = new RecentWorkspaces(recentFile);
 const openable = new OpenableWorkspaces(recentFile);
-const workspaceArg = argument('--workspace=');
 // Относительный `--workspace` - от каталога вызова: скрипт `cyborg` переходит в каталог приложения и передаёт его в CYBORG_CWD.
+const workspaceArg = readWorkspaceArg(process.argv, process.env.CYBORG_CWD || process.cwd());
+process.argv.splice(0, process.argv.length, ...workspaceArg.argv);
 const noWorkspace = process.argv.includes('--no-workspace');
-const workspaceFile = noWorkspace
-  ? undefined
-  : workspaceArg !== undefined
-    ? path.resolve(process.env.CYBORG_CWD || process.cwd(), workspaceArg)
-    : startupWorkspace(recent.list(), userData, os.homedir());
+const workspaceFile = noWorkspace || workspaceArg.error !== undefined ? undefined : (workspaceArg.file ?? startupWorkspace(recent.list(), userData, os.homedir()));
 /** Открывать нечего: окно один раз само показывает создание воркспейса (FR-1030). */
 let firstRun = !noWorkspace && workspaceFile === undefined;
 const safeMode = process.argv.includes('--safe-mode');
@@ -101,7 +97,7 @@ isolateSession(userData, workspaceFile);
 
 const events = windowEvents(() => win);
 const plugins = new PluginsService({ ...events, title: (title) => events.title?.(windowTitle(title, workspaceFile)) });
-const claim = workspaceInstance(
+const claimInstance = () => workspaceInstance(
   userData,
   workspaceFile,
   { safeMode, userPlugins },
@@ -178,7 +174,15 @@ function refuseForeign(file: string): void {
  * (`restarts` в @cyborg-harness/electron), и файл `.cyws` в нём не выбрать.
  */
 async function chosenWorkspace(arg: unknown): Promise<unknown> {
-  if (typeof arg === 'string') refuseForeign(arg);
+  if (typeof arg === 'string') {
+    // Пропавший файл из «Недавних» называется и уходит из списка, а не отвергается словами ядра о чужом пути.
+    if (!fs.existsSync(arg)) {
+      recent.remove(arg);
+      applyMenu();
+      throw new Error(`Файла воркспейса больше нет: ${arg}`);
+    }
+    refuseForeign(arg);
+  }
   if (arg !== undefined) return arg;
   const defaultPath = readOpenDir(userData, recent.list());
   const options = { title: 'Открыть воркспейс', filters: OPEN_FILTERS, properties: ['openFile' as const], ...(defaultPath !== undefined && { defaultPath }) };
@@ -361,17 +365,17 @@ async function start(): Promise<void> {
   if (takeNewWorkspace(userData, workspaceFile)) void plugins.run('projects.new');
 }
 
-void claim.then((kind) => {
-  if (kind === 'owner') {
-    void app.whenReady().then(start);
-    return;
-  }
-  if (kind === 'handed') {
-    app.exit(0);
-    return;
-  }
+/** Отказ запуска: окно с причиной и выход. */
+const refuseStart = (reason: string, code: number) =>
   void app.whenReady().then(() => {
-    dialog.showErrorBox(APP_NAME, 'Воркспейс уже открыт другим процессом, но тот не отвечает. Закройте его и запустите приложение снова.');
-    app.exit(3);
+    dialog.showErrorBox(APP_NAME, reason);
+    app.exit(code);
   });
-});
+
+if (workspaceArg.error !== undefined) refuseStart(workspaceArg.error, 2);
+else
+  void claimInstance().then((kind) => {
+    if (kind === 'owner') void app.whenReady().then(start);
+    else if (kind === 'handed') app.exit(0);
+    else refuseStart('Воркспейс уже открыт другим процессом, но тот не отвечает. Закройте его и запустите приложение снова.', 3);
+  });

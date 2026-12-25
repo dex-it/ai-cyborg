@@ -26,7 +26,7 @@ cd ../ai-cyborg/harness-app
 | `CYBORG_PLUGINS_DIR` | клон `cyborg-plugins`: поставка собирается из него | `../../cyborg-plugins` |
 | `CYBORG_BUNDLE_DIR` | распакованный архив бандла из релиза (`bundle.json` и `delivery/`) вместо клона | нет |
 
-Аргументы приложения: `--workspace=<файл>`, `--no-workspace`, `--safe-mode`, `--user-plugins`, `--trace-args`.
+Аргументы приложения: `--workspace=<файл>` или `--workspace <файл>`, `--no-workspace`, `--safe-mode`, `--user-plugins`, `--trace-args`. `--workspace` без пути и с каталогом - окно ошибки и выход.
 
 ## Упаковка и установка
 

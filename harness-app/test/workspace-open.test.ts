@@ -11,7 +11,7 @@ type Handler = (event: unknown, arg?: unknown) => unknown;
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'cyborg-app-ws-')));
 after(() => rmSync(root, { recursive: true, force: true }));
 
-const os = { userData: '', pick: '', boxes: [] as string[], relaunched: [] as string[][], title: '', quit: (): void => undefined };
+const os = { userData: '', pick: '', boxes: [] as string[], relaunched: [] as string[][], exited: [] as number[], title: '', quit: (): void => undefined };
 const handlers = new Map<string, Handler>();
 const frame = { url: 'file:///index.html' };
 
@@ -45,7 +45,7 @@ const electron: Record<string, unknown> = {
     whenReady: () => Promise.resolve(),
     relaunch: ({ args }: { args: string[] }) => void os.relaunched.push(args),
     quit: () => os.quit(),
-    exit: () => undefined,
+    exit: (code: number) => void os.exited.push(code),
   }),
   BrowserWindow: FakeWindow,
   dialog: {
@@ -99,7 +99,7 @@ async function launch(t: TestContext, recent?: (dir: string) => readonly string[
   writeFileSync(join(dir, 'dist', 'bundle.json'), JSON.stringify({ id: 'empty', version: '0.0.0', enabled: [] }));
   if (recent) writeFileSync(join(userData, 'recent.json'), JSON.stringify({ recent: recent(dir) }));
   prepare?.(userData, dir);
-  Object.assign(os, { userData, pick: '', boxes: [], relaunched: [], title: '' });
+  Object.assign(os, { userData, pick: '', boxes: [], relaunched: [], exited: [], title: '' });
   Object.assign(process.env, { HOME: home, XDG_RUNTIME_DIR: join(dir, 'run') });
   // main.ts собирается в cjs, в ESM-прогоне `__dirname` даёт тест.
   shared.__dirname = join(dir, 'dist');
@@ -277,4 +277,48 @@ test('текущий файл - ничего не делается', async (t) =
   assert.deepEqual(os.boxes, []);
   assert.deepEqual(os.relaunched, []);
   assert.deepEqual(recentOf(app.userData), before);
+});
+
+test('--workspace пробелом открывает файл, и смена воркспейса не оставляет прежний путь в аргументах', async (t) => {
+  const argv = [...process.argv];
+  t.after(() => void process.argv.splice(0, process.argv.length, ...argv));
+  const dir = join(root, 'spaced');
+  mkdirSync(dir);
+  const first = workspace(dir, 'first.cyws');
+  process.argv.push('--workspace', first);
+  const app = await launch(t);
+  assert.deepEqual(recentOf(app.userData), [first]);
+  Object.defineProperty(app.PluginsService.prototype, 'livePty', { configurable: true, get: () => 0 });
+  os.pick = workspace(dir, 'second.cyws');
+  await app.invoke('workspace:open');
+  const args = os.relaunched[0] ?? [];
+  assert.equal(args.at(-1), `--workspace=${os.pick}`);
+  assert.ok(!args.includes('--workspace') && !args.includes(first), args.join(' '));
+});
+
+test('--workspace без значения: окно ошибки и выход, плагины не запускаются', async (t) => {
+  const argv = [...process.argv];
+  t.after(() => void process.argv.splice(0, process.argv.length, ...argv));
+  process.argv.push('--workspace');
+  const userData = join(root, 'no-value');
+  mkdirSync(userData);
+  Object.assign(os, { userData, boxes: [], exited: [] });
+  shared.__dirname = userData;
+  const tag: string = 'no-value';
+  await import(`../src/main/main.ts?run=${tag}`);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(os.boxes, ['Cyborg Harness: --workspace без пути к файлу']);
+  assert.deepEqual(os.exited, [2]);
+  (electron.app as EventEmitter).removeAllListeners();
+});
+
+test('пропавший файл из «Недавних»: причина названа до вопроса, файл уходит из списка', async (t) => {
+  const app = await launch(t, (dir) => [workspace(dir, 'A.cyws'), workspace(dir, 'gone.cyws')]);
+  const gone = join(app.dir, 'gone.cyws');
+  rmSync(gone);
+  Object.defineProperty(app.PluginsService.prototype, 'livePty', { configurable: true, get: () => 1 });
+  await assert.rejects(app.invoke('workspace:open', gone), /Файла воркспейса больше нет: .*gone\.cyws/);
+  assert.deepEqual(os.boxes, []);
+  assert.deepEqual(os.relaunched, []);
+  assert.deepEqual(recentOf(app.userData), [join(app.dir, 'A.cyws')]);
 });

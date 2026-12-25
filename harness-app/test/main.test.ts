@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { buildDelivery, readJson } from '../scripts/lib/delivery.mjs';
 import { planEnabled } from '../src/main/enabled.ts';
 import { mergePath, parseShellPath, readShellPath } from '../src/main/shell-path.ts';
-import { createWorkspaceFile, defaultWorkspaceFile, markNewWorkspace, newWorkspaceProblem, OPEN_FILTERS, readOpenDir, rememberOpenDir, startupWorkspace, takeNewWorkspace, windowTitle } from '../src/main/workspace-files.ts';
+import { createWorkspaceFile, defaultWorkspaceFile, markNewWorkspace, newWorkspaceProblem, OPEN_FILTERS, readOpenDir, readWorkspaceArg, rememberOpenDir, startupWorkspace, takeNewWorkspace, windowTitle } from '../src/main/workspace-files.ts';
 
 const app = join(import.meta.dirname, '..');
 
@@ -138,6 +138,20 @@ test('выбор воркспейса начинается с прошлой п�
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('--workspace пробелом и через «=»: полный путь в одной форме, остальные аргументы на месте', () => {
+  for (const argv of [['app', '--workspace', 'a.cyws', '--safe-mode'], ['app', '--workspace=a.cyws', '--safe-mode']]) {
+    assert.deepEqual(readWorkspaceArg(argv, '/work'), { argv: ['app', '--workspace=/work/a.cyws', '--safe-mode'], file: '/work/a.cyws' }, argv.join(' '));
+  }
+  assert.equal(readWorkspaceArg(['app', '--workspace=/x/a.cyws', '--workspace', '/x/b.cyws'], '/work').argv.join(' '), 'app --workspace=/x/a.cyws');
+  assert.deepEqual(readWorkspaceArg(['app', '--safe-mode'], '/work'), { argv: ['app', '--safe-mode'] });
+});
+
+test('--workspace без значения и с каталогом - причина для окна ошибки', () => {
+  for (const argv of [['app', '--workspace'], ['app', '--workspace='], ['app', '--workspace', '--safe-mode']]) assert.match(readWorkspaceArg(argv, '/work').error ?? '', /без пути/, argv.join(' '));
+  assert.match(readWorkspaceArg(['app', '--workspace', '.'], tmpdir()).error ?? '', /каталог, а не файл/);
+  assert.ok(readWorkspaceArg(['app', '--workspace', '--safe-mode'], '/work').argv.includes('--safe-mode'), 'следующий флаг не съеден');
 });
 
 test('заголовок окна: расширение убирается только у имени воркспейса', () => {

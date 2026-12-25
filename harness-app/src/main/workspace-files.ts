@@ -22,6 +22,44 @@ export function newWorkspaceProblem(file: string): string | undefined {
   return path.extname(file).toLowerCase() === WORKSPACE_EXT ? undefined : `Файл воркспейса должен иметь расширение ${WORKSPACE_EXT}`;
 }
 
+/** `argv` - аргументы, в которых `--workspace` в любой форме заменён одним `--workspace=<полный путь>`. */
+export interface WorkspaceArg {
+  readonly argv: string[];
+  readonly file?: string;
+  readonly error?: string;
+}
+
+/**
+ * `--workspace <файл>` и `--workspace=<файл>`, относительный путь - от `cwd`. Перезапуск и новое окно ядра узнают только форму
+ * с «=»: без замены старый путь остался бы в аргументах и перебил бы новый.
+ */
+export function readWorkspaceArg(argv: readonly string[], cwd: string): WorkspaceArg {
+  const rest: string[] = [];
+  let at = -1;
+  let value: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i] as string;
+    const spaced = arg === '--workspace';
+    if (!spaced && !arg.startsWith('--workspace=')) {
+      rest.push(arg);
+      continue;
+    }
+    const next = argv[i + 1];
+    const found = spaced ? (next === undefined || next.startsWith('--') ? '' : next) : arg.slice('--workspace='.length);
+    if (spaced && found !== '') i++;
+    if (at === -1) {
+      at = rest.length;
+      value = found;
+    }
+  }
+  if (value === undefined) return { argv: rest };
+  if (value === '') return { argv: rest, error: '--workspace без пути к файлу' };
+  const file = path.resolve(cwd, value);
+  if (isDirectory(file)) return { argv: rest, error: `Это каталог, а не файл воркспейса: ${file}` };
+  rest.splice(at, 0, `--workspace=${file}`);
+  return { argv: rest, file };
+}
+
 /** `exists` - файл уже есть и не тронут: окно предлагает открыть именно его. */
 export type Created = { readonly file: string } | { readonly exists: string } | { readonly error: string };
 
