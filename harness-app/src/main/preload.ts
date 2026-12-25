@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { exposeViewBridge, inWindowDocument, windowApi } from '@cyborg-harness/electron/preload';
 import type { Reply } from '@cyborg-harness/electron/window';
+import { guardDrops } from './drop-guard.ts';
 
 const api = {
   ...windowApi(),
@@ -14,4 +15,6 @@ const api = {
 export type AppApi = typeof api;
 
 exposeViewBridge();
+// Preload идёт в каждом кадре: перетаскивание над видом в кадр окна не всплывает.
+guardDrops(window);
 if (inWindowDocument()) contextBridge.exposeInMainWorld('cyborgApp', api);
