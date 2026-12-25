@@ -42,6 +42,8 @@
     "monaco-editor": {
       "dompurify": "$dompurify"
     },
-    "tar": "^8.1.12"
+    "@electron/rebuild": {
+      "node-gyp": "^13.2.0"
+    }
   }
 }

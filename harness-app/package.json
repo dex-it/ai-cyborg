@@ -35,6 +35,8 @@
     "node-pty@1.1.0": true
   },
   "overrides": {
-    "tar": "^8.1.12"
+    "@electron/rebuild": {
+      "node-gyp": "^13.2.0"
+    }
   }
 }
