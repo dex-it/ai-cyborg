@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { buildDelivery, readJson } from '../scripts/lib/delivery.mjs';
 import { planEnabled } from '../src/main/enabled.ts';
 import { mergePath, parseShellPath, readShellPath } from '../src/main/shell-path.ts';
-import { createWorkspaceFile, defaultWorkspaceFile, markNewWorkspace, newWorkspaceProblem, OPEN_FILTERS, readOpenDir, readWorkspaceArg, rememberOpenDir, startupWorkspace, takeNewWorkspace, windowTitle } from '../src/main/workspace-files.ts';
+import { createWorkspaceFile, defaultWorkspaceFile, markNewWorkspace, newWorkspaceProblem, OPEN_FILTERS, readOpenDir, readWorkspaceArg, rememberOpenDir, startupWorkspace, takeNewWorkspace, workspaceName } from '../src/main/workspace-files.ts';
 
 const app = join(import.meta.dirname, '..');
 
@@ -154,11 +154,11 @@ test('--workspace без значения и с каталогом - причи�
   assert.ok(readWorkspaceArg(['app', '--workspace', '--safe-mode'], '/work').argv.includes('--safe-mode'), 'следующий флаг не съеден');
 });
 
-test('заголовок окна: расширение убирается только у имени воркспейса', () => {
-  assert.equal(windowTitle('team.cyws - ветка - App', '/a/team.cyws'), 'team - ветка - App');
-  assert.equal(windowTitle('team.json - App', '/a/team.json'), 'team - App');
-  assert.equal(windowTitle('App', '/a/team.cyws'), 'App');
-  assert.equal(windowTitle('App', undefined), 'App');
+test('имя воркспейса в заголовке окна - без расширения', () => {
+  assert.equal(workspaceName('/a/team.cyws'), 'team');
+  assert.equal(workspaceName('/a/team.cyborg.json'), 'team');
+  assert.equal(workspaceName('/a/team.json'), 'team');
+  assert.equal(workspaceName('/a/.cyws'), '.cyws');
 });
 
 test('в коде приложения нет alert, confirm и prompt: сообщения и вопросы идут диалогами окна', () => {

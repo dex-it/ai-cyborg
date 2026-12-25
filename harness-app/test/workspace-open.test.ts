@@ -11,7 +11,7 @@ type Handler = (event: unknown, arg?: unknown) => unknown;
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'cyborg-app-ws-')));
 after(() => rmSync(root, { recursive: true, force: true }));
 
-const os = { userData: '', pick: '', boxes: [] as string[], relaunched: [] as string[][], exited: [] as number[], title: '', quit: (): void => undefined };
+const os = { userData: '', pick: '', boxes: [] as string[], relaunched: [] as string[][], exited: [] as number[], title: '', about: {} as object, quit: (): void => undefined };
 const handlers = new Map<string, Handler>();
 const frame = { url: 'file:///index.html' };
 
@@ -42,6 +42,7 @@ const electron: Record<string, unknown> = {
     setPath: () => undefined,
     getPath: () => os.userData,
     getVersion: () => '0.0.0',
+    setAboutPanelOptions: (options: object) => void (os.about = options),
     whenReady: () => Promise.resolve(),
     relaunch: ({ args }: { args: string[] }) => void os.relaunched.push(args),
     quit: () => os.quit(),
@@ -251,7 +252,8 @@ test('выбор файла воркспейса запоминает папку
 for (const name of ['A.cyws', 'A.cyborg.json'])
   test(`заголовок окна называет воркспейс без расширения: ${name}`, async (t) => {
     await launch(t, (dir) => [workspace(dir, name)]);
-    assert.equal(os.title, 'A - Cyborg Harness');
+    assert.equal(os.title, 'A - Cyborg Harness v.0.0.0');
+    assert.deepEqual(os.about, { applicationName: 'Cyborg Harness', applicationVersion: '0.0.0' });
   });
 
 test('относительный --workspace считается от каталога вызова скрипта cyborg (CYBORG_CWD)', async (t) => {

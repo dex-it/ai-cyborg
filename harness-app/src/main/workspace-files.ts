@@ -145,12 +145,11 @@ export function startupWorkspace(recent: readonly string[], userData: string, ho
   return candidates.find((file) => fs.existsSync(file) && foreignWorkspaceProblem(file) === undefined);
 }
 
-/** Ядро начинает заголовок с имени файла воркспейса; под замком экрана имени в нём нет. */
-export function windowTitle(title: string, file: string | undefined): string {
-  if (file === undefined) return title;
+/** Имя воркспейса в заголовке окна (FR-10005): имя файла без расширения воркспейса. */
+export function workspaceName(file: string): string {
   const base = path.basename(file);
   const ext = [WORKSPACE_EXT, PREVIOUS_EXT].find((e) => base.toLowerCase().endsWith(e) && base.length > e.length) ?? path.extname(base);
-  return title.startsWith(`${base} - `) ? base.slice(0, base.length - ext.length) + title.slice(base.length) : title;
+  return base.slice(0, base.length - ext.length);
 }
 
 /** `restarts` открывает по пути только файл из «Недавних»; выбранный держится в памяти, чтобы отказ не менял следующий запуск. */

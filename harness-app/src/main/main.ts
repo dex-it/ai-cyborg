@@ -39,7 +39,7 @@ import {
 import { planEnabled } from './enabled.ts';
 import { describeMenu, menuTemplate, type MenuActions, type PluginMenuEntry } from './menu.ts';
 import { mergePath, readShellPath } from './shell-path.ts';
-import { createWorkspaceFile, foreignWorkspaceProblem, markNewWorkspace, OPEN_FILTERS, OpenableWorkspaces, readOpenDir, readWorkspaceArg, rememberOpenDir, startupWorkspace, takeNewWorkspace, windowTitle } from './workspace-files.ts';
+import { createWorkspaceFile, foreignWorkspaceProblem, markNewWorkspace, OPEN_FILTERS, OpenableWorkspaces, readOpenDir, readWorkspaceArg, rememberOpenDir, startupWorkspace, takeNewWorkspace, workspaceName } from './workspace-files.ts';
 
 // Своё имя, а значит и своя папка данных: приложение в корне репозитория зовётся `cyborg`, и на macOS без учёта регистра имя «Cyborg» легло бы в его папку.
 const APP_NAME = 'Cyborg Harness';
@@ -96,7 +96,10 @@ let win: BrowserWindow | undefined;
 isolateSession(userData, workspaceFile);
 
 const events = windowEvents(() => win);
-const plugins = new PluginsService({ ...events, title: (title) => events.title?.(windowTitle(title, workspaceFile)) });
+// Версия сборки - в заголовке окна и в «О программе» (FR-10005, FR-10014). Ядро собирает заголовок «воркспейс - проект - приложение».
+const titledName = `${APP_NAME} v.${app.getVersion()}`;
+app.setAboutPanelOptions({ applicationName: APP_NAME, applicationVersion: app.getVersion() });
+const plugins = new PluginsService(events);
 const claimInstance = () => workspaceInstance(
   userData,
   workspaceFile,
@@ -250,7 +253,7 @@ function createWindow(): void {
     height: 860,
     minWidth: 900,
     minHeight: 560,
-    title: APP_NAME,
+    title: titledName,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegrationInSubFrames: true },
   });
   // Заголовок собирает ядро; `<title>` страницы его бы затёр.
@@ -339,7 +342,8 @@ async function start(): Promise<void> {
   await plugins.start({
     userData,
     workspace: workspaceFile,
-    appName: APP_NAME,
+    appName: titledName,
+    workspaceName,
     diagnostics: fileDiagnostics(userData, workspaceFile, { app: version, onProblem: (text) => log(`[diagnostics] ${text}`) }),
     versions: { app: version },
     safeMode,
