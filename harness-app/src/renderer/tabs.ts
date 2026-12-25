@@ -1,4 +1,5 @@
-// Полоса вкладок по образцу WAI-ARIA Tabs: стрелки и Home/End ходят по вкладкам, Tab уводит в открытый вид.
+// Полоса вкладок по образцу WAI-ARIA Tabs с ручной активацией (FR-10008): стрелки и Home/End двигают только фокус, выбирают Enter,
+// пробел и клик (у кнопки это одно событие), Tab уводит в открытый вид.
 
 import { el } from './dom.ts';
 
@@ -26,7 +27,6 @@ export class Tabs {
       const key = to === undefined ? undefined : keys[to];
       if (key === undefined) return;
       event.preventDefault();
-      onSelect(key);
       this.buttons.get(key)?.focus();
     });
   }
