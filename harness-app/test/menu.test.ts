@@ -16,6 +16,7 @@ const actions: MenuActions = {
   quit: () => ran.push('quit'),
   toggleSafeMode: () => ran.push('safe'),
   showPlugins: () => ran.push('plugins'),
+  openSettingsDir: () => ran.push('settings'),
   openUrl: (url) => ran.push(url),
   run: (e) => ran.push(`${e.pluginId}/${e.id}`),
 };
@@ -188,4 +189,11 @@ test('подпись недавнего: домашний каталог - «~»
 
 test('шаблон меню не зависит от слоя хранения', () => {
   assert.ok(!/from '\.\/workspace-files/.test(readFileSync(join(import.meta.dirname, '..', 'src', 'main', 'menu.ts'), 'utf8')));
+});
+
+test('«Вид» открывает каталог настроек приложения', () => {
+  ran.length = 0;
+  const view = itemsOf(full('linux').find((item) => item.label === 'Вид'));
+  (view.find((item) => item.label === 'Открыть каталог настроек')?.click as () => void)();
+  assert.deepEqual(ran, ['settings']);
 });

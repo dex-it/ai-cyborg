@@ -43,6 +43,7 @@ export interface MenuActions<E extends PluginMenuEntry = PluginMenuEntry> {
   quit(): void;
   toggleSafeMode(): void;
   showPlugins(): void;
+  openSettingsDir(): void;
   openUrl(url: string): void;
   run(entry: E): void;
 }
@@ -128,6 +129,7 @@ export function menuTemplate<E extends PluginMenuEntry>(model: Omit<MenuModel, '
       [{ role: 'togglefullscreen', label: 'Во весь экран' }],
       [
         { label: 'Плагины', click: () => actions.showPlugins() },
+        { label: 'Открыть каталог настроек', click: () => actions.openSettingsDir() },
         { label: model.safeMode ? 'Выйти из безопасного режима' : 'Перезапустить в безопасном режиме', click: () => actions.toggleSafeMode() },
         { role: 'toggleDevTools', label: 'Инструменты разработчика' },
       ],

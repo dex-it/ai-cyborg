@@ -240,6 +240,10 @@ const actions: MenuActions<PluginMenuEntry> = {
     }),
   toggleSafeMode: () => run('Безопасный режим', control.switchSafeMode(!safeMode)),
   showPlugins: () => win?.webContents.send('window:command', 'app.plugins'),
+  openSettingsDir: () =>
+    run('Открыть каталог настроек', shell.openPath(userData).then((failed) => {
+      if (failed) throw new Error(failed);
+    })),
   openUrl: (url) => run('Открыть ссылку', shell.openExternal(url)),
   run: (entry) => void plugins.runMenuItem(entry.pluginId, entry.id),
 };
@@ -337,6 +341,8 @@ async function start(): Promise<void> {
   createWindow();
   plugins.watch(applyMenu);
   applyMenu();
+  // «Недавние» пополняют и соседние процессы, а снимок плагинов от этого не меняется: меню пересобирается при фокусе.
+  app.on('browser-window-focus', applyMenu);
   watchPower(plugins);
   plugins.setWorkspace(workspaceInfo(workspaceFile, recent));
   if (workspaceFile === undefined) {

@@ -11,7 +11,7 @@ type Handler = (event: unknown, arg?: unknown) => unknown;
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'cyborg-app-ws-')));
 after(() => rmSync(root, { recursive: true, force: true }));
 
-const os = { userData: '', pick: '', boxes: [] as string[], relaunched: [] as string[][], exited: [] as number[], title: '', about: {} as object, details: [] as string[], dockIcons: [] as string[], quit: (): void => undefined };
+const os = { userData: '', pick: '', boxes: [] as string[], relaunched: [] as string[][], exited: [] as number[], title: '', about: {} as object, menu: [] as readonly FakeItem[], opened: [] as string[], details: [] as string[], dockIcons: [] as string[], quit: (): void => undefined };
 const handlers = new Map<string, Handler>();
 const frame = { url: 'file:///index.html' };
 
@@ -36,6 +36,8 @@ class FakeWindow extends EventEmitter {
   setTitle = (title: string) => void (os.title = title);
 }
 interface FakeItem {
+  readonly label?: string;
+  readonly click?: () => void;
   readonly submenu?: readonly FakeItem[];
 }
 const buildFromTemplate = (template: readonly FakeItem[]): object => ({ items: template.map((item) => ({ ...item, submenu: item.submenu && buildFromTemplate(item.submenu) })) });
@@ -67,7 +69,7 @@ const electron: Record<string, unknown> = {
     showErrorBox: (title: string, text: string) => void os.boxes.push(`${title}: ${text}`),
   },
   ipcMain: { handle: (channel: string, handler: Handler) => void handlers.set(channel, handler), on: () => undefined },
-  Menu: { buildFromTemplate, setApplicationMenu: () => undefined },
+  Menu: { buildFromTemplate, setApplicationMenu: (menu: { items: readonly FakeItem[] }) => void (os.menu = menu.items) },
   nativeTheme: emitter({ shouldUseDarkColors: false }),
   powerMonitor: emitter({ getSystemIdleTime: () => 0 }),
   protocol: { registerSchemesAsPrivileged: () => undefined, handle: () => undefined },
@@ -75,7 +77,7 @@ const electron: Record<string, unknown> = {
   safeStorage: { isEncryptionAvailable: () => false },
   Notification: Object.assign(class extends EventEmitter {}, { isSupported: () => false }),
   clipboard: {},
-  shell: {},
+  shell: { openPath: (dir: string) => (os.opened.push(dir), Promise.resolve('')) },
   screen: {},
   nativeImage: {},
   utilityProcess: {},
@@ -362,3 +364,31 @@ for (const [name, answer, expected] of [
     assert.deepEqual(os.boxes, ['Закрыть Cyborg Harness?']);
     assert.deepEqual(os.details, [expected]);
   });
+
+/** Пункт меню по пути подписей. */
+function menuItem(...labels: string[]): FakeItem | undefined {
+  let items: readonly FakeItem[] = os.menu;
+  let found: FakeItem | undefined;
+  for (const label of labels) {
+    found = items.find((item) => item.label === label);
+    const sub = found?.submenu as { items?: readonly FakeItem[] } | readonly FakeItem[] | undefined;
+    items = (sub && 'items' in sub ? sub.items : (sub as readonly FakeItem[] | undefined)) ?? [];
+  }
+  return found;
+}
+
+test('меню пересобирается при фокусе окна: видны «Недавние», записанные соседним процессом', async (t) => {
+  const app = await launch(t, (dir) => [workspace(dir, 'A.cyws')]);
+  const other = workspace(app.dir, 'other.cyws');
+  writeFileSync(join(app.userData, 'recent.json'), JSON.stringify({ recent: [other] }));
+  assert.equal(menuItem('Воркспейс', 'Недавние', other), undefined);
+  (electron.app as EventEmitter).emit('browser-window-focus');
+  assert.ok(menuItem('Воркспейс', 'Недавние', other));
+});
+
+test('«Открыть каталог настроек» открывает userData', async (t) => {
+  const app = await launch(t, (dir) => [workspace(dir, 'A.cyws')]);
+  os.opened.length = 0;
+  menuItem('Вид', 'Открыть каталог настроек')?.click?.();
+  assert.deepEqual(os.opened, [app.userData]);
+});
