@@ -13,7 +13,29 @@ export function formatVersion(version, commit) {
   return `${major}.${minor}.${day}${month}-${commit.hash}`;
 }
 
-export function appVersion(root) {
+/** Тег выпуска приложения: свой префикс, чтобы не пересечься с тегами приложения в корне репозитория. */
+export const TAG_PREFIX = 'harness-app-v';
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
+
+const checked = (version, source) => {
+  if (!SEMVER.test(version)) throw new Error(`${source}: ${JSON.stringify(version)} - не версия вида мажор.минор.патч[-пометка]`);
+  return version;
+};
+
+/**
+ * Версия выпуска для прогона workflow: по тегу `harness-app-vX.Y.Z` - `X.Y.Z`; без такого тега это репетиция, и версия из
+ * package.json помечается коммитом, чтобы её архивы не спутать с выпуском.
+ */
+export function releaseVersion(root, { GITHUB_REF_TYPE: type, GITHUB_REF_NAME: ref = '', GITHUB_SHA: sha = '' }) {
+  if (type === 'tag' && ref.startsWith(TAG_PREFIX)) return checked(ref.slice(TAG_PREFIX.length), `тег ${ref}`);
+  if (!sha) throw new Error('репетиции нужен GITHUB_SHA');
+  const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  return checked(`${version}-rehearsal.g${sha.slice(0, 7)}`, 'репетиция');
+}
+
+/** HARNESS_APP_VERSION задаёт выпуск: его версию называют и архив, и само приложение. */
+export function appVersion(root, env = process.env) {
+  if (env.HARNESS_APP_VERSION) return checked(env.HARNESS_APP_VERSION, 'HARNESS_APP_VERSION');
   const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   let commit = null;
   try {
