@@ -182,8 +182,8 @@ jobs:
         run: |
           {
             echo "- приложение: dex-it/ai-cyborg@$GITHUB_SHA"
-            echo "- ядро: dex-it/cyborg-harness@${{ steps.pins.outputs.core }}"
-            echo "- плагины: dex-it/cyborg-plugins@${{ steps.pins.outputs.plugins }}"
+            echo "- ядро: dex-it/cyborg-harness@$(git -C .harness rev-parse HEAD)"
+            echo "- плагины: dex-it/cyborg-plugins@$(git -C .plugins rev-parse HEAD)"
           } > harness-app/out/sources.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
