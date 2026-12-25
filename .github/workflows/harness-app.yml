@@ -105,3 +105,14 @@ jobs:
             harness-app/out/*.tar.gz
           if-no-files-found: error
           retention-days: 14
+
+  # Одна проверка на всю матрицу ОС. Обязательной в защите ветки её можно сделать только без фильтра paths выше:
+  # на PR вне harness-app/ она не появляется.
+  required:
+    name: harness-app
+    if: always()
+    needs: [check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: test "${{ needs.check.result }}" = success

@@ -11,6 +11,24 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  # Пакеты ядра сюда не входят: они берутся из клона (`harnessPackages`), а не из реестра.
+  - package-ecosystem: npm
+    directory: /harness-app
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "harness-app"
+    open-pull-requests-limit: 1
+    groups:
+      harness-app:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      # Мажоры Electron и TypeScript меняют ABI node-pty и проверку типов: их поднимают вручную.
+      - dependency-name: electron
+        update-types: ["version-update:semver-major"]
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: npm
     directory: /site
     schedule:
