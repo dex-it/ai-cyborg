@@ -40,6 +40,7 @@ import {
 import { liveDetail } from './close-question.ts';
 import { planEnabled } from './enabled.ts';
 import { describeMenu, menuTemplate, type MenuActions, type PluginMenuEntry } from './menu.ts';
+import { dropParentSession } from './parent-session.ts';
 import { mergePath, readShellPath } from './shell-path.ts';
 import { createWorkspaceFile, foreignWorkspaceProblem, markNewWorkspace, OPEN_FILTERS, OpenableWorkspaces, readOpenDir, readWorkspaceArg, rememberOpenDir, startupWorkspace, takeNewWorkspace, workspaceName } from './workspace-files.ts';
 
@@ -47,6 +48,8 @@ import { createWorkspaceFile, foreignWorkspaceProblem, markNewWorkspace, OPEN_FI
 const APP_NAME = 'Cyborg Harness';
 app.setName(APP_NAME);
 registerViewScheme();
+// До первого дочернего процесса: окружение приложения наследуют хосты плагинов и терминалы.
+dropParentSession(process.env);
 
 const log = (line: string): void => console.error(line);
 const userData = app.getPath('userData');
@@ -112,7 +115,8 @@ const claimInstance = () => workspaceInstance(
 );
 
 registerWindowChannels({ plugins, window: () => win });
-// Виды перетаскивают только файлы из этого корня. Корни проектов ядро приложению не называет, поэтому он пуст.
+// Вид называет перетаскиваемый файл или каталог полным путём, права на него ядро проверяет по `fs.read` плагина. Этот каталог -
+// корень только для относительных путей; виды поставки их не называют, поэтому он пуст.
 const dragRoot = path.join(userData, 'drag-root');
 registerViewChannels({ plugins, dragRoot: () => dragRoot });
 

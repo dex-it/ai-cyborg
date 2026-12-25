@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { buildDelivery, readJson } from '../scripts/lib/delivery.mjs';
 import { liveDetail } from '../src/main/close-question.ts';
 import { planEnabled } from '../src/main/enabled.ts';
+import { dropParentSession, PARENT_SESSION_VARS } from '../src/main/parent-session.ts';
 import { mergePath, parseShellPath, readShellPath } from '../src/main/shell-path.ts';
 import { createWorkspaceFile, defaultWorkspaceFile, markNewWorkspace, newWorkspaceProblem, OPEN_FILTERS, readOpenDir, readWorkspaceArg, rememberOpenDir, startupWorkspace, takeNewWorkspace, workspaceName } from '../src/main/workspace-files.ts';
 
@@ -31,6 +32,15 @@ test('вопрос о закрытии: сессии отдельно от пр�
   assert.equal(liveDetail({ sessions: 2, processes: 2 }), 'Работающих сессий: 2. Они будут завершены.');
   assert.equal(liveDetail({ sessions: 0, processes: 1 }), 'Работающих процессов плагинов: 1. Они будут завершены.');
   assert.equal(liveDetail({ sessions: 3, processes: 2 }), 'Работающих сессий: 3. Они будут завершены.');
+});
+
+test('метки родительской сессии агента снимаются, настройки Claude Code человека остаются', () => {
+  const env: Record<string, string> = { CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'x', CLAUDE_CODE_USE_BEDROCK: '1', PATH: '/bin' };
+  dropParentSession(env);
+  assert.deepEqual(env, { CLAUDE_CODE_USE_BEDROCK: '1', PATH: '/bin' });
+  const root = readFileSync(join(app, '..', 'src', 'main', 'sessions.ts'), 'utf8');
+  const listed = /export const PARENT_SESSION_VARS = \[([^\]]+)\]/.exec(root)?.[1];
+  assert.deepEqual(PARENT_SESSION_VARS, [...(listed ?? '').matchAll(/'([A-Z_]+)'/g)].map((m) => m[1]), 'список разошёлся с приложением в корне');
 });
 
 test('PATH из оболочки: между метками, впереди своего, без повторов', () => {

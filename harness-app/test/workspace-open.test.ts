@@ -392,3 +392,9 @@ test('«Открыть каталог настроек» открывает user
   menuItem('Вид', 'Открыть каталог настроек')?.click?.();
   assert.deepEqual(os.opened, [app.userData]);
 });
+
+test('приложение, запущенное из сессии агента, не передаёт её метки дальше', async (t) => {
+  process.env.CLAUDECODE = '1';
+  await launch(t);
+  assert.equal(process.env.CLAUDECODE, undefined);
+});
