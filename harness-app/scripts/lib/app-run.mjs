@@ -64,7 +64,7 @@ async function connect(url) {
 
 /**
  * Запускает `executable ...args`, ждёт окно и отдаёт его `scenario`. После сценария приложение получает SIGTERM и обязано выйти само.
- * `prepare(userData)` кладёт файлы в userData до запуска.
+ * `prepare(userData, home)` кладёт файлы в userData и домашний каталог до запуска.
  */
 export async function runApp({ executable, args = [], flags = [], env = {}, prepare, scenario, portTimeout = 60_000 }) {
   const root = mkdtempSync(join(tmpdir(), 'cyborg-harness-run-'));
@@ -74,7 +74,7 @@ export async function runApp({ executable, args = [], flags = [], env = {}, prep
   mkdirSync(home);
   // Без воркспейса плагины не запускаются, а первый запуск ждёт человека в окне создания (FR-1030): проверкам нужен готовый.
   writeFileSync(join(home, 'workspace.cyws'), '{}\n');
-  prepare?.(userData);
+  prepare?.(userData, home);
   const child = spawn(executable, [...args, `--user-data-dir=${userData}`, '--remote-debugging-port=0', ...flags], { env: { ...process.env, HOME: home, ...env }, stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', (data) => (stderr += data));
