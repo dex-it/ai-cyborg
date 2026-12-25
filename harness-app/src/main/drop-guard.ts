@@ -16,6 +16,6 @@ export function refuseDrop(event: DragLike): void {
   if (event.type !== 'drop') data.dropEffect = 'none';
 }
 
-export function guardDrops(target: { addEventListener(type: string, listener: (event: never) => void): void }): void {
-  for (const type of ['dragenter', 'dragover', 'drop']) target.addEventListener(type, refuseDrop);
+export function guardDrops(target: Pick<EventTarget, 'addEventListener'>): void {
+  for (const type of ['dragenter', 'dragover', 'drop']) target.addEventListener(type, (event) => refuseDrop(event as DragEvent));
 }
