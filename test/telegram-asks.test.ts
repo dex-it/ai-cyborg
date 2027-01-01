@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it, type TestContext } from 'node:test';
-import { essenceOf, visible } from '../src/main/telegram/ask-text';
+import { visible } from '../src/main/clean-text';
+import { essenceOf } from '../src/main/telegram/ask-text';
 import type { Ask } from '../src/main/asks';
 import { TelegramError } from '../src/main/telegram/api';
 import { bound, settle, type Rig } from './telegram-rig';

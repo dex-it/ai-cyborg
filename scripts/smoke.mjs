@@ -1339,6 +1339,17 @@ async function telegram() {
   await waitFor('журнал в окне', async () => /Закрыта вкладка/.test(await text0(own.ev, '#cyborg-actions')));
   await waitFor('карточка снята', () => own.ev('document.querySelectorAll(".cyborg-card").length === 0'));
   log('Сессия Cyborg: отвечает в общей теме, открывает вкладку, закрывает по карточке');
+
+  const ownPage = async () => (await started.pages()).find((p) => /cyborg\.html$/.test(p.url));
+  await own.ev('window.cyborgWindow.write("слово из окна\\r"); 1');
+  await waitFor('ввод в окне дошёл до сессии', async () => /слово из окна/.test(await text0(own.ev, '.xterm-rows')));
+  await own.ev('setTimeout(() => window.close(), 50); 1');
+  await waitFor('окно закрыто', async () => !(await ownPage()));
+  await clickMenu(mainEv, 'Сессия Cyborg…');
+  const again = await cdp((await waitFor('окно открыто снова', ownPage)).webSocketDebuggerUrl);
+  await waitFor('разговор на месте', async () => /слово из окна/.test(await text0(again.ev, '.xterm-rows')));
+  assert.match(await text0(again.ev, '#cyborg-state'), /ждёт сообщения|работает/, 'закрытие окна остановило сессию');
+  log('Сессия Cyborg: закрытие окна её не останавливает, разговор на месте');
   await terminate(started.proc, started.stderr);
   for (const file of readdirSync(data, { recursive: true, withFileTypes: true })) {
     if (file.isFile()) assert.ok(!readFileSync(join(file.parentPath, file.name)).includes(token), `токен открытым текстом в ${file.name}`);

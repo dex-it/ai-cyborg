@@ -1,13 +1,12 @@
 import { actionText, type CyborgAction, type CyborgCard } from '../../shared/cyborg.ts';
 import type { HumanMessage } from '../human-message.ts';
-import { clip, visible } from './ask-text.ts';
 import { FULL_PREFIX, type Buttons, type Key } from './buttons.ts';
 import type { Body, Chat } from './chat.ts';
 import { tailOf } from './text.ts';
 
 const TYPING_MS = 4500;
-const CARD_TEXT_MAX = 2000;
-const LINES_MAX = 1500;
+const CARD_MAX = 2500;
+const ABOUT_MAX = 3500;
 const FILE = 'Cyborg.md';
 const HIDDEN = 'Содержимое выключено в окне «Telegram»';
 
@@ -44,16 +43,17 @@ export class GeneralTopic {
   }
 
   action(action: CyborgAction, { silent }: Say = {}): void {
-    if (this.reasonOnly()) return void this.chat.say(undefined, { note: actionText({ ...action, reason: undefined }) }, { silent });
-    const text = visible(action.text ?? '');
+    const text = action.text ?? '';
     const tail = tailOf(text);
-    void this.chat.say(undefined, { note: actionText(action), plain: tail.text }, { silent, rows: tail.cut ? [[this.fullKey(text)]] : [] });
+    // Строка могла ждать связи, а настройка за это время - смениться.
+    const body = (): Body => (this.reasonOnly() ? { note: actionText({ ...action, reason: undefined }) } : { note: actionText(action), plain: tail.text });
+    void this.chat.say(undefined, body, { silent, rows: tail.cut && !this.reasonOnly() ? [[this.fullKey(text)]] : [] });
   }
 
   private fullKey(text: string): Key {
     const show = async (): Promise<string | undefined> => {
       if (this.reasonOnly()) return HIDDEN;
-      await this.chat.full(undefined, text, FILE, () => !this.reasonOnly());
+      await this.chat.full(undefined, text, FILE, () => !this.reasonOnly(), false, 'plain');
       return undefined;
     };
     return this.buttons.group().add('Показать полностью', show, true, FULL_PREFIX);
@@ -62,12 +62,10 @@ export class GeneralTopic {
   /** Возвращает снятие карточки с исходом. */
   card(card: CyborgCard, { silent }: Say, press: (yes: boolean) => string | undefined): (outcome: string) => void {
     const group = this.buttons.group();
-    const text = visible(card.text ?? '');
-    const long = text.length > CARD_TEXT_MAX;
-    const body = (note: string, until?: string): Body => ({
-      note,
-      plain: [clip(card.lines.join('\n'), LINES_MAX), card.reason ? `Причина: ${card.reason}` : '', long ? 'Текст - сообщением выше' : text, until].filter(Boolean).join('\n\n'),
-    });
+    const text = card.text ?? '';
+    const about = [card.lines.join('\n'), card.reason ? `Причина: ${card.reason}` : ''].filter(Boolean).join('\n\n');
+    const long = about.length + text.length > CARD_MAX;
+    const body = (note: string, until?: string): Body => (this.reasonOnly() ? { note } : { note, plain: [about, long ? 'Текст - сообщением выше' : text, until].filter(Boolean).join('\n\n') });
     let message: number | undefined;
     let end = '';
     const retire = (): void => {
@@ -75,10 +73,12 @@ export class GeneralTopic {
     };
     const show = async (): Promise<void> => {
       const valid = (): boolean => !end && !this.reasonOnly();
-      if (long) await this.chat.full(undefined, text, FILE, valid, silent);
-      if (!valid()) return;
+      // Урезанный перечень скрыл бы, что решает кнопка.
+      if (about.length > ABOUT_MAX) throw new Error('карточка не помещается в сообщение');
+      if (long && text) await this.chat.full(undefined, text, FILE, valid, silent, 'plain');
+      if (end) return;
       const rows = [[group.add(card.yes, () => press(true)), group.add(card.no, () => press(false))]];
-      message = await this.chat.say(undefined, body(card.title, 'Решить можно 10 минут'), { rows, silent });
+      message = await this.chat.say(undefined, body(card.title, 'Решить можно 10 минут'), { rows, silent, valid });
       if (message === undefined) throw new Error('карточка не отправлена');
       if (end) retire();
     };

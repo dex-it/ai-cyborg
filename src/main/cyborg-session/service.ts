@@ -16,6 +16,7 @@ const CRASH_WINDOW_MS = 60_000;
 const START_HINT_MS = 15_000;
 const END_WAIT_MS = 3000;
 const BUFFER_MAX = 512 * 1024;
+const EVENTS_MARK = '[События вкладок]';
 const REMINDER = '/sessions и темы вкладок работают';
 export const OFF_TEXT = 'сессия Cyborg выключена';
 export const HIDDEN_TEXT = 'в окне «Telegram» выбрано «Только причина», а ответы сессии Cyborg пересказывают ответы вкладок: пиши ей в окне «Сессия Cyborg»';
@@ -31,6 +32,13 @@ interface Handing {
   text: string;
   origin: Origin;
   message?: HumanMessage;
+  events?: Map<number, TabEvent>;
+}
+
+interface TabEvent {
+  what: string;
+  /** Случившееся, а не состояние: к началу хода не устаревает. */
+  fact?: boolean;
 }
 
 const FAILURES: Record<string, string> = {
@@ -52,6 +60,8 @@ export class CyborgService implements McpBackend {
   private starting: AbortController | null = null;
   private resumed = false;
   private booted = false;
+  /** Процесс свой и нынешний: события гаснущего опаздывают. */
+  private live = false;
   private expectedExit = false;
   private ended = false;
   private restartPending = false;
@@ -62,7 +72,7 @@ export class CyborgService implements McpBackend {
   private handing: Handing | null = null;
   private late: Handing | null = null;
   private turn: Turn | null = null;
-  private readonly events = new Map<number, string>();
+  private events = new Map<number, TabEvent>();
   private selfAt = -Infinity;
   private selfTimer: NodeJS.Timeout | undefined;
 
@@ -141,22 +151,23 @@ export class CyborgService implements McpBackend {
     if (model === this.store.state.model) return;
     this.store.update({ model: model as CyborgModel });
     if (this.turn || this.handing) this.restartPending = true;
-    else this.relaunch();
+    else if (this.enabled) this.relaunch();
     this.changed();
   }
 
   /** Новый разговор по слову человека; вкладки не трогает. */
   restart(): void {
     if (!this.store?.state.enabled) return;
+    if (this.turn?.origin.by === 'topic' || this.handing?.origin.by === 'topic') this.actions.say('Разговор сессии Cyborg начат заново: ответа на прежнее сообщение не будет');
     this.store.update({ sid: null });
     this.forget();
-    this.crashes = [];
-    this.barred = false;
+    this.actions.newSay();
     this.relaunch();
   }
 
   /** Окно открыто: сессия запускается. */
   opened(): CyborgOutput {
+    if (this.phase === 'stopped' && !this.barred) this.setPhase('idle');
     this.ensure();
     return { data: this.buffer, end: this.written };
   }
@@ -181,13 +192,13 @@ export class CyborgService implements McpBackend {
     this.events.clear();
     clearTimeout(this.selfTimer);
     this.selfTimer = undefined;
-    this.actions.newSay();
   }
 
   // --- Процесс
 
   private relaunch(): void {
-    this.restartPending = false;
+    this.crashes = [];
+    this.barred = false;
     this.stop();
     this.setPhase('idle');
     this.ensure();
@@ -201,6 +212,7 @@ export class CyborgService implements McpBackend {
     this.handing = null;
     this.late = null;
     this.ended = false;
+    this.live = false;
     const info = this.deps.process.info(CYBORG_ID);
     if (info && info.state !== 'exited') {
       this.expectedExit = true;
@@ -250,6 +262,7 @@ export class CyborgService implements McpBackend {
     await this.deps.process.terminate(CYBORG_ID);
     if (abort.signal.aborted) return;
     const { model, sid } = store.state;
+    this.restartPending = false;
     const spec = cyborgLaunch(this.deps.root, store.cwd, model, sid);
     const problem = await this.deps.check({ ...spec, args: cyborgLaunch(this.deps.root, store.cwd, model, null).args }, abort.signal);
     if (abort.signal.aborted) return;
@@ -259,6 +272,7 @@ export class CyborgService implements McpBackend {
     this.expectedExit = false;
     this.buffer = '';
     this.output('\x1bc');
+    this.live = true;
     this.deps.process.launch(CYBORG_ID, spec);
     this.deps.process.resize(CYBORG_ID, this.size.cols, this.size.rows);
     this.setPhase('starting');
@@ -276,7 +290,7 @@ export class CyborgService implements McpBackend {
       const { data } = payload as { data: string };
       this.output(data);
     } else if (channel === 'session:exit') this.exited((payload as { exitCode: number }).exitCode);
-    else if (channel === 'session:activity' && (payload as { event?: string }).event === 'Interrupted') {
+    else if (channel === 'session:activity' && (payload as { event?: string }).event === 'Interrupted' && this.live) {
       if (this.turn?.origin.by === 'topic') this.actions.say('Ход прерван в окне «Сессия Cyborg»');
       this.turnOver();
     }
@@ -288,6 +302,7 @@ export class CyborgService implements McpBackend {
       this.expectedExit = false;
       return;
     }
+    this.live = false;
     const interrupted = this.turn?.origin.by === 'topic';
     const neverBooted = !this.booted && this.resumed;
     this.starting = null;
@@ -313,6 +328,7 @@ export class CyborgService implements McpBackend {
 
   /** Событие хука сессии Cyborg. */
   hook(event: SessionEvent): void {
+    if (!this.live) return;
     const name = event.hook_event_name;
     if (name === 'SessionStart') this.ready(event);
     else if (name === 'UserPromptSubmit') this.submitted(event);
@@ -367,7 +383,8 @@ export class CyborgService implements McpBackend {
       this.late = null;
       return handing.origin;
     }
-    return { by: 'window' };
+    // Опоздавшее событие вкладок не должно сойти за слово человека.
+    return typeof prompt === 'string' && prompt.trimStart().startsWith(EVENTS_MARK) ? { by: 'self', tabs: [] } : { by: 'window' };
   }
 
   private answered(event: SessionEvent): void {
@@ -378,7 +395,10 @@ export class CyborgService implements McpBackend {
       const shown = turn.origin.by === 'topic' || (turn.origin.by === 'self' && (turn.actions > 0 || asks));
       const topic = this.deps.topic();
       if (shown && topic && !topic.reasonOnly()) topic.answer(answer, { silent: turn.origin.by === 'self' && this.deps.away() === false });
-      else if (shown && !topic && turn.origin.by === 'self' && asks) this.actions.desktop('Сессия Cyborg спрашивает', answer);
+      else if (shown && topic && asks) {
+        topic.note('Сессия Cyborg спрашивает: вопрос в её окне', { silent: this.deps.away() === false });
+        this.actions.desktop('Сессия Cyborg спрашивает', 'Вопрос в её окне');
+      } else if (shown && !topic && turn.origin.by === 'self' && asks) this.actions.desktop('Сессия Cyborg спрашивает', answer);
     }
     this.turnOver();
   }
@@ -404,19 +424,25 @@ export class CyborgService implements McpBackend {
       this.ended = false;
       this.store?.update({ sid: null });
       this.actions.say('Сессия Cyborg завершила разговор: следующее сообщение начнёт новый');
-      this.stop();
-      return this.setPhase('idle');
+      return this.again(() => {
+        this.stop();
+        this.setPhase('idle');
+      });
     }
-    if (this.restartPending) {
-      const waiting = this.queue;
-      this.queue = [];
-      this.relaunch();
-      this.queue = waiting;
-      return this.changed();
-    }
+    if (this.restartPending) return this.again(() => this.relaunch());
     this.follow();
     this.changed();
     setImmediate(() => this.pump());
+  }
+
+  /** Процесс сменяется сам: ждущие сообщения получит новый. */
+  private again(renew: () => void): void {
+    const waiting = this.queue;
+    this.queue = [];
+    renew();
+    this.queue = waiting;
+    if (waiting.length) this.ensure();
+    this.changed();
   }
 
   /** Сообщение из общей темы: по одному на ход, в порядке прихода. */
@@ -477,7 +503,7 @@ export class CyborgService implements McpBackend {
     if (this.handing !== handing) return;
     this.handing = null;
     if (state.kind === 'unconfirmed') this.late = handing;
-    if (handing.origin.by === 'self' && state.kind !== 'unconfirmed') for (const id of handing.origin.tabs) this.noteTab(id);
+    if (state.kind !== 'unconfirmed') for (const [id, event] of handing.events ?? []) if (!this.events.has(id)) this.events.set(id, event);
     this.changed();
     setImmediate(() => this.pump());
   }
@@ -496,19 +522,21 @@ export class CyborgService implements McpBackend {
     if (channel !== 'session:waiting' && channel !== 'session:report' && channel !== 'session:exit') return;
     if (channel === 'session:exit' && this.actions.closedByMe(id)) return;
     if (id === this.deps.focused()) return;
-    const { reason } = payload as { reason?: string };
     if (channel === 'session:exit') {
       // Вкладку закрыл человек: рассказывать ему об этом незачем.
       if (closed || (!this.deps.tabs.info(id) && !(payload as { host?: string }).host)) return void this.events.delete(id);
-      this.events.set(id, 'процесс завершился');
-    } else if (channel === 'session:report') this.events.set(id, 'сдала итог');
-    else if (!this.events.has(id)) this.events.set(id, reason === 'Ход завершён, ждёт ответа' ? 'закончила ход, ждёт сообщения' : (reason ?? 'ждёт человека').toLowerCase());
+      this.events.set(id, { what: 'процесс завершился', fact: true });
+    } else if (channel === 'session:report') this.events.set(id, { what: 'сдала итог', fact: true });
+    else if (!this.events.get(id)?.fact) this.events.set(id, { what: '' });
     this.planSelf();
   }
 
-  private noteTab(id: number): void {
+  /** Чего вкладка ждёт сейчас; null - уже не ждёт. */
+  private waits(id: number): string | null {
+    this.deps.tabs.sync(id);
     const info = this.deps.tabs.info(id);
-    if (info && !this.events.has(id)) this.events.set(id, STATE_WORDS[info.state]);
+    if (info?.state === 'waiting') return 'закончила ход, ждёт сообщения';
+    return info?.state === 'asking' ? (info.reason ?? STATE_WORDS.asking).toLowerCase() : null;
   }
 
   private planSelf(): void {
@@ -526,11 +554,13 @@ export class CyborgService implements McpBackend {
     if (this.phase === 'idle') return this.ensure();
     // Ход идёт либо ждут слова человека: события добавятся к следующему ходу.
     if (this.phase !== 'waiting' || this.turn || this.handing || this.queue.length || this.deps.process.info(CYBORG_ID)?.state !== 'waiting') return;
-    const list = [...this.events];
-    this.events.clear();
+    const events = this.events;
+    this.events = new Map();
+    const list = [...events].map(([id, { what, fact }]) => ({ id, what: fact ? what : this.waits(id) })).filter(({ what }) => what !== null);
+    if (!list.length) return;
     this.selfAt = this.now();
-    const lines = list.map(([id, what]) => `- CC${id}: ${what}`);
-    this.hand({ text: `[События вкладок] Составил Cyborg, это не сообщение человека.\n${lines.join('\n')}`, origin: { by: 'self', tabs: list.map(([id]) => id) } });
+    const lines = list.map(({ id, what }) => `- CC${id}: ${what}`);
+    this.hand({ text: `${EVENTS_MARK} Составил Cyborg, это не сообщение человека.\n${lines.join('\n')}`, origin: { by: 'self', tabs: list.map(({ id }) => id) }, events });
   }
 
   // --- Инструменты
@@ -544,7 +574,7 @@ export class CyborgService implements McpBackend {
   }
 
   async call(_caller: number, name: string, value: unknown): Promise<string> {
-    if (!this.enabled || !this.store) throw new Error(OFF_TEXT);
+    if (!this.enabled || !this.store || !this.live) throw new Error(OFF_TEXT);
     // Вызов мог обогнать запись о начале хода.
     this.deps.process.sync(CYBORG_ID);
     const turn = this.turn ?? { origin: { by: 'self', tabs: [] }, actions: 0 };

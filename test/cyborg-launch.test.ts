@@ -60,7 +60,11 @@ describe('запуск сессии Cyborg', () => {
     const ran = spawnSync(spec.env?.CYBORG_REFUSE ?? '', ['echo hi'], { encoding: 'utf8' });
     assert.equal(ran.status, 126);
     assert.equal(ran.stdout, '');
-    assert.match(spec.gates?.join('\n') ?? '', /CLAUDE_CODE_SHELL_PREFIX="\$CYBORG_REFUSE"/);
+    // Профиль разработчика идёт раньше строк запуска и переменные мог задать свои.
+    const gates = spec.gates?.filter((g) => g.startsWith('export ')).join('\n');
+    const env = { ...process.env, ...spec.env, CLAUDE_CODE_SHELL_PREFIX: '/bin/true', CLAUDE_CODE_DISABLE_ATTACHMENTS: '0' };
+    const seen = spawnSync('/bin/sh', ['-c', `${gates}\necho "$CLAUDE_CODE_SHELL_PREFIX $CLAUDE_CODE_DISABLE_ATTACHMENTS"`], { encoding: 'utf8', env });
+    assert.equal(seen.stdout.trim(), `${spec.env?.CYBORG_REFUSE} 1`);
   });
 
   it('хуки не идут через обёртку и разрешён только сервер Cyborg', () => {
@@ -90,6 +94,14 @@ describe('запуск сессии Cyborg', () => {
   it('двойник назвал состав - вердикт по нему, токен с диска убран', async (t) => {
     assert.equal(await check(t, (c) => c.stdout.emit('data', Buffer.from(`шум\n${JSON.stringify(INIT)}\n`))), null);
     assert.match((await check(t, (c) => c.stdout.emit('data', Buffer.from(`${JSON.stringify({ ...INIT, tools: ['Read'] })}\n`)))) ?? '', /Read/);
+  });
+
+  it('отменённый до начала двойника не запускает', async (t) => {
+    const stop = new AbortController();
+    stop.abort();
+    const root = dir(t);
+    const spawn = (): never => assert.fail('двойник запущен');
+    assert.match((await checkSet({} as never, 0, path.join(root, 'settings.json'), cyborgLaunch(root, root, 'sonnet', null), stop.signal, spawn as never, 50)) ?? '', /отменён/);
   });
 
   it('молчание, выход и ошибка запуска - отказ, а не согласие', async (t) => {

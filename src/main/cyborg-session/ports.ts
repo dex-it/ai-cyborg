@@ -23,8 +23,8 @@ export interface TabsPort {
   sync(id: number): void;
   say(id: number, text: string): Promise<SayResult>;
   open(project: string, repo: string, prompt: string): Promise<number>;
-  /** Строка - что осталось после закрытия (клоны на хосте). */
-  close(id: number): Promise<string>;
+  /** Строка - что осталось после закрытия (клоны на хосте); late - исход, пришедший после отказа по времени. */
+  close(id: number, late: (text: string) => void): Promise<string>;
 }
 
 /** Свой SessionManager: процесс с номером 0. */
@@ -66,4 +66,6 @@ export type Origin = { by: 'topic'; replyTo?: number } | { by: 'window' } | { by
 export interface Turn {
   origin: Origin;
   actions: number;
+  /** Об отказе по пределу в этом ходе человеку уже сказано. */
+  refused?: boolean;
 }

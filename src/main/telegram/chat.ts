@@ -1,7 +1,7 @@
 import { TelegramError, type TelegramPort, type TgMessage } from './api.ts';
 import { keyboard, type Key } from './buttons.ts';
 import type { Sender } from './sender.ts';
-import { escapeHtml, MAX_PARTS, MESSAGE_MAX, splitText, toHtml } from './text.ts';
+import { escapeHtml, MAX_PARTS, MESSAGE_MAX, splitPlain, splitText, toHtml } from './text.ts';
 
 export interface PostOptions {
   rows?: Key[][];
@@ -94,8 +94,8 @@ export class Chat {
   }
 
   /** Отправка очередью; отказ Telegram, который повтором не исправить, остаётся без сообщения. */
-  say(thread: number | undefined, body: Body, options: PostOptions = {}): Promise<number | undefined> {
-    return this.sender.send(() => this.post(thread, body, options)).catch(() => undefined);
+  say(thread: number | undefined, body: Body | (() => Body), options: PostOptions & { valid?: () => boolean } = {}): Promise<number | undefined> {
+    return this.sender.send(() => this.post(thread, typeof body === 'function' ? body() : body, options), { valid: options.valid }).catch(() => undefined);
   }
 
   dropButtons(message: number): void {
@@ -107,14 +107,14 @@ export class Chat {
   }
 
   /** Текст целиком: сообщениями подряд либо файлом. Отклоняется, если хоть одна часть не дошла. */
-  async full(thread: number | undefined, text: string, fileName: string, valid?: () => boolean, silent = false): Promise<void> {
-    const parts = splitText(text);
+  async full(thread: number | undefined, text: string, fileName: string, valid?: () => boolean, silent = false, as: 'markdown' | 'plain' = 'markdown'): Promise<void> {
+    const parts = as === 'plain' ? splitPlain(text) : splitText(text);
     if (parts.length > MAX_PARTS) {
       if (!(await this.sender.send(() => this.api.sendFile(this.id, thread, fileName, text), { valid }))) throw new Error('файл не отправлен');
       return;
     }
     for (const part of parts) {
-      const sent = await this.sender.send(() => this.post(thread, { markdown: part, exact: true }, { silent }), { valid });
+      const sent = await this.sender.send(() => this.post(thread, { [as]: part, exact: true }, { silent }), { valid });
       if (sent === undefined) throw new Error('текст не отправлен');
     }
   }

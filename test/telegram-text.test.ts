@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { TelegramError } from '../src/main/telegram/api';
-import { splitText, tailOf, toHtml } from '../src/main/telegram/text';
+import { splitPlain, splitText, tailOf, toHtml } from '../src/main/telegram/text';
 import { bound, settle } from './telegram-rig';
 
 describe('Markdown в разметку Telegram (FR-23009)', () => {
@@ -35,6 +35,15 @@ describe('разбиение (FR-23009)', () => {
     const parts = splitText(`${'`'.repeat(5000)}\n${'я'.repeat(9000)}`);
     assert.ok(parts.every((p) => p.length <= 4096));
     assert.equal(parts.join('').match(/я/g)?.length, 9000);
+  });
+
+  it('без разметки: знаки и пустые строки на месте, символ не рвётся', () => {
+    const text = `${'строка\n\n'.repeat(40)}\`\`\`sh скрытое\n${'😀'.repeat(200)}`;
+    const parts = splitPlain(text, 101);
+    assert.ok(parts.every((p) => p.length <= 101 && !/\uFFFD/.test(Buffer.from(p).toString())));
+    assert.equal(parts.join('').replace(/\n/g, ''), text.replace(/\n/g, ''));
+    assert.deepEqual(splitPlain('раз\n\nдва'), ['раз\n\nдва']);
+    assert.deepEqual(splitPlain(''), []);
   });
 
   it('конец ответа: целиком, если короткий; внутри блока кода разметка восстановлена', () => {

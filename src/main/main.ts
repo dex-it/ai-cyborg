@@ -519,6 +519,7 @@ const cyborg: CyborgService = new CyborgService({
   check: async (spec, signal) => {
     if (!cyborgProcess.mcp) return 'сервер инструментов Cyborg не запущен';
     await envReady();
+    if (signal.aborted) return 'запуск отменён';
     cyborgProcess.writeSettings();
     return checkSet(cyborgProcess.mcp, CYBORG_ID, cyborgProcess.settingsFile, spec, signal);
   },
@@ -528,8 +529,8 @@ const cyborg: CyborgService = new CyborgService({
     sync: (id) => sessions.sync(id),
     say: (id, text) => sessions.say(id, text),
     open: (project, repo, prompt) => handoffs.request({ project }, repo, prompt),
-    close: async (id) => {
-      if (sessions.remoteOf(id)) return remote.close(id, false);
+    close: async (id, late) => {
+      if (sessions.remoteOf(id)) return remote.close(id, false, undefined, true, late);
       await closeLocalTab(id);
       return '';
     },

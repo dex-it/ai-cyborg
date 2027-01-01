@@ -147,6 +147,20 @@ export function splitText(text: string, limit = MESSAGE_MAX): string[] {
   return parts;
 }
 
+/** Части текста без разметки: ни один знак, кроме перевода строки на стыке, не теряется. */
+export function splitPlain(text: string, limit = MESSAGE_MAX): string[] {
+  const parts: string[] = [];
+  while (text.length > limit) {
+    const newline = text.lastIndexOf('\n', limit);
+    let at = newline > limit / 2 ? newline : limit;
+    if (/[\uD800-\uDBFF]/.test(text[at - 1])) at--;
+    parts.push(text.slice(0, at));
+    text = text.slice(at === newline ? at + 1 : at);
+  }
+  if (text) parts.push(text);
+  return parts;
+}
+
 /** Конец ответа: не длиннее max, с начала слова; cut - начало отброшено. */
 export function tailOf(text: string, max = TAIL_MAX): { text: string; cut: boolean } {
   const clean = text.trim();

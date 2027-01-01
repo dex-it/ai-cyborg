@@ -1,14 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { actionText, type CyborgAction, type CyborgCard, type CyborgOutcome } from '../../shared/cyborg.ts';
+import { clip, visible } from '../clean-text.ts';
 import type { SessionInfo } from '../sessions.ts';
 import type { CyborgDeps, Origin, Turn } from './ports.ts';
-import type { CyborgStore } from './store.ts';
-import { carriesRemote, CLOSE_TOOL, describe, OPEN_TOOL, OVERVIEW_TOOL, readAnswer, READ_TOOL, reasonOf, SEND_TOOL, validateClose, validateOpen, validateSendTo } from './tools.ts';
+import { ATTENDED, type CyborgStore, type Unattended } from './store.ts';
+import { CLOSE_TOOL, describe, OPEN_TOOL, OVERVIEW_TOOL, readAnswer, READ_TOOL, reasonOf, SEND_TOOL, TURN_MAX, validateClose, validateOpen, validateSendTo } from './tools.ts';
 
-export const TURN_MAX = 10;
 export const STREAK_MAX = 30;
 export const CARD_TTL_MS = 10 * 60_000;
+const WHAT_MAX = 600;
+const LINE_MAX = 400;
+const PART_MAX = 60;
+const REFUSED_TEXT_MAX = 2000;
 export const STREAK_TEXT = `Остановилась: ${STREAK_MAX} действий без вашего ответа`;
 
 interface Result {
@@ -16,10 +20,12 @@ interface Result {
   outcome: CyborgOutcome;
 }
 
+type Run = (origin: Origin) => Promise<Result[] | Draft>;
+
 interface Card {
   view: CyborgCard;
   origin: Origin;
-  run(): Promise<Result[] | Draft>;
+  run: Run;
   timer: NodeJS.Timeout;
   settle?: (outcome: string) => void;
 }
@@ -32,15 +38,26 @@ interface Draft {
   no: string;
   text?: string;
   reason: string;
-  run(): Promise<Result[] | Draft>;
+  run: Run;
 }
+
+interface Refusal {
+  problem: string;
+  what: string;
+  reason: string;
+  text?: string;
+}
+
+/** Строка человеку: чужой текст не подделает вторую и не спрячет знак. */
+const line = (text: string, max = LINE_MAX): string => clip(visible(text.replace(/\s+/g, ' ').trim()), max);
 
 const isDraft = (v: Result[] | Draft): v is Draft => !Array.isArray(v);
 
 export const STATE_WORDS: Record<SessionInfo['state'], string> = { starting: 'запускается', working: 'работает', waiting: 'ждёт сообщения', asking: 'ждёт человека', exited: 'завершилась' };
 
 const busy = (tab: SessionInfo): boolean => tab.state === 'working' || tab.state === 'starting' || tab.state === 'asking';
-const dangerous = (tab: SessionInfo): boolean => busy(tab) || tab.queued > 0 || tab.link === 'offline';
+const dangers = (tab: SessionInfo): string[] => [busy(tab) ? 'busy' : '', tab.queued ? 'queued' : '', tab.link === 'offline' ? 'offline' : ''].filter(Boolean);
+const dangerous = (tab: SessionInfo): boolean => dangers(tab).length > 0;
 const names = (ids: number[]): string => ids.map((id) => `CC${id}`).join(', ');
 const originText = (origin: Origin): string => (origin.by === 'self' ? `сама${origin.tabs.length ? `, после события ${names(origin.tabs)}` : ''}` : 'по вашему сообщению');
 
@@ -48,7 +65,7 @@ const stateOf = (tab: SessionInfo): string => [tab.state === 'asking' && tab.rea
 
 const textOf = (value: unknown, key: string): string | undefined => {
   const text = (value as Record<string, unknown> | null)?.[key];
-  return typeof text === 'string' && text ? text : undefined;
+  return typeof text === 'string' && text ? clip(text, REFUSED_TEXT_MAX) : undefined;
 };
 
 export interface ActionHost {
@@ -60,10 +77,6 @@ export interface ActionHost {
 
 /** Действия сессии Cyborg: пределы, карточки, исполнение и строки человеку. */
 export class CyborgActions {
-  private streak = 0;
-  private streakTold = false;
-  private remoteRead = false;
-  private closedOne = false;
   private readonly cards = new Map<string, Card>();
   private readonly closing = new Set<number>();
 
@@ -78,15 +91,21 @@ export class CyborgActions {
 
   /** Сообщение человека обнуляет всё, что копилось без него. */
   newSay(): void {
-    this.streak = 0;
-    this.streakTold = false;
-    this.remoteRead = false;
-    this.closedOne = false;
+    this.mark(ATTENDED);
+  }
+
+  private get since(): Unattended {
+    return this.host.store()?.state.since ?? ATTENDED;
+  }
+
+  private mark(change: Partial<Unattended>): void {
+    const since = { ...this.since, ...change };
+    if ((Object.keys(since) as (keyof Unattended)[]).some((key) => since[key] !== this.since[key])) this.host.store()?.update({ since });
   }
 
   /** 30 действий без человека: дальше ждут его. */
   get exhausted(): boolean {
-    return this.streak >= STREAK_MAX;
+    return this.since.streak >= STREAK_MAX;
   }
 
   get views(): CyborgCard[] {
@@ -105,23 +124,24 @@ export class CyborgActions {
   async call(turn: Turn, name: string, value: unknown): Promise<string> {
     if (name === OVERVIEW_TOOL) {
       const tabs = this.tabs();
-      this.remoteRead ||= tabs.some(carriesRemote);
+      // Каталог, задачу и запрос удалённой вкладки тоже называет её хост.
+      if (tabs.some((tab) => tab.host)) this.mark({ remote: true });
       return describe(this.deps.projects(), tabs, this.views.map((c) => c.title));
     }
     if (name === READ_TOOL) {
       const read = readAnswer(value, this.tabs());
       if (typeof read === 'string') throw new Error(read);
-      this.remoteRead ||= !!read.tab.host;
+      if (read.tab.host) this.mark({ remote: true });
       return read.text;
     }
-    if (name === OPEN_TOOL) return this.act(turn, 1, this.openDraft(value), this.remoteRead);
+    if (name === OPEN_TOOL) return this.act(turn, 1, this.openDraft(value), this.since.remote);
     if (name === SEND_TOOL) {
       const draft = this.sendDraft(value);
-      return this.act(turn, 1, draft, this.remoteRead && !draft.remote);
+      return this.act(turn, 1, draft, this.since.remote && !draft.remote);
     }
     if (name === CLOSE_TOOL) {
       const draft = this.closeDraft(value);
-      return this.act(turn, draft.tabs.length || 1, draft, draft.tabs.length > 1 || this.closedOne || draft.tabs.some(dangerous));
+      return this.act(turn, draft.tabs.length || 1, draft, draft.tabs.length > 1 || this.since.closed || draft.tabs.some(dangerous));
     }
     throw new Error(`инструмент ${name} недоступен этой сессии`);
   }
@@ -131,26 +151,27 @@ export class CyborgActions {
     return this.deps.tabs.all();
   }
 
-  /** Одно действие: предел, отказ, карточка либо исполнение; строка человеку - в любом исходе. */
-  private async act(turn: Turn, count: number, draft: (Draft & { problem?: undefined }) | { problem: string; what: string; reason: string; text?: string }, ask: boolean): Promise<string> {
+  /** Одно действие: предел, отказ, карточка либо исполнение; отказ тоже идёт в счёт, иначе он вытеснил бы журнал. */
+  private async act(turn: Turn, count: number, draft: (Draft & { problem?: undefined }) | Refusal, ask: boolean): Promise<string> {
     const { origin } = turn;
-    if (draft.problem !== undefined) {
-      this.log(origin, draft, { what: `${draft.what} - отказ: ${draft.problem}`, outcome: 'failed' });
-      throw new Error(draft.problem);
-    }
     const limit = this.limit(turn, count);
     if (limit) {
-      this.log(origin, draft, { what: `${draft.what} - отказ: ${limit}`, outcome: 'failed' });
+      if (!this.exhausted && !turn.refused) this.log(origin, draft, { what: `${draft.what} - отказ: ${limit}`, outcome: 'failed' });
+      turn.refused = true;
       throw new Error(limit);
     }
     turn.actions += count;
-    this.streak += count;
+    this.mark({ streak: this.since.streak + count });
     try {
+      if (draft.problem !== undefined) {
+        this.log(origin, draft, { what: `${draft.what} - отказ: ${draft.problem}`, outcome: 'failed' });
+        throw new Error(draft.problem);
+      }
       if (ask) {
         this.askCard(origin, draft);
         return 'Ждёт подтверждения человека: Cyborg показал ему карточку и исполнит сам по нажатию. Вызов не повторяй.';
       }
-      const done = await draft.run();
+      const done = await draft.run(origin);
       if (isDraft(done)) {
         this.askCard(origin, done);
         return 'Состояние сменилось, пока шёл вызов: ждёт подтверждения человека, исполнит Cyborg.';
@@ -160,27 +181,24 @@ export class CyborgActions {
       if (failed.length) throw new Error(failed.map((r) => r.what).join('; '));
       return `${done.map((r) => r.what).join('; ')}. Человеку об этом сказано.`;
     } finally {
-      this.stopStreak();
+      if (this.exhausted) this.sayStopped();
     }
   }
 
   private limit(turn: Turn, count: number): string | null {
-    if (this.streak + count > STREAK_MAX) {
-      this.stopStreak(true);
-      return `предел ${STREAK_MAX} действий без сообщения человека: дождись его`;
-    }
+    const left = STREAK_MAX - this.since.streak;
+    if (left <= 0) return `предел ${STREAK_MAX} действий без сообщения человека: дождись его`;
+    if (count > left) return `предел ${STREAK_MAX} действий без сообщения человека: осталось ${left}`;
     return turn.actions + count > TURN_MAX ? `предел ${TURN_MAX} действий за ход: расскажи человеку, что осталось` : null;
   }
 
-  private stopStreak(now = this.streak >= STREAK_MAX): void {
-    if (!now || this.streakTold) return;
-    this.streakTold = true;
+  private sayStopped(): void {
     this.host.store()?.append({ at: this.now(), what: STREAK_TEXT, outcome: 'failed', origin: '' });
     this.say(STREAK_TEXT);
     this.host.changed();
   }
 
-  private openDraft(value: unknown): Draft | { problem: string; what: string; reason: string; text?: string } {
+  private openDraft(value: unknown): Draft | Refusal {
     const reason = reasonOf(value);
     const valid = validateOpen(value, this.deps.projects());
     if (typeof valid === 'string') return { problem: valid, what: 'Вкладка не открыта', reason, text: textOf(value, 'task') };
@@ -206,14 +224,14 @@ export class CyborgActions {
     };
   }
 
-  private sendDraft(value: unknown): (Draft & { remote: boolean }) | { problem: string; what: string; reason: string; text?: string; remote: boolean } {
+  private sendDraft(value: unknown): (Draft | Refusal) & { remote: boolean } {
     const reason = reasonOf(value);
     const valid = validateSendTo(value, this.tabs());
     const target = (value as { id?: unknown } | null)?.id;
     if (typeof valid === 'string') return { problem: valid, what: `Сообщение для CC${Number.isInteger(target) ? target : '?'} не отправлено`, reason, text: textOf(value, 'message'), remote: false };
     const { tab, message } = valid;
     return {
-      what: `Отправить сообщение вкладке ${this.titleOf(tab)}`,
+      what: `Отправить сообщение вкладке ${this.nameOf(tab)}`,
       lines: [`${this.titleOf(tab)}: ${stateOf(tab)}`],
       yes: 'Отправить',
       no: 'Не отправлять',
@@ -225,7 +243,7 @@ export class CyborgActions {
         if (typeof again === 'string') return [{ what: `Сообщение для CC${tab.id} не отправлено: ${again}`, outcome: 'failed' }];
         try {
           const sent = await this.deps.tabs.say(tab.id, `[Cyborg → CC${tab.id}] ${message}`);
-          return [{ what: `${sent === 'queued' ? 'В очередь' : 'Отправлено'} вкладке ${this.titleOf(tab)}`, outcome: 'done' }];
+          return [{ what: `${sent === 'queued' ? 'В очередь' : 'Отправлено'} вкладке ${this.nameOf(tab)}`, outcome: 'done' }];
         } catch (error) {
           return [{ what: `Сообщение для CC${tab.id} не отправлено: ${(error as Error).message}`, outcome: 'failed' }];
         }
@@ -233,14 +251,14 @@ export class CyborgActions {
     };
   }
 
-  private closeDraft(value: unknown): (Draft & { tabs: SessionInfo[] }) | { problem: string; what: string; reason: string; tabs: SessionInfo[] } {
+  private closeDraft(value: unknown): (Draft | Refusal) & { tabs: SessionInfo[] } {
     const valid = validateClose(value, this.tabs());
     if (typeof valid === 'string') return { problem: valid, what: 'Вкладки не закрыты', reason: reasonOf(value), tabs: [] };
     return this.closeOf(valid, reasonOf(value));
   }
 
   private closeOf(tabs: SessionInfo[], reason: string): Draft & { tabs: SessionInfo[] } {
-    const warned = new Set(tabs.filter(dangerous).map((t) => t.id));
+    const warned = new Map(tabs.map((t) => [t.id, dangers(t)]));
     return {
       what: `Закрыть ${tabs.length > 1 ? 'вкладки' : 'вкладку'} ${names(tabs.map((t) => t.id))}`,
       lines: tabs.map((t) => `${this.titleOf(t)}: ${stateOf(t)}${t.queued ? `, в очереди сообщений: ${t.queued}` : ''}${busy(t) ? ' - работа оборвётся' : ''}`),
@@ -248,24 +266,24 @@ export class CyborgActions {
       no: 'Оставить',
       reason,
       tabs,
-      run: async () => {
+      run: async (origin) => {
         const now = this.tabs();
         const present = tabs.map((t) => now.find((n) => n.id === t.id)).filter((t) => t !== undefined);
-        // О том, что работа оборвётся, человек ещё не знает.
-        if (present.some((t) => dangerous(t) && !warned.has(t.id))) return this.closeOf(present, reason);
-        this.closedOne = true;
+        // Чем грозит закрытие теперь, карточка ещё не говорила.
+        if (present.some((t) => dangers(t).some((d) => !warned.get(t.id)?.includes(d)))) return this.closeOf(present, reason);
+        this.mark({ closed: true });
         const gone = tabs.filter((t) => !present.some((p) => p.id === t.id)).map((t): Result => ({ what: `Вкладка CC${t.id} уже закрыта`, outcome: 'done' }));
-        return [...gone, ...(await Promise.all(present.map((t) => this.closeTab(t))))];
+        return [...gone, ...(await Promise.all(present.map((t) => this.closeTab(t, origin))))];
       },
     };
   }
 
-  private async closeTab(tab: SessionInfo): Promise<Result> {
-    const title = this.titleOf(tab);
+  private async closeTab(tab: SessionInfo, origin: Origin): Promise<Result> {
+    const title = this.nameOf(tab);
     this.closing.add(tab.id);
     this.host.closing(tab.id);
     try {
-      const left = await this.deps.tabs.close(tab.id);
+      const left = await this.deps.tabs.close(tab.id, (text) => this.log(origin, {}, { what: `Вкладка ${title}, поздний ответ хоста: ${text}`, outcome: 'done' }));
       return { what: `Закрыта вкладка ${title}${left ? `: ${left}` : ''}`, outcome: 'done' };
     } catch (error) {
       this.closing.delete(tab.id);
@@ -273,9 +291,14 @@ export class CyborgActions {
     }
   }
 
-  private titleOf(tab: SessionInfo): string {
+  private nameOf(tab: SessionInfo, task = tab.ref): string {
     const project = this.deps.projects().find((p) => p.id === tab.project)?.name;
-    return [`CC${tab.id}`, project, tab.ref ?? tab.summary ?? path.basename(tab.dirs[0] ?? ''), tab.host].filter(Boolean).join(' · ');
+    return [`CC${tab.id}`, project, task ?? path.basename(tab.dirs[0] ?? ''), tab.host].map((part) => line(part ?? '', PART_MAX)).filter(Boolean).join(' · ');
+  }
+
+  /** С задачей словами вкладки: только для строк карточки, в строку действия текст вкладки не идёт. */
+  private titleOf(tab: SessionInfo): string {
+    return this.nameOf(tab, tab.ref ?? tab.summary);
   }
 
   // --- Карточки
@@ -284,10 +307,10 @@ export class CyborgActions {
     const id = randomUUID();
     const view: CyborgCard = {
       id,
-      title: `${draft.what}?`,
-      lines: draft.lines,
-      ...(origin.by === 'self' && draft.reason ? { reason: draft.reason } : {}),
-      ...(draft.text ? { text: draft.text } : {}),
+      title: `${line(draft.what)}?`,
+      lines: draft.lines.map((l) => line(l)),
+      ...(origin.by === 'self' && draft.reason ? { reason: line(draft.reason) } : {}),
+      ...(draft.text ? { text: visible(draft.text) } : {}),
       yes: draft.yes,
       no: draft.no,
       until: this.now() + CARD_TTL_MS,
@@ -334,7 +357,7 @@ export class CyborgActions {
     const what = card.view.title.slice(0, -1);
     if (!yes) this.log(card.origin, about, { what: `${what} - вы отказали`, outcome: 'declined' });
     else
-      void card.run().then(
+      void card.run(card.origin).then(
         (done) => {
           if (isDraft(done)) this.askCard(card.origin, done);
           else for (const result of done) this.log(card.origin, about, result);
@@ -350,11 +373,11 @@ export class CyborgActions {
   private log(origin: Origin, { reason, text }: { reason?: string; text?: string }, { what, outcome }: Result): void {
     const action: CyborgAction = {
       at: this.now(),
-      what,
+      what: line(what, WHAT_MAX),
       outcome,
       origin: originText(origin),
-      ...(origin.by === 'self' && reason ? { reason } : {}),
-      ...(text ? { text } : {}),
+      ...(origin.by === 'self' && reason ? { reason: line(reason) } : {}),
+      ...(text ? { text: visible(text) } : {}),
     };
     this.host.store()?.append(action);
     const topic = this.deps.topic();

@@ -709,14 +709,14 @@ export class RemoteSessions implements RemoteToolsPort {
     return REPORT_ACCEPTED;
   }
 
-  /** Завершение по правилам close_agent; tab - снять вкладку (инструмент), а не крестик, который её уже снял; caller - сессия, вызвавшая инструмент. */
-  async close(id: number, keep: boolean, caller?: number, tab = true): Promise<string> {
+  /** Завершение по правилам close_agent; tab - снять вкладку (инструмент), а не крестик, который её уже снял; caller - сессия, вызвавшая инструмент; late - исход, пришедший после отказа по времени. */
+  async close(id: number, keep: boolean, caller?: number, tab = true, late?: (text: string) => void): Promise<string> {
     const entry = this.byId.get(id);
     if (!entry) throw new Error(`сессия ${id} не найдена`);
-    return (await this.shut(entry, keep, tab, caller)).text;
+    return (await this.shut(entry, keep, tab, caller, late)).text;
   }
 
-  private async shut(entry: Entry, keep: boolean, tab: boolean, caller?: number): Promise<{ text: string; kept: boolean }> {
+  private async shut(entry: Entry, keep: boolean, tab: boolean, caller?: number, onLate?: (text: string) => void): Promise<{ text: string; kept: boolean }> {
     const link = this.link(entry.host);
     if (link.state !== 'online') throw new Error(`нет связи с ${entry.host}`);
     entry.closing = true;
@@ -735,6 +735,7 @@ export class RemoteSessions implements RemoteToolsPort {
         reply.then(
           (msg) => {
             const late = this.settle(entry, keep, tab, msg);
+            if (late) onLate?.(late.text);
             if (!late?.kept) return;
             for (const to of new Set([caller, entry.spawnedBy])) if (to !== undefined) this.deps.sessions.enqueue(to, late.text);
           },

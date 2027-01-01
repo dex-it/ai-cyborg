@@ -9,7 +9,7 @@ date: 2026-10-26
 Уровень выводится из текста: `автотест` - названы файлы `*.test.ts`; `smoke` - назван `scripts/smoke.mjs`; `ручная` - замер у владельца
 (`npm run measure`); `осмотр и демонстрация` - ничего из перечисленного. Уровни складываются: `автотест + smoke`.
 
-Требований: 307; с автотестом - 236, из них со smoke - 51; только smoke - 11; ручная - 2; только осмотр и демонстрация - 58.
+Требований: 307; с автотестом - 236, из них со smoke - 52; только smoke - 11; ручная - 2; только осмотр и демонстрация - 58.
 
 | Требование | Название | Фича | Уровень | Файлы |
 |---|---|---|---|---|
@@ -317,6 +317,6 @@ date: 2026-10-26
 | FR-24005 | Работающую или ждущую ответа вкладку сессия Cyborg закрывает только с подтверждения человека | 24-cyborg-session | автотест | `test/cyborg-service.test.ts`, `test/telegram-general.test.ts` |
 | FR-24006 | О каждом действии человеку сообщает сам Cyborg | 24-cyborg-session | автотест | `test/cyborg-service.test.ts`, `test/telegram-general.test.ts` |
 | FR-24007 | Общая тема бота - разговор с сессией Cyborg | 24-cyborg-session | автотест | `test/telegram-general.test.ts`, `test/cyborg-service.test.ts` |
-| FR-24008 | Сессия Cyborg открывается отдельным окном с терминалом | 24-cyborg-session | автотест | `test/cyborg-service.test.ts`, `test/cyborg-launch.test.ts` |
+| FR-24008 | Сессия Cyborg открывается отдельным окном с терминалом | 24-cyborg-session | автотест + smoke | `scripts/smoke.mjs`, `test/cyborg-launch.test.ts` |
 | FR-24009 | Сессия Cyborg запускается по нужде и продолжает разговор | 24-cyborg-session | автотест | `test/cyborg-service.test.ts` |
-| FR-24010 | Обычные сессии прав сессии Cyborg не получают | 24-cyborg-session | автотест | `test/cyborg-launch.test.ts` |
+| FR-24010 | Обычные сессии прав сессии Cyborg не получают | 24-cyborg-session | автотест | `test/cyborg-service.test.ts`, `test/session-tools.test.ts`, `test/cyborg-launch.test.ts` |
