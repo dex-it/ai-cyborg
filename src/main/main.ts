@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, Notification, safeStorage, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, Notification, powerMonitor, safeStorage, session, shell } from 'electron';
 import { AllowedPaths, createPathHandlers } from './allowed-paths';
 import { ButtonsService } from './buttons-service';
 import { ActionApprovals } from './action-approvals';
@@ -65,6 +65,9 @@ import { validateSearchRequest } from './search-args';
 import { RemoteSessions } from './remote/remote-sessions';
 import { MicBridge } from './remote/mic-bridge';
 import { systemSsh } from './remote/ssh';
+import { isAlive } from './pid';
+import type { Fetch } from './telegram/api';
+import { TelegramService } from './telegram/service';
 import { createTaskHandlers, TaskDetailsService } from './task-details';
 import {
   createCliRunner,
@@ -106,11 +109,13 @@ import {
 
 let win: BrowserWindow | null = null;
 let onSessionExit: ((id: number) => void) | null = null;
+let onSessionEvent: ((channel: string, payload: unknown) => void) | null = null;
 // Последний cwd сессии по хукам: полоса завершённой сессии работает в нём (цель п.7.9).
 const lastCwd = new Map<number, string>();
 const sessions = new SessionManager(app.getPath('userData'), (channel, payload) => {
   if (channel === 'session:exit') onSessionExit?.((payload as { id: number }).id);
   if (channel === 'session:cwd') lastCwd.set((payload as { id: number }).id, (payload as { cwd: string }).cwd);
+  onSessionEvent?.(channel, payload);
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 });
 const managedEnv = new ManagedEnv({
@@ -196,11 +201,12 @@ const passportPort: PassportToolsPort = {
 const sideQuestions = new SideQuestions();
 const mcpServer = new McpServer(createSessionTools(sessionsPort, handoffs, closeSession, undefined, remoteTools, buttonsPort, passportPort), app.getVersion(), sideQuestions);
 // На Linux без связки ключей safeStorage шифрует постоянным ключом: такое хранение токен на диск не пускает.
-const claudeToken = new ClaudeTokenStore(path.join(app.getPath('userData'), 'remote-claude-token.bin'), {
-  available: () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
-  encrypt: (text) => safeStorage.encryptString(text),
-  decrypt: (data) => safeStorage.decryptString(data),
-});
+const secretCrypt = {
+  available: (): boolean => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+  encrypt: (text: string): Buffer => safeStorage.encryptString(text),
+  decrypt: (data: Buffer): string => safeStorage.decryptString(data),
+};
+const claudeToken = new ClaudeTokenStore(path.join(app.getPath('userData'), 'remote-claude-token.bin'), secretCrypt);
 const MIC_START_TIMEOUT_MS = 30_000;
 const micStarts = new Map<number, (refusal: string | null) => void>();
 const sendToWindow = (channel: string, payload: unknown): void => {
@@ -233,6 +239,7 @@ const remote = new RemoteSessions({
   mcp: mcpServer,
   originUrl: gitOriginUrl,
   emit: (channel, payload) => {
+    if (channel === 'session:report') onSessionEvent?.(channel, payload);
     if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
   },
   closeTab: closeSession,
@@ -471,6 +478,29 @@ registerActionChannels(ipcMain, {
   run: (req) => actionRunner.run(req),
   jobs,
 });
+
+const AWAY_AFTER_S = 180;
+/** Простой по данным системы: null - она о нём не сообщает. */
+function userAway(): boolean | null {
+  const idle = app.isReady() ? powerMonitor.getSystemIdleState(AWAY_AFTER_S) : 'unknown';
+  return idle === 'unknown' ? null : idle !== 'active';
+}
+const telegram = new TelegramService({
+  userData,
+  crypt: secretCrypt,
+  fetch: ((url, init) => net.fetch(url, init)) as Fetch,
+  ports: {
+    sessions,
+    projectName: (id) => projects.load().projects.find((p) => p.id === id)?.name ?? id,
+    remoteSid: (id) => remote.sidOf(id),
+    away: userAway,
+    isAlive,
+    bootedAt: () => Date.now() - os.uptime() * 1000,
+  },
+  workspace: () => (current.file ? { file: current.file, name: workspaceDisplayName(current.file) } : null),
+  onChange: () => sendToWindow('telegram:changed', telegram.view()),
+});
+onSessionEvent = (channel, payload) => telegram.sessionEvent(channel, payload);
 
 let quitting = false;
 app.on('before-quit', () => {
@@ -764,6 +794,13 @@ ipcMain.handle('remote:purge', (_event, projectId: unknown, host: unknown, sids:
   if (!project || typeof host !== 'string' || !Array.isArray(sids)) throw new Error('Некорректное удаление сессий');
   return remote.purge(project, host, sids as string[], force === true);
 });
+ipcMain.handle('telegram:view', () => telegram.view());
+ipcMain.handle('telegram:set-token', (_event, value: unknown) => telegram.setToken(value));
+ipcMain.handle('telegram:clear-token', () => telegram.clearToken());
+ipcMain.handle('telegram:enable', (_event, on: unknown) => telegram.setEnabled(on));
+ipcMain.handle('telegram:settings', (_event, value: unknown) => telegram.setSettings(value));
+ipcMain.handle('telegram:unbind', () => telegram.unbind());
+ipcMain.handle('telegram:new-code', () => telegram.newCode());
 ipcMain.handle('env:view', () => managedEnv.view());
 ipcMain.handle('env:save', (_event, defs: unknown) => (managedEnv.save(defs), managedEnv.view()));
 ipcMain.handle('env:select', (_event, name: unknown, candidate: unknown) => managedEnv.select(name, candidate));
@@ -1038,6 +1075,7 @@ function rebuildMenu(): void {
     editButtons: () => win?.webContents.send('menu:buttons'),
     editClaudeMd: () => win?.webContents.send('menu:claude-md'),
     hosts: () => win?.webContents.send('menu:hosts'),
+    telegram: () => win?.webContents.send('menu:telegram'),
     search: (mode) => win?.webContents.send('menu:search', mode),
     extensions: (tab) => win?.webContents.send('menu:extensions', tab),
     env: () => win?.webContents.send('menu:env'),
@@ -1078,6 +1116,7 @@ function openHere(input: string): OpenResult {
   if (old && !old.isDestroyed()) setImmediate(() => old.destroy());
   menuState.hasProject = false;
   rebuildMenu();
+  telegram.refresh();
   return { ok: true };
 }
 
@@ -1148,6 +1187,7 @@ async function replaceFromMenu(): Promise<void> {
     endSessions: () => {
       sessions.killAll();
       jobs.killAll();
+      telegram.pause();
       remote.closeLinks();
     },
     openHere,
@@ -1206,9 +1246,11 @@ const releaseHeldLock = (): void => {
   if (heldLock) releaseLock(heldLock);
 };
 app.on('will-quit', releaseHeldLock);
+app.on('will-quit', () => telegram.close());
 app.on('will-quit', removeOwnEnvFiles);
 // Фоновые команды не переживают Cyborg: группы снимаются при выходе, в том числе по SIGINT/SIGTERM (Electron ведёт их в will-quit).
 process.on('exit', releaseHeldLock);
+process.on('exit', () => telegram.close());
 bindJobsTeardown(
   (listener) => app.on('will-quit', listener),
   (listener) => process.on('exit', listener),
@@ -1227,8 +1269,10 @@ app.whenReady().then(() => {
   managedEnv.watch();
   void trackers.warmAuth();
   createWindow();
+  telegram.start();
 });
 app.on('window-all-closed', () => {
+  telegram.close();
   managedEnv.dispose();
   sessions.killAll();
   remote.closeLinks();

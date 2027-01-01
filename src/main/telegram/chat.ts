@@ -1,0 +1,115 @@
+import { TelegramError, type TelegramPort, type TgMessage } from './api.ts';
+import { keyboard, type Key } from './buttons.ts';
+import type { Sender } from './sender.ts';
+import { escapeHtml, MAX_PARTS, splitText, toHtml } from './text.ts';
+
+export interface PostOptions {
+  rows?: Key[][];
+  replyTo?: number;
+  silent?: boolean;
+}
+
+/** Текст сообщения: note - строка Cyborg, markdown - текст сессии, plain - текст без разметки. */
+export interface Body {
+  note?: string;
+  markdown?: string;
+  plain?: string;
+}
+
+const html = (body: Body): string => [body.note ? `<b>${escapeHtml(body.note)}</b>` : '', body.markdown ? toHtml(body.markdown) : '', body.plain ? escapeHtml(body.plain) : ''].filter(Boolean).join('\n\n');
+const plain = (body: Body): string => [body.note, body.markdown, body.plain].filter(Boolean).join('\n\n');
+
+const isBadRequest = (error: unknown, pattern: RegExp): boolean => error instanceof TelegramError && error.code === 400 && pattern.test(error.message);
+
+/** Тему удалили в Telegram. */
+export const isTopicGone = (error: unknown): boolean => isBadRequest(error, /thread not found|TOPIC_(?:DELETED|ID_INVALID|CLOSED)|topic.*(?:deleted|not found)/i);
+
+/** Ответ на сообщение человека, который меняется вместе с исходом. */
+export class StatusLine {
+  private message?: number;
+  private want: { body: Body; rows: Key[][] } = { body: {}, rows: [] };
+
+  constructor(
+    private readonly chat: Chat,
+    private readonly thread: number | undefined,
+    private readonly replyTo: number,
+  ) {}
+
+  set(body: Body, rows: Key[][] = []): Promise<unknown> {
+    this.want = { body, rows };
+    return this.chat.sender
+      .send(
+        async () => {
+          const want = this.want;
+          if (this.message === undefined) this.message = await this.chat.post(this.thread, want.body, { rows: want.rows, replyTo: this.replyTo, silent: true });
+          else await this.chat.edit(this.message, want.body, want.rows);
+        },
+        { key: `status:${this.replyTo}` },
+      )
+      .catch(() => undefined);
+  }
+}
+
+/** Чат привязанного человека. post и edit обращаются к Telegram сразу, остальное идёт очередью отправки. */
+export class Chat {
+  constructor(
+    readonly api: TelegramPort,
+    readonly sender: Sender,
+    readonly id: number,
+  ) {}
+
+  async post(thread: number | undefined, body: Body, options: PostOptions = {}): Promise<number> {
+    const params = {
+      chat_id: this.id,
+      ...(thread !== undefined ? { message_thread_id: thread } : {}),
+      link_preview_options: { is_disabled: true },
+      ...(options.rows?.length ? { reply_markup: keyboard(options.rows) } : {}),
+      ...(options.replyTo ? { reply_parameters: { message_id: options.replyTo, allow_sending_without_reply: true } } : {}),
+      ...(options.silent ? { disable_notification: true } : {}),
+    };
+    return (await this.formatted<TgMessage>('sendMessage', params, body)).message_id;
+  }
+
+  async edit(message: number, body: Body, rows: Key[][] = []): Promise<void> {
+    await this.formatted('editMessageText', { chat_id: this.id, message_id: message, link_preview_options: { is_disabled: true }, reply_markup: keyboard(rows) }, body).catch((error) => {
+      if (!isBadRequest(error, /not modified|not found|can't be edited/i)) throw error;
+    });
+  }
+
+  // Ошибка разметки не должна терять сообщение.
+  private async formatted<T>(method: string, params: Record<string, unknown>, body: Body): Promise<T> {
+    try {
+      return await this.api.call<T>(method, { ...params, text: html(body), parse_mode: 'HTML' });
+    } catch (error) {
+      if (!isBadRequest(error, /parse entities|too long|entity/i)) throw error;
+      return this.api.call<T>(method, { ...params, text: plain(body).slice(0, 4096) });
+    }
+  }
+
+  /** Отправка очередью; отказ Telegram, который повтором не исправить, остаётся без сообщения. */
+  say(thread: number | undefined, body: Body, options: PostOptions = {}): Promise<number | undefined> {
+    return this.sender.send(() => this.post(thread, body, options)).catch(() => undefined);
+  }
+
+  dropButtons(message: number): void {
+    void this.sender.send(() => this.api.call('editMessageReplyMarkup', { chat_id: this.id, message_id: message, reply_markup: keyboard([]) })).catch(() => undefined);
+  }
+
+  answer(callback: string, text?: string): void {
+    void this.sender.send(() => this.api.call('answerCallbackQuery', { callback_query_id: callback, ...(text ? { text: text.slice(0, 200) } : {}) })).catch(() => undefined);
+  }
+
+  /** Текст целиком: сообщениями подряд либо файлом. Отклоняется, если хоть одна часть не дошла. */
+  async full(thread: number | undefined, text: string, fileName: string, rows: Key[][] = []): Promise<void> {
+    const parts = splitText(text);
+    if (parts.length > MAX_PARTS) {
+      if (!(await this.sender.send(() => this.api.sendFile(this.id, thread, fileName, text)))) throw new Error('файл не отправлен');
+      if (rows.length) await this.sender.send(() => this.post(thread, { note: 'Текст целиком - в файле выше' }, { rows }));
+      return;
+    }
+    for (const [i, part] of parts.entries()) {
+      const sent = await this.sender.send(() => this.post(thread, { markdown: part }, i === parts.length - 1 ? { rows } : {}));
+      if (sent === undefined) throw new Error('текст не отправлен');
+    }
+  }
+}

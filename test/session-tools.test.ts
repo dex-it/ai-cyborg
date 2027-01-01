@@ -23,7 +23,7 @@ import { modelArgs } from '../src/main/claude-args';
 
 const DIRS = ['/repo/a', '/repo/b'];
 
-const peer = (id: number, state: SessionInfo['state'], extra: Partial<SessionInfo> = {}): SessionInfo => ({ id, dirs: DIRS, cwd: '/repo/a', state, queued: 0, ...extra });
+const peer = (id: number, state: SessionInfo['state'], extra: Partial<SessionInfo> = {}): SessionInfo => ({ id, project: 'p', dirs: DIRS, cwd: '/repo/a', state, queued: 0, ...extra });
 
 describe('validateOpenSession', () => {
   it('принимает задание и каталог из перечня, края промпта обрезаны', () => {

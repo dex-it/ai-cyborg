@@ -6,6 +6,8 @@ import { createEventsFile, prepareEventsDir } from './events-store.ts';
 import { claudeArgs, LOGIN_GATE, MCP_CHILD_PROMPT, MCP_SESSION_PROMPT, modelArgs, PRELAUNCH_GATE, SESSION_PROMPT, type ModelChoice } from './claude-args.ts';
 import { childEnvNow, envStampNow, loginShell, staleNames, type EnvStamp } from './child-env.ts';
 import { cleanMessage } from './clean-text.ts';
+import { DraftTracker } from './draft.ts';
+import { ACCEPT_POLL_MS, ACCEPT_TIMEOUT_MS, fileSize, HUMAN_QUEUE_TTL_MS, queuedInJournal, sameText, type HumanMessage, type HumanState, type Outgoing } from './human-message.ts';
 import { parseSuggestions } from './suggestions.ts';
 import { childExitText, REPORT_ACCEPTED, REPORTED_ERROR, reportNote, reportText } from './report-text.ts';
 import { clipPrompt, hookSettings, isToolEnd, isToolEvent, notePrompt, track, waitingReason, type SessionContext, type SessionEvent, type SessionState } from './session-state.ts';
@@ -77,13 +79,18 @@ interface Session {
   context: SessionContext;
   /** Задача, объявленная самой сессией через set_task. */
   declared?: { ref?: string; summary: string };
-  /** Сообщения других сессий, ждущие, когда сессия примет ввод: Enter, пока идёт вызов инструмента, мог бы попасть в его запрос разрешения. */
-  outbox: string[];
+  /** Сообщения, ждущие, когда сессия примет ввод: Enter, пока идёт вызов инструмента, мог бы попасть в его запрос разрешения. */
+  outbox: Outgoing[];
   outboxTimer?: NodeJS.Timeout;
   lastEventAt: number;
   delivering?: boolean;
   /** Сообщение вставлено, а Enter ждёт конца вызова инструмента, начатого между вставкой и Enter. */
   submitPending?: boolean;
+  /** Текст человека вставлен в ввод сессии, но ещё не отправлен либо приём не подтверждён. */
+  handing?: HumanHanding;
+  draft: DraftTracker;
+  /** Журнал разговора Claude Code из событий; у удалённой сессии - путь на хосте. */
+  transcript?: string;
   /** Вызовы инструментов от PreToolUse до Post*: tool_use_id -> agent_id ('' - главная модель). */
   inFlight: Map<string, string>;
   /** Открыта другой сессией (open_session, spawn_agent); у локальной разговоры уходят в onChild. */
@@ -103,8 +110,18 @@ interface Session {
   envStamp?: EnvStamp;
 }
 
+interface HumanHanding {
+  text: string;
+  message: HumanMessage;
+  /** Конец журнала разговора перед вставкой. */
+  journalAt: number;
+  poll?: NodeJS.Timeout;
+}
+
 export interface SessionInfo {
   id: number;
+  /** id проекта воркспейса. */
+  project: string;
   dirs: string[];
   cwd: string;
   state: SessionState;
@@ -191,6 +208,27 @@ function noteCall(inFlight: Map<string, string>, event: SessionEvent): void {
   }
 }
 
+function infoOf({ id, project, dirs, cwd, state, reason, lastAnswer, outbox, submitPending, remote, parent, exitCode, context, declared }: Session): SessionInfo {
+  return {
+    id,
+    project,
+    dirs,
+    cwd,
+    state,
+    reason,
+    lastAnswer,
+    queued: outbox.length + (submitPending ? 1 : 0),
+    ...(remote ? { host: remote.host, ...(remote.online ? {} : { link: 'offline' as const }) } : {}),
+    ...(parent !== undefined ? { parent } : {}),
+    ...(exitCode !== undefined ? { exitCode } : {}),
+    ...(declared?.ref ? { ref: declared.ref } : {}),
+    ...(declared ? { summary: declared.summary } : {}),
+    ...(context.title ? { title: context.title } : {}),
+    ...(context.first ? { task: context.first } : {}),
+    ...(context.last ? { lastPrompt: context.last } : {}),
+  };
+}
+
 export class SessionManager {
   private readonly sessions = new Map<number, Session>();
   private nextId = 1;
@@ -209,6 +247,8 @@ export class SessionManager {
   /** dist/agentd.js: им хук MessageDisplay прячет комментарий кнопок; нет файла - комментарий виден. */
   agentd: string | null = null;
   outboxDelayMs = 2000;
+  humanQueueTtlMs = HUMAN_QUEUE_TTL_MS;
+  acceptTimeoutMs = ACCEPT_TIMEOUT_MS;
   /** Номер разговора дочерней сессии: приходит с первым событием хука и после /clear. */
   onChild: ((sid: string) => void) | null = null;
 
@@ -288,6 +328,7 @@ export class SessionManager {
       dirs: [cwd, ...addDirs],
       state: 'starting',
       outbox: [],
+      draft: new DraftTracker(),
       inFlight: new Map(),
       context: {},
       lastEventAt: Date.now(),
@@ -315,6 +356,7 @@ export class SessionManager {
 
   // Вкладка вышедшей сессии остаётся: открывшая должна её видеть и закрыть, а не счесть пропавшей.
   private exited(session: Session, exitCode: number): void {
+    this.dropHuman(session, session.released ? 'вкладка закрыта' : 'сессия завершилась');
     if (session.released) this.sessions.delete(session.id);
     else {
       Object.assign(session, { state: 'exited', exitCode, term: EXITED_TERM, outbox: [], submitPending: false, delivering: false, reason: undefined });
@@ -410,25 +452,123 @@ export class SessionManager {
   peers(id: number): SessionInfo[] | null {
     const own = this.sessions.get(id);
     if (!own || own.state === 'exited') return null;
-    return [...this.sessions.values()]
-      .filter((s) => s.project === own.project)
-      .map(({ id, dirs, cwd, state, reason, lastAnswer, outbox, submitPending, remote, parent, exitCode, context, declared }) => ({
-        id,
-        dirs,
-        cwd,
-        state,
-        reason,
-        lastAnswer,
-        queued: outbox.length + (submitPending ? 1 : 0),
-        ...(remote ? { host: remote.host, ...(remote.online ? {} : { link: 'offline' as const }) } : {}),
-        ...(parent !== undefined ? { parent } : {}),
-        ...(exitCode !== undefined ? { exitCode } : {}),
-        ...(declared?.ref ? { ref: declared.ref } : {}),
-        ...(declared ? { summary: declared.summary } : {}),
-        ...(context.title ? { title: context.title } : {}),
-        ...(context.first ? { task: context.first } : {}),
-        ...(context.last ? { lastPrompt: context.last } : {}),
-      }));
+    return [...this.sessions.values()].filter((s) => s.project === own.project).map(infoOf);
+  }
+
+  /** Вкладки всех проектов воркспейса: их видят бот и сессия Cyborg, а не сессии проектов. */
+  all(): SessionInfo[] {
+    return [...this.sessions.values()].map(infoOf);
+  }
+
+  info(id: number): SessionInfo | null {
+    const session = this.sessions.get(id);
+    return session ? infoOf(session) : null;
+  }
+
+  /** Текст самого человека, пришедший не из окна: правила записи - как у say, исход сообщается по каждому тексту. */
+  sayHuman(id: number, text: string, message: HumanMessage): void {
+    const session = this.sessions.get(id);
+    const settle = (state: HumanState): void => message.onState(state);
+    if (!session) return settle({ kind: 'failed', reason: 'вкладка закрыта' });
+    if (!session.remote) this.readEvents(session);
+    if (session.state === 'exited') return settle({ kind: 'failed', reason: 'сессия завершилась' });
+    if (session.state === 'starting') return settle({ kind: 'failed', reason: 'сессия ещё запускается' });
+    if (session.state === 'asking') return settle({ kind: 'failed', reason: `сессия ждёт человека: ${(session.reason ?? '').toLowerCase()}` });
+    if (session.draft.dirty && !message.force) return settle({ kind: 'draft' });
+    const quiet = !session.remote || Date.now() - session.lastEventAt >= this.outboxDelayMs;
+    if (acceptsInput(session) && quiet && !session.outbox.length && !session.delivering) {
+      void this.deliverHuman(session, { text, human: message });
+      return;
+    }
+    session.outbox.push({ text, human: message });
+    this.watchQueued(session, message);
+    settle({ kind: 'queued' });
+    this.scheduleOutbox(session);
+  }
+
+  /** Отозвать текст человека из очереди; false - он уже ушёл в ввод сессии. */
+  recallHuman(id: number, message: HumanMessage): boolean {
+    const session = this.sessions.get(id);
+    const at = session?.outbox.findIndex((item) => item.human === message) ?? -1;
+    if (!session || at < 0) return false;
+    session.outbox.splice(at, 1);
+    clearTimeout(message.timer);
+    return true;
+  }
+
+  private watchQueued(session: Session, message: HumanMessage): void {
+    clearTimeout(message.timer);
+    message.timer = setTimeout(() => {
+      if (this.recallHuman(session.id, message)) message.onState({ kind: 'ask', reason: 'сообщение ждало в очереди больше 30 минут' });
+    }, this.humanQueueTtlMs);
+    message.timer.unref?.();
+  }
+
+  // Ответ модели на новый вопрос мог бы сменить смысл ждущего текста: решает человек.
+  private askQueued(session: Session, reason: string): void {
+    const waiting = session.outbox.filter((item) => item.human);
+    if (!waiting.length) return;
+    session.outbox = session.outbox.filter((item) => !item.human);
+    for (const { human } of waiting) {
+      clearTimeout(human?.timer);
+      human?.onState({ kind: 'ask', reason });
+    }
+  }
+
+  private dropHuman(session: Session, reason: string): void {
+    this.settleHanding(session, { kind: 'failed', reason });
+    const waiting = session.outbox.filter((item) => item.human);
+    session.outbox = session.outbox.filter((item) => !item.human);
+    for (const { human } of waiting) {
+      clearTimeout(human?.timer);
+      human?.onState({ kind: 'failed', reason });
+    }
+  }
+
+  private settleHanding(session: Session, state: HumanState): void {
+    const handing = session.handing;
+    if (!handing) return;
+    clearTimeout(handing.poll);
+    session.handing = undefined;
+    handing.message.onState(state);
+  }
+
+  private async deliverHuman(session: Session, item: Required<Pick<Outgoing, 'text' | 'human'>>): Promise<void> {
+    clearTimeout(item.human.timer);
+    if (session.draft.dirty && !item.human.force) {
+      item.human.onState({ kind: 'draft' });
+      this.scheduleOutbox(session);
+      return;
+    }
+    // Прежний текст ещё без подтверждения: два ожидания сразу не различить.
+    if (session.handing) this.settleHanding(session, { kind: 'unconfirmed' });
+    session.handing = { text: cleanMessage(item.text), message: item.human, journalAt: fileSize(session.remote ? undefined : session.transcript) };
+    try {
+      const result = await this.deliver(session, item);
+      if (result === 'queued' && !session.submitPending) {
+        // Вызов инструмента начался до вставки: текст вернулся в очередь.
+        session.handing = undefined;
+        this.watchQueued(session, item.human);
+      }
+      if (result === 'queued') item.human.onState({ kind: 'queued' });
+    } catch (error) {
+      this.settleHanding(session, { kind: 'failed', reason: (error as Error).message });
+    }
+  }
+
+  private awaitAccept(session: Session): void {
+    const handing = session.handing;
+    if (!handing) return;
+    const until = Date.now() + this.acceptTimeoutMs;
+    const check = (): void => {
+      if (session.handing !== handing) return;
+      if (!session.remote && queuedInJournal(session.transcript, handing.journalAt, handing.text, handing.message.force)) return this.settleHanding(session, { kind: 'sent' });
+      if (Date.now() >= until) return this.settleHanding(session, { kind: 'unconfirmed' });
+      handing.poll = setTimeout(check, ACCEPT_POLL_MS);
+      handing.poll.unref?.();
+    };
+    handing.poll = setTimeout(check, ACCEPT_POLL_MS);
+    handing.poll.unref?.();
   }
 
   /** Сообщение от другой сессии: принимающей ввод - сразу, иначе в очередь; на вопросе и при запуске - отказ. */
@@ -442,12 +582,12 @@ export class SessionManager {
     }
     const quiet = !session.remote || Date.now() - session.lastEventAt >= this.outboxDelayMs;
     if (!open || !quiet || session.outbox.length || session.delivering) {
-      session.outbox.push(text);
+      session.outbox.push({ text });
       this.scheduleOutbox(session);
       return 'queued';
     }
     const working = session.state === 'working' && !session.background;
-    const result = await this.deliver(session, text);
+    const result = await this.deliver(session, { text });
     return result === 'sent' && working ? 'sent-working' : result;
   }
 
@@ -465,17 +605,20 @@ export class SessionManager {
     return true;
   }
 
-  private async deliver(session: Session, text: string): Promise<'sent' | 'queued'> {
+  private async deliver(session: Session, item: Outgoing): Promise<'sent' | 'queued'> {
     session.delivering = true;
     try {
       // Вставкой: перевод строки в тексте TUI мог бы принять за Enter и отправить сообщение по кускам.
       // Чистка у записи: в очередь попадает и текст хоста, минуя validateSend.
-      if (!this.put(session, `\x1b[200~${cleanMessage(text)}\x1b[201~`)) {
-        session.outbox.unshift(text);
+      if (!this.put(session, `\x1b[200~${cleanMessage(item.text)}\x1b[201~`)) {
+        session.outbox.unshift(item);
         return 'queued';
       }
       await new Promise((resolve) => setTimeout(resolve, SUBMIT_DELAY_MS));
-      if (this.put(session, '\r')) return 'sent';
+      if (this.put(session, '\r')) {
+        if (item.human) this.awaitAccept(session);
+        return 'sent';
+      }
       if (session.remote) throw new Error(`сессия ${session.id} начала ход: текст вставлен в её ввод, Enter не отправлен`);
       session.submitPending = true;
       return 'queued';
@@ -490,6 +633,7 @@ export class SessionManager {
   private submit(session: Session): void {
     try {
       if (!this.put(session, '\r')) return;
+      this.awaitAccept(session);
     } catch {
       // Сессия завершилась: отправлять некуда.
     }
@@ -510,8 +654,9 @@ export class SessionManager {
     if (!session.outbox.length || session.delivering) return;
     session.outboxTimer = setTimeout(
       () => {
-        const text = session.outbox.shift();
-        if (text !== undefined) this.deliver(session, text).catch(() => {});
+        const item = session.outbox.shift();
+        if (item?.human) void this.deliverHuman(session, { text: item.text, human: item.human });
+        else if (item) this.deliver(session, item).catch(() => {});
       },
       session.remote ? Math.max(0, session.lastEventAt + this.outboxDelayMs - Date.now()) : 0,
     );
@@ -525,7 +670,11 @@ export class SessionManager {
   // завершиться между проверкой и вызовом, и ioctl на закрытом дескрипторе бросает, а исключение в обработчике канала - ошибка главного процесса.
   write(id: unknown, data: unknown): void {
     const args = validateInputArgs(id, data);
-    if (args) this.guarded(args.id, (t) => t.write(args.data));
+    if (!args) return;
+    const session = this.sessions.get(args.id);
+    // Клавиши на вопросе и запуске уходят в диалог, а не в поле ввода.
+    if (session && session.state !== 'asking' && session.state !== 'starting') session.draft.feed(args.data);
+    this.guarded(args.id, (t) => t.write(args.data));
   }
 
   resize(id: unknown, cols: unknown, rows: unknown): void {
@@ -617,6 +766,7 @@ export class SessionManager {
       dirs: options.dirs,
       state: 'starting',
       outbox: [],
+      draft: new DraftTracker(),
       inFlight: new Map(),
       context: {},
       lastEventAt: Date.now(),
@@ -629,14 +779,15 @@ export class SessionManager {
     if (this.sessions.get(id)?.remote) this.emit('session:data', { id, data });
   }
 
-  /** Конец удалённой сессии: вкладка получает session:exit, причина - необязательная строка. */
-  finish(id: number, exitCode: number, reason?: string): void {
+  /** Конец удалённой сессии: вкладка получает session:exit, причина - необязательная строка; closed - её закрыли, а не она упала. */
+  finish(id: number, exitCode: number, reason?: string, closed = false): void {
     const session = this.sessions.get(id);
     if (!session?.remote) return;
     clearTimeout(session.stopTimer);
     clearTimeout(session.outboxTimer);
+    this.dropHuman(session, 'сессия завершилась');
     this.sessions.delete(id);
-    this.emit('session:exit', { id, exitCode, ...(reason ? { reason } : {}) });
+    this.emit('session:exit', { id, exitCode, ...(reason ? { reason } : {}), ...(closed ? { closed } : {}) });
   }
 
   /** Убрать удалённую сессию без session:exit: вкладки интерфейс ещё не создал. */
@@ -674,6 +825,7 @@ export class SessionManager {
     if (!session || session.remote || session.parent === undefined) throw new Error('report_done есть только у сессии, открытой другой сессией');
     if (session.reported) throw new Error(REPORTED_ERROR);
     session.reported = true;
+    this.emit('session:report', { id, text: reportNote(report), full: report.summary });
     if (!this.enqueue(session.parent, reportText(id, undefined, report))) {
       this.emit('remote:report', { id, title: `CC${id}`, body: reportNote(report) });
     }
@@ -685,6 +837,7 @@ export class SessionManager {
     const session = this.sessions.get(id);
     if (!session || session.state === 'exited') throw new Error('сессия завершена');
     session.declared = task;
+    this.emit('session:task', { id });
   }
 
   remoteOf(id: number): RemoteMeta | null {
@@ -695,7 +848,7 @@ export class SessionManager {
   enqueue(id: number, text: string): boolean {
     const session = this.sessions.get(id);
     if (!session || session.state === 'exited') return false;
-    session.outbox.push(text);
+    session.outbox.push({ text });
     this.scheduleOutbox(session);
     return true;
   }
@@ -742,12 +895,19 @@ export class SessionManager {
     if (notify) this.emit('session:activity', { id: session.id, event: event.hook_event_name, tool: event.tool_name });
     session.lastEventAt = Date.now();
     if (event.session_id) session.claudeSid = event.session_id;
+    if (event.transcript_path && !event.agent_id) session.transcript = event.transcript_path;
+    if (event.hook_event_name === 'UserPromptSubmit') {
+      if (session.handing && sameText(event.prompt, session.handing.text, session.handing.message.force)) this.settleHanding(session, { kind: 'sent' });
+      // Пробуждение фоновой задачей поле ввода не очищает.
+      if (!event.prompt?.trimStart().startsWith('<')) session.draft.clear();
+    }
     if (session.parent !== undefined && !session.remote && event.session_id && event.session_id !== session.childSid) {
       session.childSid = event.session_id;
       this.onChild?.(event.session_id);
     }
     noteCall(session.inFlight, event);
     track(session, event);
+    if (session.state === 'asking') this.askQueued(session, `сессия ждёт человека: ${(session.reason ?? '').toLowerCase()}`);
     this.noteContext(session, event);
     this.scheduleOutbox(session);
     if (event.hook_event_name === 'Stop') {

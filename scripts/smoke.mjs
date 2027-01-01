@@ -962,6 +962,7 @@ async function main() {
   await firstRun();
   await historyBulk();
   await markdownEdit();
+  await telegram();
 }
 
 // Первый запуск с пустым userData: окно создания воркспейса, «Отмена», «Создать…» из меню, файл, «Недавние», замок, настройки в своей сессии.
@@ -1223,6 +1224,86 @@ async function markdownEdit() {
   assert.ok(!readFileSync(readme, 'utf8').includes('Брошено.'), 'отброшенная правка записана');
   log('Markdown: закрытие с несохранённой правкой спрашивает, отказ её отбрасывает');
   await terminate(started.proc, started.stderr);
+}
+
+// Окно «Telegram»: Bot API и хранилище секретов подменяются в главном процессе, в сеть проба не ходит.
+async function telegram() {
+  const token = '123456789:SMOKEsmokeSMOKEsmokeSMOKEsmokeSMOKE';
+  const data = join(base, 'userdata-telegram');
+  mkdirSync(data);
+  writeFileSync(join(data, 'projects.json'), JSON.stringify({ projects: [{ id: 't1', name: 'Tele', description: '', repos: [repo], trackers: { github: false, gitlab: false } }], lastProjectId: 't1' }));
+  const started = await launch(data);
+  extraApps.push(started.proc);
+  const mainEv = (await cdp(started.inspect)).ev;
+  const page = await waitFor('страница окна', async () => (await started.pages())[0]);
+  const { send, ev } = await cdp(page.webSocketDebuggerUrl);
+  await waitFor('проект Tele', async () => /Tele/.test(await text0(ev, '#project-select')));
+  await mainEv(`(() => {
+    const { net, safeStorage } = process.mainModule.require('electron');
+    const tg = (globalThis.__tg = { sent: [], updates: [], next: 1, thread: 40, wake: null });
+    safeStorage.isEncryptionAvailable = () => true;
+    safeStorage.getSelectedStorageBackend = () => 'gnome_libsecret';
+    safeStorage.encryptString = (text) => Buffer.from([...Buffer.from(text)].map((b) => b ^ 0x5a));
+    safeStorage.decryptString = (data) => Buffer.from([...data].map((b) => b ^ 0x5a)).toString();
+    const answer = async (method, body) => {
+      if (method === 'getMe') return { id: 5, is_bot: true, first_name: 'Smoke', username: 'smoke_bot', has_topics_enabled: true };
+      if (method === 'createForumTopic') return { message_thread_id: ++tg.thread, name: body.name };
+      if (method === 'sendMessage') return tg.sent.push(body), { message_id: 1000 + tg.sent.length };
+      if (method === 'editMessageText') return tg.sent.push(body), true;
+      if (method !== 'getUpdates') return true;
+      if (!tg.updates.some((u) => u.update_id >= body.offset) && body.timeout) await new Promise((r) => ((tg.wake = r), setTimeout(r, 2000)));
+      return tg.updates.filter((u) => u.update_id >= body.offset);
+    };
+    net.fetch = async (url, init) => {
+      const [, key, method] = /^https:\\/\\/api\\.telegram\\.org\\/bot([^/]+)\\/(\\w+)$/.exec(url);
+      const reply = key === '${token}' ? { ok: true, result: await answer(method, JSON.parse(init.body || '{}')) } : { ok: false, error_code: 401, description: 'Unauthorized' };
+      return { status: reply.ok ? 200 : 401, headers: { get: () => null }, text: async () => JSON.stringify(reply) };
+    };
+    tg.say = (text, thread) => {
+      const from = { id: 77, is_bot: false, first_name: 'Проба' };
+      tg.updates.push({ update_id: tg.next++, message: { message_id: tg.next, date: Math.floor(Date.now() / 1000), from, chat: { id: 77, type: 'private' }, text, ...(thread ? { message_thread_id: thread, is_topic_message: true } : {}) } });
+      tg.wake?.();
+    };
+    return 1;
+  })()`);
+  await clickMenu(mainEv, 'Telegram…');
+  await waitFor('окно «Telegram»', () => ev('document.querySelector("#telegram-dialog").open'));
+  assert.equal(await text0(ev, '#telegram-state'), 'не подключён');
+  const connect = async (value) => {
+    await ev(`document.querySelector('#telegram-token').value = ${JSON.stringify(value)}; document.querySelector('#telegram-connect').click()`);
+  };
+  await connect('123456789:WRONGwrongWRONGwrongWRONGwrongWRONG');
+  await waitFor('неверный токен назван', async () => /не признал токен/.test(await text0(ev, '#telegram-error')));
+  await connect(token);
+  const code = await waitFor('код привязки', () => text0(ev, '#telegram-code'));
+  assert.match(await text0(ev, '#telegram-state'), /Smoke \(@smoke_bot\): ждёт привязки/);
+  assert.equal(await ev('document.querySelector("#telegram-token").value'), '', 'токен остался в поле');
+  await mainEv(`globalThis.__tg.say(${JSON.stringify(code)})`);
+  await waitFor('человек привязан', async () => /Проба, идентификатор 77/.test(await text0(ev, '#telegram-owner')));
+  await ev('(() => { const e = document.querySelector("#telegram-when"); e.value = "always"; e.dispatchEvent(new Event("change")); })()');
+  log('Telegram: неверный токен назван, верный показывает бота, привязка по коду');
+
+  await ev('document.querySelector("#telegram-close").click()');
+  await ev('document.querySelector("#new-session").click()');
+  const terminal = () => ev('[...document.querySelectorAll(".xterm-rows")].find((e) => e.offsetParent)?.innerText ?? ""');
+  await waitFor('сессия готова', async () => /fake-claude ready/.test(await terminal()));
+  const type = async (line, seen) => {
+    await send('Input.insertText', { text: line });
+    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await waitFor(`сессия ответила ${seen}`, async () => (await terminal()).includes(seen));
+  };
+  await type('perm', 'asking permission');
+  const notice = await waitFor('сообщение о ждущей сессии', () => mainEv('globalThis.__tg.sent.find((m) => m.message_thread_id && /ответь в окне Cyborg/.test(m.text))'));
+  await type('suggest', 'suggested');
+  await mainEv(`globalThis.__tg.say('ответ из телефона', ${notice.message_thread_id})`);
+  await waitFor('текст из Telegram в терминале', async () => /ответ из телефона/.test(await terminal()));
+  log('Telegram: ожидание сессии пришло в её тему, текст из темы - в сессию');
+  await terminate(started.proc, started.stderr);
+  for (const file of readdirSync(data, { recursive: true, withFileTypes: true })) {
+    if (file.isFile()) assert.ok(!readFileSync(join(file.parentPath, file.name)).includes(token), `токен открытым текстом в ${file.name}`);
+  }
+  assert.ok(!existsSync(join(data, 'telegram-bot.lock')), 'замок бота остался после выхода');
 }
 
 const text0 = (ev, selector) => ev(`document.querySelector(${JSON.stringify(selector)})?.innerText ?? ''`);

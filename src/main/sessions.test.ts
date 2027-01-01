@@ -7,6 +7,7 @@ import path from 'node:path';
 import { LOGIN_GATE, MCP_SESSION_PROMPT, PRELAUNCH_GATE, SESSION_PROMPT } from './claude-args.ts';
 import { useManagedEnv, type EnvPort, type Overlay } from './child-env.ts';
 import { prepareEventsDir, createEventsFile } from './events-store.ts';
+import type { HumanMessage, HumanState } from './human-message.ts';
 import { SessionManager, SETTINGS_TTL_MS, SUBMIT_DELAY_MS, waitingReason } from './sessions.ts';
 import { DISPLAY_HOOK_COMMAND, HOOK_COMMAND, hookSettings } from './session-state.ts';
 
@@ -1050,4 +1051,107 @@ test('SessionManager.terminate: завершает процесс и возвр�
   assert.equal(manager.count(), 0);
   await manager.terminate(424242);
   await manager.terminate('x');
+});
+
+const human = (force = false): HumanMessage & { states: HumanState[] } => {
+  const states: HumanState[] = [];
+  return { force, states, onState: (state) => void states.push(state) };
+};
+const kinds = (m: { states: HumanState[] }): string[] => m.states.map((s) => s.kind);
+
+test('SessionManager.sayHuman: «sent» - только после события с этим текстом; чужой запрос приёмом не считается', async (t) => {
+  const { manager, id, writes, push, advance } = talkingManager(t, 0);
+  await push({ hook_event_name: 'SessionStart' });
+  const message = human();
+  manager.sayHuman(id, 'ответ\nв две строки', message);
+  await advance(SUBMIT_DELAY_MS + 50);
+  assert.deepEqual(writes, ['\x1b[200~ответ\nв две строки\x1b[201~', '\r']);
+  assert.deepEqual(kinds(message), []);
+  await push({ hook_event_name: 'UserPromptSubmit', prompt: 'другое' });
+  assert.deepEqual(kinds(message), []);
+  await push({ hook_event_name: 'UserPromptSubmit', prompt: 'ответ в две строки' });
+  assert.deepEqual(kinds(message), ['sent']);
+  await advance(manager.acceptTimeoutMs + 1000);
+  assert.deepEqual(kinds(message), ['sent']);
+});
+
+test('SessionManager.sayHuman: приёма нет за срок - unconfirmed; текст посреди хода подтверждает запись журнала', async (t) => {
+  const { manager, id, push, advance } = talkingManager(t, 0);
+  const journal = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-j-')), 'j.jsonl');
+  t.after(() => fs.rmSync(path.dirname(journal), { recursive: true, force: true }));
+  const enqueue = (content: string): void => fs.appendFileSync(journal, JSON.stringify({ type: 'queue-operation', operation: 'enqueue', content }) + '\n');
+  enqueue('первое');
+  await push({ hook_event_name: 'UserPromptSubmit', transcript_path: journal });
+  const first = human();
+  manager.sayHuman(id, 'первое', first);
+  await advance(SUBMIT_DELAY_MS + manager.acceptTimeoutMs + 1000);
+  assert.deepEqual(kinds(first), ['unconfirmed'], 'прежняя запись журнала не в счёт');
+  const second = human();
+  manager.sayHuman(id, 'второе', second);
+  await advance(SUBMIT_DELAY_MS + 50);
+  enqueue('второе');
+  await advance(1000);
+  assert.deepEqual(kinds(second), ['sent']);
+});
+
+test('SessionManager.sayHuman: отказы по состоянию и черновик терминала', async (t) => {
+  const { manager, id, writes, push, advance } = talkingManager(t, 0);
+  const starting = human();
+  manager.sayHuman(id, 'x', starting);
+  assert.match(JSON.stringify(starting.states), /запускается/);
+  await push({ hook_event_name: 'SessionStart' });
+  manager.write(id, 'начал писать');
+  const draft = human();
+  manager.sayHuman(id, 'x', draft);
+  assert.deepEqual(kinds(draft), ['draft']);
+  assert.deepEqual(writes, ['начал писать']);
+  const forced = human(true);
+  manager.sayHuman(id, 'хвост', forced);
+  await advance(SUBMIT_DELAY_MS + 50);
+  await push({ hook_event_name: 'UserPromptSubmit', prompt: 'начал писатьхвост' });
+  assert.deepEqual(kinds(forced), ['sent'], 'вместе с черновиком');
+  await push({ hook_event_name: 'Notification', notification_type: 'permission_prompt' });
+  const asking = human();
+  manager.sayHuman(id, 'x', asking);
+  assert.match(JSON.stringify(asking.states), /просит разрешение/);
+  const gone = human();
+  manager.sayHuman(id + 5, 'x', gone);
+  assert.match(JSON.stringify(gone.states), /вкладка закрыта/);
+});
+
+test('SessionManager.sayHuman: очередь - отзыв, срок, вопрос сессии и закрытие вкладки; каждое сообщение получает исход', async (t) => {
+  const { manager, id, writes, push, advance } = talkingManager(t, 0);
+  manager.humanQueueTtlMs = 5000;
+  await push({ hook_event_name: 'UserPromptSubmit' });
+  await push({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1' });
+  const [recalled, old, asked, closed] = [human(), human(), human(), human()];
+  manager.sayHuman(id, 'отозвать', recalled);
+  assert.deepEqual(kinds(recalled), ['queued']);
+  assert.equal(manager.recallHuman(id, recalled), true);
+  assert.equal(manager.recallHuman(id, recalled), false);
+  manager.sayHuman(id, 'старое', old);
+  await advance(5100);
+  assert.deepEqual(kinds(old), ['queued', 'ask']);
+  manager.sayHuman(id, 'до вопроса', asked);
+  await push({ hook_event_name: 'Notification', notification_type: 'permission_prompt' });
+  assert.deepEqual(kinds(asked), ['queued', 'ask']);
+  await push({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 't1' });
+  await push({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't2' });
+  manager.sayHuman(id, 'закрыть', closed);
+  manager.kill(id);
+  assert.deepEqual(kinds(closed), ['queued', 'failed']);
+  assert.deepEqual(writes, []);
+});
+
+test('SessionManager.sayHuman: из очереди уходит после вызова инструмента и подтверждается', async (t) => {
+  const { manager, id, writes, push, advance } = talkingManager(t, 0);
+  await push({ hook_event_name: 'UserPromptSubmit' });
+  await push({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1' });
+  const message = human();
+  manager.sayHuman(id, 'потом', message);
+  await push({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_use_id: 't1' });
+  await advance(SUBMIT_DELAY_MS + 50);
+  assert.deepEqual(writes, ['\x1b[200~потом\x1b[201~', '\r']);
+  await push({ hook_event_name: 'UserPromptSubmit', prompt: 'потом' });
+  assert.deepEqual(kinds(message), ['queued', 'sent']);
 });

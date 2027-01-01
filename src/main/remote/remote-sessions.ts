@@ -663,7 +663,7 @@ export class RemoteSessions implements RemoteToolsPort {
     }
     if (!entry.ghost) {
       this.deps.mcp.disconnect(entry.id);
-      this.deps.sessions.finish(entry.id, Number(msg.code), reason);
+      this.deps.sessions.finish(entry.id, Number(msg.code), reason, entry.closing === true);
     }
     if (entry.ghost) this.closeIfIdle(entry.host);
     const { kept } = hostCleanup({ kept: msg.kept });
@@ -692,6 +692,7 @@ export class RemoteSessions implements RemoteToolsPort {
   /** Итог - вызвавшей spawn_agent в очередь, а если её нет либо вкладку открыл человек - уведомлением. */
   private deliver(entry: Entry, report: ReportArgs): void {
     const text = reportText(entry.id, entry.host, report);
+    this.deps.emit('session:report', { id: entry.id, text: reportNote(report), full: report.summary });
     if (entry.spawnedBy !== undefined && this.deps.sessions.enqueue(entry.spawnedBy, text)) return;
     this.deps.emit('remote:report', { id: entry.id, host: entry.host, title: `CC${tag(entry)} · ${entry.host}`, body: reportNote(report) });
   }
@@ -794,6 +795,10 @@ export class RemoteSessions implements RemoteToolsPort {
   idOfSid(host: string, sid: string): number | null {
     const entry = this.bySid.get(sid);
     return entry && !entry.ghost && !entry.gone && entry.host === host ? entry.id : null;
+  }
+
+  sidOf(id: number): string | null {
+    return this.byId.get(id)?.sid ?? null;
   }
 
   isRemote(id: number): boolean {

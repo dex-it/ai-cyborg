@@ -7,6 +7,7 @@ export const PROJECT_PROPERTIES_MENU_ID = 'project-properties';
 export const BUTTONS_MENU_ID = 'buttons-edit';
 export const CLAUDE_MD_MENU_ID = 'claude-md-edit';
 export const HOSTS_MENU_ID = 'hosts';
+export const TELEGRAM_MENU_ID = 'telegram';
 export const ENV_MENU_ID = 'env-vars';
 export type SearchMode = 'files' | 'text' | 'changes';
 /** Пункты меню «Поиск» по режимам; доступны, пока выбран проект. */
@@ -41,6 +42,7 @@ export interface WorkspaceMenu {
   editClaudeMd(): void;
   env(): void;
   hosts(): void;
+  telegram(): void;
   search(mode: SearchMode): void;
   extensions(tab: ExtensionsTab): void;
   openUrl(url: string): void;
@@ -105,6 +107,7 @@ export function appMenuTemplate(
       { type: 'separator' },
       { id: ENV_MENU_ID, label: 'Окружение…', accelerator: 'CmdOrCtrl+Shift+E', click: () => workspace.env() },
       { id: HOSTS_MENU_ID, label: 'Хосты…', click: () => workspace.hosts() },
+      { id: TELEGRAM_MENU_ID, label: 'Telegram…', click: () => workspace.telegram() },
       ...(mac ? [] : [{ type: 'separator' } as MenuItemConstructorOptions, quitItem]),
     ],
   };

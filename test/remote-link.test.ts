@@ -493,7 +493,7 @@ describe('HostLink: обрыв связи и подхват', () => {
 
 describe('report_done, close_agent и лимиты', () => {
   const callerOf = (a: Side): number => a.sessions.adopt({ project: 'p', term: { write() {}, resize() {}, kill() {} }, dirs: ['/loc/a', '/loc/b'], cwd: '/loc/a', remote: { host: 'local', origin: 'human', keep: false, online: true } });
-  const outboxOf = (a: Side, id: number): string[] => (a.sessions as unknown as { sessions: Map<number, { outbox: string[] }> }).sessions.get(id)?.outbox ?? [];
+  const outboxOf = (a: Side, id: number): string[] => (a.sessions as unknown as { sessions: Map<number, { outbox: { text: string }[] }> }).sessions.get(id)?.outbox.map((m) => m.text) ?? [];
 
   const states = (a: Side): unknown[] => a.events.filter((e) => e.channel === 'remote:state').map((e) => e.payload);
 
@@ -808,7 +808,7 @@ describe('RemoteSessions: файловый канал, запасной путь
     await assert.rejects(closing, /не ответил за 30 с: если уборка оставит клоны, отказ с путём придёт отдельно/);
     assert.deepEqual(a.closedTabs, []);
     ssh.held.forEach((release) => release());
-    const outbox = (): string[] => (a.sessions as unknown as { sessions: Map<number, { outbox: string[] }> }).sessions.get(caller)?.outbox ?? [];
+    const outbox = (): string[] => (a.sessions as unknown as { sessions: Map<number, { outbox: { text: string }[] }> }).sessions.get(caller)?.outbox.map((m) => m.text) ?? [];
     await until(() => outbox().some((m) => /Уборка отказана - оставлены dev1:\S+\/work\/\S+\/a \(изменения в рабочем дереве\)/.test(m)));
     assert.deepEqual(a.closedTabs, [info.id]);
     assert.equal(a.alerts.filter((m) => /Уборка отказана/.test(m)).length, 1);
@@ -830,7 +830,7 @@ describe('RemoteSessions: файловый канал, запасной путь
     ssh.held.forEach((release) => release());
     await until(() => a.closedTabs.includes(info.id));
     assert.equal(a.alerts.filter((m) => /Уборка отказана - оставлены dev1:\S+\/work\/\S+\/a/.test(m)).length, 1);
-    assert.deepEqual((a.sessions as unknown as { sessions: Map<number, { outbox: string[] }> }).sessions.get(other)?.outbox ?? [], []);
+    assert.deepEqual((a.sessions as unknown as { sessions: Map<number, { outbox: { text: string }[] }> }).sessions.get(other)?.outbox.map((m) => m.text) ?? [], []);
   });
 
   it('поздний отказ уборки уходит и сессии, вызвавшей close_agent над вкладкой человека', async (t) => {
@@ -847,7 +847,7 @@ describe('RemoteSessions: файловый канал, запасной путь
     clock.fire(30_000);
     await assert.rejects(closing, /не ответил/);
     ssh.held.forEach((release) => release());
-    const outbox = (): string[] => (a.sessions as unknown as { sessions: Map<number, { outbox: string[] }> }).sessions.get(caller)?.outbox ?? [];
+    const outbox = (): string[] => (a.sessions as unknown as { sessions: Map<number, { outbox: { text: string }[] }> }).sessions.get(caller)?.outbox.map((m) => m.text) ?? [];
     await until(() => outbox().some((m) => /Уборка отказана - оставлены dev1:\S+\/work\/\S+\/a/.test(m)));
     assert.equal(outbox().length, 1);
   });
@@ -868,13 +868,13 @@ describe('RemoteSessions: файловый канал, запасной путь
     await until(() => a.closedTabs.includes(info.id));
     await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(a.alerts.filter((m) => /Уборка отказана/.test(m)).length, 0);
-    assert.deepEqual((a.sessions as unknown as { sessions: Map<number, { outbox: string[] }> }).sessions.get(caller)?.outbox ?? [], []);
+    assert.deepEqual((a.sessions as unknown as { sessions: Map<number, { outbox: { text: string }[] }> }).sessions.get(caller)?.outbox.map((m) => m.text) ?? [], []);
   });
 });
 
 describe('сон, «История» и пробуждение', () => {
   const callerOf = (a: Side): number => a.sessions.adopt({ project: 'p', term: { write() {}, resize() {}, kill() {} }, dirs: ['/loc/a', '/loc/b'], cwd: '/loc/a', remote: { host: 'local', origin: 'human', keep: false, online: true } });
-  const outboxOf = (a: Side, id: number): string[] => (a.sessions as unknown as { sessions: Map<number, { outbox: string[] }> }).sessions.get(id)?.outbox ?? [];
+  const outboxOf = (a: Side, id: number): string[] => (a.sessions as unknown as { sessions: Map<number, { outbox: { text: string }[] }> }).sessions.get(id)?.outbox.map((m) => m.text) ?? [];
   const evPosOf = (a: Side, id: number): number => (a.remote as unknown as { byId: Map<number, { evPos: number }> }).byId.get(id)?.evPos ?? 0;
 
   /** Сессия засыпает: хук приводит её в waiting, часы демона уходят за порог простоя. */

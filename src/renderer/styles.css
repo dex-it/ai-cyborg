@@ -2125,6 +2125,35 @@ label.disabled .hint {
   width: min(860px, 94vw);
 }
 
+.telegram-state {
+  font-weight: 600;
+}
+
+#telegram-bound {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-strong);
+}
+
+.telegram-check {
+  display: block;
+  margin-bottom: 12px;
+}
+
+.telegram-code {
+  display: block;
+  font: 600 24px/1.4 var(--font-mono);
+  letter-spacing: 0.15em;
+  user-select: text;
+}
+
+.telegram-settings {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 16px;
+}
+
 .hosts-tabs {
   display: flex;
   width: fit-content;

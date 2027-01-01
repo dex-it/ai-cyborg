@@ -16,6 +16,7 @@ import type { MrDetailsResult, MrFilter, MrListResult, MrRef, SessionStart } fro
 import type { ProjectsProblem, ProjectsState } from './projects';
 import type { PassportView } from '../shared/passport';
 import type { EnvView } from '../shared/env-vars';
+import type { TelegramSettings, TelegramView } from '../shared/telegram';
 import type { SideAnswer } from '../shared/side-question';
 import type { TaskDetailsResult } from './task-details';
 import type { ClaudeTokenStatus } from './remote/claude-token';
@@ -47,6 +48,13 @@ const api = {
   saveProjects: (state: ProjectsState): Promise<void> => ipcRenderer.invoke('projects:save', state),
   passportView: (projectId: string): Promise<PassportView> => ipcRenderer.invoke('passport:view', projectId),
   passportAct: (projectId: string, action: unknown): Promise<PassportView> => ipcRenderer.invoke('passport:act', projectId, action),
+  telegramView: (): Promise<TelegramView> => ipcRenderer.invoke('telegram:view'),
+  telegramSetToken: (token: string): Promise<TelegramView> => ipcRenderer.invoke('telegram:set-token', token),
+  telegramClearToken: (): Promise<TelegramView> => ipcRenderer.invoke('telegram:clear-token'),
+  telegramEnable: (on: boolean): Promise<TelegramView> => ipcRenderer.invoke('telegram:enable', on),
+  telegramSettings: (settings: TelegramSettings): Promise<TelegramView> => ipcRenderer.invoke('telegram:settings', settings),
+  telegramUnbind: (): Promise<TelegramView> => ipcRenderer.invoke('telegram:unbind'),
+  telegramNewCode: (): Promise<TelegramView> => ipcRenderer.invoke('telegram:new-code'),
   envView: (): Promise<EnvView> => ipcRenderer.invoke('env:view'),
   envSave: (defs: unknown): Promise<EnvView> => ipcRenderer.invoke('env:save', defs),
   envSelect: (name: string, candidate: string): Promise<{ ok: true } | { ok: false; reason: string }> => ipcRenderer.invoke('env:select', name, candidate),

@@ -1,0 +1,280 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { TestContext } from 'node:test';
+import type { HumanMessage, HumanState } from '../src/main/human-message';
+import type { SessionInfo } from '../src/main/sessions';
+import { TelegramError, type TelegramPort, type TgMessage, type TgUpdate } from '../src/main/telegram/api';
+import type { BotPorts } from '../src/main/telegram/ports';
+import { TelegramService } from '../src/main/telegram/service';
+import { until } from './helpers';
+
+export const OWNER = { id: 7001, is_bot: false, first_name: 'Аня', username: 'anya' };
+export const STRANGER = { id: 7002, is_bot: false, first_name: 'Аня', username: 'anya' };
+export const TOKEN = '123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+interface Sent {
+  id: number;
+  thread?: number;
+  text: string;
+  html: boolean;
+  rows: { text: string; callback_data?: string; url?: string }[][];
+}
+
+/** Bot API в памяти: темы, сообщения и очередь обновлений. */
+export class FakeTelegram {
+  me = { id: 500, is_bot: true, first_name: 'Cyborg', username: 'my_cyborg_bot', has_topics_enabled: false };
+  calls: { method: string; params: any }[] = [];
+  topics = new Map<number, string>();
+  messages = new Map<number, Sent>();
+  files: { thread?: number; name: string; content: string }[] = [];
+  answers: (string | undefined)[] = [];
+  clock = () => Date.now();
+  /** Ответ на вызов вместо обычного: бросает либо возвращает undefined. */
+  intercept: (method: string, params: any) => void = () => undefined;
+  private updates: TgUpdate[] = [];
+  private nextUpdate = 100;
+  private nextId = 1000;
+  private waiters: (() => void)[] = [];
+
+  port(): TelegramPort {
+    return {
+      call: (method, params = {}, options = {}) => this.call(method, params, options.signal) as Promise<any>,
+      sendFile: async (_chat, thread, name, content) => {
+        this.intercept('sendDocument', { message_thread_id: thread });
+        this.files.push({ thread, name, content });
+        return { message_id: this.nextId++ } as TgMessage;
+      },
+      now: () => this.clock(),
+    };
+  }
+
+  private async call(method: string, params: any, signal?: AbortSignal): Promise<unknown> {
+    await Promise.resolve();
+    if (method !== 'getUpdates') this.calls.push({ method, params });
+    this.intercept(method, params);
+    if (params.message_thread_id !== undefined && !this.topics.has(params.message_thread_id)) throw new TelegramError(400, 'Bad Request: message thread not found');
+    switch (method) {
+      case 'getMe':
+        return { ...this.me };
+      case 'setMySettings':
+        this.me.has_topics_enabled = true;
+        return true;
+      case 'getUpdates':
+        return this.poll(params, signal);
+      case 'createForumTopic': {
+        const thread = this.nextId++;
+        this.topics.set(thread, params.name);
+        return { message_thread_id: thread, name: params.name };
+      }
+      case 'editForumTopic':
+        this.topics.set(params.message_thread_id, params.name);
+        return true;
+      case 'deleteForumTopic':
+        this.topics.delete(params.message_thread_id);
+        return true;
+      case 'sendMessage': {
+        const id = this.nextId++;
+        this.messages.set(id, { id, thread: params.message_thread_id, text: params.text, html: params.parse_mode === 'HTML', rows: params.reply_markup?.inline_keyboard ?? [] });
+        return { message_id: id };
+      }
+      case 'editMessageText':
+      case 'editMessageReplyMarkup': {
+        const message = this.messages.get(params.message_id);
+        if (!message) throw new TelegramError(400, 'Bad Request: message to edit not found');
+        if (params.text !== undefined) message.text = params.text;
+        message.rows = params.reply_markup?.inline_keyboard ?? [];
+        return true;
+      }
+      case 'answerCallbackQuery':
+        this.answers.push(params.text);
+        return true;
+      default:
+        return true;
+    }
+  }
+
+  private async poll({ offset, timeout }: { offset: number; timeout: number }, signal?: AbortSignal): Promise<TgUpdate[]> {
+    this.updates = this.updates.filter((u) => u.update_id >= offset);
+    if (this.updates.length || !timeout) return this.updates;
+    await new Promise<void>((resolve) => {
+      this.waiters.push(resolve);
+      signal?.addEventListener('abort', () => resolve(), { once: true });
+    });
+    if (signal?.aborted) throw new TelegramError(0, 'запрос отменён');
+    return this.updates.filter((u) => u.update_id >= offset);
+  }
+
+  push(...updates: Omit<TgUpdate, 'update_id'>[]): void {
+    for (const update of updates) this.updates.push({ update_id: this.nextUpdate++, ...update });
+    for (const wake of this.waiters.splice(0)) wake();
+  }
+
+  /** Сообщение человека; ageS - сколько секунд назад написано. */
+  message(text: string | undefined, options: { thread?: number; from?: typeof OWNER; chat?: { id: number; type: string }; ageS?: number } = {}): Omit<TgUpdate, 'update_id'> {
+    const from = options.from ?? OWNER;
+    return {
+      message: {
+        message_id: this.nextId++,
+        date: Math.floor(this.clock() / 1000) - (options.ageS ?? 0),
+        from,
+        chat: options.chat ?? { id: from.id, type: 'private' },
+        ...(options.thread !== undefined ? { message_thread_id: options.thread, is_topic_message: true } : {}),
+        ...(text !== undefined ? { text } : {}),
+      },
+    };
+  }
+
+  press(label: string, from = OWNER): void {
+    const found = [...this.messages.values()].reverse().find((m) => m.rows.flat().some((k) => k.text === label));
+    const key = found?.rows.flat().find((k) => k.text === label);
+    if (!found || !key) throw new Error(`кнопки «${label}» нет`);
+    this.pressData(key.callback_data ?? '', found, from);
+  }
+
+  pressData(data: string, message: Sent, from = OWNER): void {
+    this.push({ callback_query: { id: `c${this.nextUpdate}`, from, data, message: { message_id: message.id, date: 0, chat: { id: from.id, type: 'private' }, ...(message.thread !== undefined ? { message_thread_id: message.thread } : {}) } } });
+  }
+
+  texts(thread?: number): string[] {
+    return [...this.messages.values()].filter((m) => m.thread === thread).map((m) => m.text);
+  }
+
+  all(): string {
+    return [...this.messages.values()].map((m) => m.text).join('\n---\n');
+  }
+
+  threadOf(part: string): number {
+    for (const [thread, name] of this.topics) if (name.includes(part)) return thread;
+    throw new Error(`темы «${part}» нет`);
+  }
+
+  labels(): string[] {
+    return [...this.messages.values()].flatMap((m) => m.rows.flat().map((k) => k.text));
+  }
+}
+
+export class FakeSessions {
+  list = new Map<number, SessionInfo>();
+  said: { id: number; text: string; message: HumanMessage }[] = [];
+  /** Исход сразу при отправке; null - решает тест. */
+  reply: HumanState | null = { kind: 'sent' };
+  recalled = true;
+
+  add(id: number, extra: Partial<SessionInfo> = {}): SessionInfo {
+    const info: SessionInfo = { id, project: 'p', dirs: ['/repo/api'], cwd: '/repo/api', state: 'waiting', queued: 0, ...extra };
+    this.list.set(id, info);
+    return info;
+  }
+  set(id: number, extra: Partial<SessionInfo>): void {
+    this.list.set(id, { ...(this.list.get(id) as SessionInfo), ...extra });
+  }
+  info = (id: number): SessionInfo | null => this.list.get(id) ?? null;
+  all = (): SessionInfo[] => [...this.list.values()];
+  sayHuman = (id: number, text: string, message: HumanMessage): void => {
+    this.said.push({ id, text, message });
+    if (this.reply) message.onState(this.reply);
+  };
+  recallHuman = (): boolean => this.recalled;
+}
+
+export const crypt = (available = true) => ({
+  available: () => available,
+  encrypt: (text: string) => Buffer.from(Buffer.from(text).map((b) => b ^ 0x5a)),
+  decrypt: (data: Buffer) => Buffer.from(data.map((b) => b ^ 0x5a)).toString(),
+});
+
+export interface Rig {
+  tg: FakeTelegram;
+  sessions: FakeSessions;
+  service: TelegramService;
+  userData: string;
+  ports: BotPorts & { awayNow: boolean | null };
+  changes: () => number;
+  event(channel: string, payload: unknown): void;
+  /** Закрыть и запустить заново: тот же каталог данных. */
+  restart(pid?: number): void;
+  /** Ещё один экземпляр на том же каталоге. */
+  second(pid: number, workspace?: string): TelegramService;
+  settle(): Promise<void>;
+}
+
+export const settle = async (turns = 60): Promise<void> => {
+  for (let i = 0; i < turns; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+
+export function telegramRig(t: TestContext, options: { available?: boolean; away?: boolean | null } = {}): Rig {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-tg-'));
+  const tg = new FakeTelegram();
+  const sessions = new FakeSessions();
+  const ports = {
+    sessions,
+    projectName: () => 'ai-cyborg',
+    remoteSid: (id: number) => (sessions.info(id)?.host ? `sid${id}` : null),
+    awayNow: options.away === undefined ? true : options.away,
+    away: (): boolean | null => ports.awayNow,
+    isAlive: (pid: number) => alive.has(pid),
+    bootedAt: (): number => 0,
+  };
+  const alive = new Set<number>();
+  let changes = 0;
+  const open: TelegramService[] = [];
+  const make = (pid: number, workspace: string): TelegramService => {
+    alive.add(pid);
+    const service = new TelegramService({
+      userData,
+      crypt: crypt(options.available !== false),
+      fetch: () => Promise.reject(new Error('сети в тестах нет')),
+      ports,
+      workspace: () => ({ file: workspace, name: path.basename(workspace, '.cyws') }),
+      onChange: () => void changes++,
+      api: () => tg.port(),
+      pid,
+    });
+    open.push(service);
+    const close = service.close.bind(service);
+    service.close = () => {
+      close();
+      alive.delete(pid);
+    };
+    return service;
+  };
+  const rig: Rig = {
+    tg,
+    sessions,
+    userData,
+    ports,
+    service: make(1, '/w/main.cyws'),
+    changes: () => changes,
+    event: (channel, payload) => rig.service.sessionEvent(channel, payload),
+    restart: (pid = 2) => {
+      rig.service.close();
+      rig.service = make(pid, '/w/main.cyws');
+      rig.service.start();
+    },
+    second: (pid, workspace = '/w/other.cyws') => make(pid, workspace),
+    settle,
+  };
+  t.after(() => {
+    for (const service of open) service.close();
+    fs.rmSync(userData, { recursive: true, force: true });
+  });
+  return rig;
+}
+
+/** Бот подключён и привязан к OWNER. */
+export async function bound(t: TestContext, options: Parameters<typeof telegramRig>[1] = {}): Promise<Rig> {
+  const rig = telegramRig(t, options);
+  rig.service.start();
+  await rig.service.setToken(TOKEN);
+  await settle();
+  const code = rig.service.view().code?.value ?? '';
+  rig.tg.push(rig.tg.message(code));
+  await settle();
+  if (!rig.service.view().owner) throw new Error('привязка не состоялась');
+  rig.tg.messages.clear();
+  rig.tg.calls.length = 0;
+  return rig;
+}
+
+export { until };
