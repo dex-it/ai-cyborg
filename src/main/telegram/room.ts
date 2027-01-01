@@ -7,25 +7,28 @@ import type { Chat } from './chat.ts';
 import { GeneralTopic, type Dispatcher } from './general.ts';
 import { Inbox } from './inbox.ts';
 import { Notices, type ExitEvent } from './notices.ts';
-import type { Arrival, Seats } from './handover.ts';
+import type { Arrival, Seat, Seats } from './handover.ts';
 import type { Boot, BotPorts } from './ports.ts';
 import type { InboxItem, TelegramData } from './store.ts';
 import { workspaceDisplayName } from '../workspaces.ts';
 import { DELETE_PREFIX, Topics } from './topics.ts';
 
 const LIST_CHUNK = 30;
+const COMMANDS = new Set(['sessions', 'workspaces', 'help', 'start']);
 
 const HELP = [
   'Тема - вкладка Cyborg: бот пишет туда, когда сессия закончила ход или ждёт, а твой текст уходит в эту сессию.',
   'Вопрос и разрешение решаются кнопками под сообщением либо в окне Cyborg - как раньше успеешь.',
   'Текст здесь, в общей теме, уходит сессии Cyborg, если она включена: она управляет вкладками по твоей просьбе.',
   '/sessions - все вкладки воркспейса с переходом в их темы.',
-  '/workspaces - воркспейсы, где бот включён, и переход к нужному: темы перестроятся под его вкладки.',
+  '/workspaces - воркспейсы, где бот включён, и переход к нужному кнопкой: темы перестроятся под его вкладки.',
   '/help - эта подсказка.',
 ].join('\n\n');
 
 const STATES: Record<SessionInfo['state'], string> = { starting: 'запускается', working: 'работает', waiting: 'ждёт ответа', asking: 'ждёт человека', exited: 'завершилась' };
 const stateOf = (info: SessionInfo): string => [info.state === 'asking' && info.reason ? info.reason.toLowerCase() : STATES[info.state], info.link === 'offline' ? 'нет связи с хостом' : ''].filter(Boolean).join(', ');
+
+const seatState = ({ here, open }: Seat, tabs: number): string => (here ? `отвечает сейчас, вкладок: ${tabs}` : open ? 'открыт' : 'закрыт, откроется на компьютере');
 
 const aboutOf = (info: SessionInfo): string => `Вкладка ${stateOf(info)}${info.state === 'asking' ? ': ответь в окне Cyborg' : ''}`;
 
@@ -53,7 +56,7 @@ export class Room {
     this.topics = new Topics(chat, data, save, ports, boot, seats.here.file);
     this.notices = new Notices(chat, this.topics, buttons, ports, settings, ports.askGraceMs);
     this.asks = new Asks(chat, this.topics, this.notices, buttons, ports, data, save, reasonOnly);
-    this.inbox = new Inbox(chat, this.topics, buttons, ports.sessions, data, save, this.asks, dispatcher);
+    this.inbox = new Inbox(chat, this.topics, buttons, ports.sessions, data, save, this.asks, (thread) => this.wayTo(thread), dispatcher);
     this.general = new GeneralTopic(chat, buttons, reasonOnly);
   }
 
@@ -82,7 +85,23 @@ export class Room {
   private async rebuild(): Promise<void> {
     const live = this.ports.sessions.all().filter((info) => info.state !== 'exited');
     await Promise.all(live.map((info) => (this.topics.isShown(info) ? this.topics.open(info).catch(() => undefined) : this.notices.snapshot(info.id, aboutOf))));
-    this.list(this.cleanup());
+    this.list(undefined, this.cleanup());
+  }
+
+  private seatKey(seat: Seat): Key {
+    return this.buttons.group().add(`${seat.open ? 'Перейти' : 'Открыть'}: ${seat.name}`, () => this.seats.go(seat.file), true);
+  }
+
+  /** Переход к воркспейсу, чья вкладка в этой теме. */
+  private wayTo(thread: number | undefined): Key[][] {
+    const file = thread === undefined ? undefined : this.topics.byThread(thread)?.workspace;
+    const seat = file && this.seats.list().seats.find((s) => s.file === file && !s.here);
+    return seat ? [[this.seatKey(seat)]] : [];
+  }
+
+  private menu(...names: ('sessions' | 'workspaces')[]): Key[] {
+    const group = this.buttons.group();
+    return names.map((name) => (name === 'sessions' ? group.add('Вкладки', ({ thread }) => this.list(thread), true) : group.add('Воркспейсы', ({ thread }) => this.workspaces(thread), true)));
   }
 
   /** Кнопка удаления тем других воркспейсов; нечего удалять - пусто. */
@@ -113,8 +132,10 @@ export class Room {
   texts(items: InboxItem[]): void {
     const threads = new Map<number | undefined, InboxItem[]>();
     for (const item of items) threads.set(item.thread, [...(threads.get(item.thread) ?? []), item]);
-    for (const [thread, list] of threads) {
-      if (thread === undefined) this.inGeneral(list);
+    for (const [thread, all] of threads) {
+      const list = all.filter((item) => !this.command(item));
+      if (!list.length) continue;
+      if (thread === undefined) this.inbox.take(list);
       else if (this.topics.byThread(thread)) this.inbox.take(list);
       else this.foreign(thread, list);
     }
@@ -138,43 +159,40 @@ export class Room {
     void this.chat.say(thread, { note: 'Эту тему создал не Cyborg, сообщения из неё никуда не уходят. Вкладки - /sessions в общей теме' });
   }
 
-  private inGeneral(items: InboxItem[]): void {
-    const talk = items.filter((item) => !this.command(item));
-    if (talk.length) this.inbox.take(talk);
-  }
-
   /** true - это команда бота, она исполнена. */
   private command(item: InboxItem): boolean {
     const command = /^\/(\w+)(?:@(\w+))?(?:\s|$)/.exec(item.text.trim());
     const name = command && (!command[2] || command[2].toLowerCase() === this.botName.toLowerCase()) ? command[1].toLowerCase() : '';
-    if (!name) return false;
+    const { thread } = item;
+    // В теме вкладки остальное с «/» - команда Claude Code, её судит отправка.
+    if (!name || (thread !== undefined && !COMMANDS.has(name))) return false;
     this.settle([item]);
-    if (name === 'sessions') this.list();
-    else if (name === 'workspaces') this.workspaces();
-    else if (name === 'help' || name === 'start') void this.chat.say(undefined, { plain: HELP });
+    if (name === 'sessions') this.list(thread);
+    else if (name === 'workspaces') this.workspaces(thread);
+    else if (name === 'help' || name === 'start') void this.chat.say(thread, { plain: HELP }, { rows: [this.menu('sessions', 'workspaces')] });
     else void this.chat.say(undefined, { note: 'Такой команды нет', plain: HELP }, { replyTo: item.message });
     return true;
   }
 
-  private workspaces(): void {
+  private workspaces(thread?: number): void {
     const { seats, silent } = this.seats.list();
     const tabs = this.ports.sessions.all().length;
-    const lines = seats.map(({ name, here, open }) => `${here ? '●' : '○'} ${name} - ${here ? `отвечает сейчас, вкладок: ${tabs}` : open ? 'открыт' : 'закрыт, откроется на компьютере'}`);
-    const group = this.buttons.group();
-    const rows = seats.filter((seat) => !seat.here).map((seat) => [group.add(`${seat.open ? 'Перейти' : 'Открыть'}: ${seat.name}`, () => this.seats.go(seat.file), true)]);
+    const others = seats.filter((seat) => !seat.here);
     const hints = [
       silent ? `Открыты ещё и без бота: ${silent}` : '',
-      silent || !rows.length ? 'Бот включается в окне нужного воркспейса: Воркспейс → Telegram…' : '',
+      silent || !others.length ? 'Кнопка перехода появится, когда бот включён в окне нужного воркспейса: Воркспейс → Telegram…' : '',
     ].filter(Boolean);
-    void this.chat.say(undefined, { note: 'Воркспейсы', plain: [lines.join('\n'), hints.join('\n')].filter(Boolean).join('\n\n') }, { rows: [...rows, ...this.cleanup()] });
+    const plain = [seats.map((seat) => `${seat.here ? '●' : '○'} ${seat.name} - ${seatState(seat, tabs)}`).join('\n'), hints.join('\n')].filter(Boolean).join('\n\n');
+    void this.chat.say(thread, { note: 'Воркспейсы', plain }, { rows: [...others.map((seat) => [this.seatKey(seat)]), ...this.cleanup(), this.menu('sessions')] });
   }
 
-  private list(extra: Key[][] = []): void {
+  private list(thread?: number, extra: Key[][] = []): void {
     const all = this.ports.sessions.all();
-    if (!all.length) return void this.chat.say(undefined, { note: 'Открытых вкладок нет' }, { rows: extra });
+    const last = [...extra, this.menu('workspaces')];
+    if (!all.length) return void this.chat.say(thread, { note: 'Открытых вкладок нет' }, { rows: last });
     for (let from = 0; from < all.length; from += LIST_CHUNK) {
       const { lines, rows } = this.listPart(from);
-      void this.chat.say(undefined, { note: from ? undefined : 'Вкладки воркспейса', plain: lines }, { rows: from + LIST_CHUNK < all.length ? rows : [...rows, ...extra] });
+      void this.chat.say(thread, { note: from ? undefined : 'Вкладки воркспейса', plain: lines }, { rows: from + LIST_CHUNK < all.length ? rows : [...rows, ...last] });
     }
   }
 
@@ -198,7 +216,7 @@ export class Room {
     if (!topic) return undefined;
     void this.chat.say(topic.thread, { note: `Тема вкладки CC${id}: ${stateOf(info)}. Твой текст отсюда уходит в её сессию` });
     const { lines, rows } = this.listPart(from);
-    void this.chat.sender.send(() => this.chat.edit(message, { note: from ? undefined : 'Вкладки воркспейса', plain: lines }, rows)).catch(() => undefined);
+    void this.chat.sender.send(() => this.chat.edit(message, { note: from ? undefined : 'Вкладки воркспейса', plain: lines }, from + LIST_CHUNK < this.ports.sessions.all().length ? rows : [...rows, this.menu('workspaces')])).catch(() => undefined);
     return undefined;
   }
 

@@ -317,7 +317,7 @@ describe('общая тема (FR-23010)', () => {
     await settle();
     assert.ok(rig.tg.threadOf('CC2'));
     assert.match(rig.tg.texts(rig.tg.threadOf('CC2')).join(), /Тема вкладки CC2/);
-    assert.deepEqual(rig.tg.labels(), ['CC1', 'CC2']);
+    assert.deepEqual(rig.tg.labels(), ['CC1', 'CC2', 'Воркспейсы']);
   });
 
   it('/help, прочий текст и тема, созданная не ботом', async (t) => {

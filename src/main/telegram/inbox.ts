@@ -44,6 +44,8 @@ export class Inbox {
     private readonly data: TelegramData,
     private readonly save: () => void,
     private readonly asks: Pick<Asks, 'take' | 'missed'>,
+    /** Кнопка к воркспейсу темы, если отвечает другой. */
+    private readonly wayTo: (thread: number | undefined) => Key[][],
     private readonly dispatcher?: Dispatcher,
   ) {}
 
@@ -83,10 +85,10 @@ export class Inbox {
     this.save();
   }
 
-  private finish(item: InboxItem, outcome: string, status: StatusLine): void {
+  private finish(item: InboxItem, outcome: string, status: StatusLine, rows: Key[][] = []): void {
     item.outcome = outcome;
     this.save();
-    void status.set({ note: outcome }).then(() => this.stopped || this.drop(item));
+    void status.set({ note: outcome }, rows).then(() => this.stopped || this.drop(item));
   }
 
   /** Решает человек: одним перечнем с общими кнопками. */
@@ -96,7 +98,7 @@ export class Inbox {
     const room = Math.max(40, Math.floor(LIST_MAX / items.length) - 8);
     const list = items.map((item, i) => `${items.length > 1 ? `${i + 1}. ` : ''}${item.text.length > room ? `${item.text.slice(0, room)}…` : item.text}`).join('\n\n').slice(0, LIST_MAX);
     const told = (sent: Promise<unknown>): void => void sent.then(() => this.stopped || items.forEach((item) => this.drop(item)));
-    if (typeof session === 'string') return told(this.chat.say(thread, { note: `Не доставлено: ${session}`, plain: list }));
+    if (typeof session === 'string') return told(this.chat.say(thread, { note: `Не доставлено: ${session}`, plain: list }, { rows: this.wayTo(thread) }));
     const group = this.buttons.group();
     const settle = (note: string) => ({ message }: { message: number }): void => void this.chat.sender.send(() => this.chat.edit(message, { note, plain: list })).catch(() => undefined);
     const send = group.add('Отправить', (press) => {
@@ -114,7 +116,7 @@ export class Inbox {
     const taken = typeof session === 'string' || session.id === DISPATCHER ? null : this.asks.take(session.id, item);
     if (taken) return this.answering(item, taken, status);
     const problem = typeof session === 'string' ? session : textProblem(item.text);
-    if (problem || typeof session === 'string') return this.finish(item, `Не доставлено: ${problem}`, status);
+    if (problem || typeof session === 'string') return this.finish(item, `Не доставлено: ${problem}`, status, typeof session === 'string' ? this.wayTo(item.thread) : []);
     const delivery: Delivery = { item, id: session.id, status, message: { force, onState: (state) => this.onState(delivery, state) } };
     this.active.add(delivery);
     if (session.id === DISPATCHER) this.dispatcher?.sayHuman(item.text, delivery.message, item.message);

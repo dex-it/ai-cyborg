@@ -58,20 +58,39 @@ describe('воркспейсы в общей теме (FR-23012)', () => {
     const closed = rig.second(11, '/w/closed.cyws');
     closed.setEnabled(true);
     closed.close();
-    rig.workspaces.recent = () => ['/w/secret.cyws', '/w/old.cyws', OTHER];
-    rig.workspaces.opened.add('/w/secret.cyws');
+    rig.workspaces.recent = () => ['/w/silent.cyws', '/w/old.cyws', OTHER];
+    rig.workspaces.opened.add('/w/silent.cyws');
     await ask(rig, '/workspaces');
     const text = rig.tg.texts().join('\n');
-    assert.match(text, /● main - отвечает сейчас, вкладок: 1\n○ other - открыт\n○ closed - закрыт/);
+    assert.match(text, /● main - отвечает сейчас, вкладок: 1\n○ other - открыт\n○ closed - закрыт, откроется на компьютере/);
     assert.match(text, /Открыты ещё и без бота: 1/);
-    assert.doesNotMatch(rig.tg.all(), /secret|old/);
-    assert.deepEqual(rig.tg.labels().filter((l) => /^(Перейти|Открыть)/.test(l)), ['Перейти: other', 'Открыть: closed']);
+    assert.doesNotMatch(rig.tg.all(), /silent|old/);
+    assert.deepEqual(rig.tg.labels().slice(-3), ['Перейти: other', 'Открыть: closed', 'Вкладки']);
   });
 
   it('один воркспейс: подсказка, где включить бота в другом', async (t) => {
     const rig = await bound(t);
     await ask(rig, '/workspaces');
-    assert.match(rig.tg.all(), /● main - отвечает сейчас, вкладок: 0[\s\S]*Бот включается в окне нужного воркспейса/);
+    assert.match(rig.tg.all(), /● main - отвечает сейчас, вкладок: 0[\s\S]*когда бот включён в окне нужного воркспейса/);
+  });
+
+  it('кнопки ведут от вкладок к воркспейсам и обратно', async (t) => {
+    const { rig } = await pair(t);
+    await ask(rig, '/sessions');
+    await press(rig, 'Воркспейсы');
+    assert.match(rig.tg.texts().at(-1) ?? '', /отвечает сейчас/);
+    await press(rig, 'Вкладки');
+    assert.match(rig.tg.texts().at(-1) ?? '', /Вкладки воркспейса/);
+  });
+
+  it('команда бота в теме вкладки исполняется там же, в сессию не уходит; прочие с «/» отвергаются', async (t) => {
+    const { rig } = await pair(t);
+    const thread = rig.tg.threadOf('main-tab');
+    await ask(rig, '/workspaces', thread);
+    assert.match(rig.tg.texts(thread).at(-1) ?? '', /отвечает сейчас/);
+    await ask(rig, '/clear', thread);
+    assert.match(rig.tg.texts(thread).at(-1) ?? '', /это команда Claude Code/);
+    assert.deepEqual(rig.sessions.said, []);
   });
 
   it('тёзок различает каталог, файла больше нет - в списке его нет', async (t) => {
@@ -152,6 +171,19 @@ describe('переход в другой воркспейс (FR-23012)', () => {
     rig.service.refresh();
     await settle();
     assert.notEqual(rig.tg.threadOf('main-tab'), old);
+  });
+
+  it('из прежней темы к её воркспейсу ведёт кнопка', async (t) => {
+    const two = await pair(t);
+    const { rig } = two;
+    const old = rig.tg.threadOf('main-tab');
+    await go(two);
+    await ask(rig, 'а ты?', old);
+    await press(rig, 'Перейти: main');
+    rig.service.refresh();
+    await settle();
+    assert.equal(rig.service.view().state.kind, 'working');
+    assert.equal(rig.tg.topics.get(old), 'CC1 · ai-cyborg · main-tab');
   });
 
   it('третье окно обещанного бота не перехватывает', async (t) => {
