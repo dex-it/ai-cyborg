@@ -208,6 +208,7 @@ function noteCall(inFlight: Map<string, string>, event: SessionEvent): void {
   if (name === 'PreToolUse') {
     if (!CONTAINER_TOOLS.has(event.tool_name ?? '')) inFlight.set(key, agent);
   } else if (isToolEnd(name)) inFlight.delete(key);
+  else if (name === 'StopFailure') inFlight.clear();
   else if (name === 'SubagentStop' || name === 'Stop') {
     // Stop без фоновых задач: не работает ни один субагент.
     const all = name === 'Stop' && !event.background_tasks?.length;
@@ -247,11 +248,19 @@ function infoOf({ id, project, dirs, cwd, state, reason, lastAnswer, outbox, sub
   };
 }
 
+export interface LaunchSpec {
+  cwd: string;
+  args: string[];
+  env: Record<string, string>;
+  /** Строки оболочки перед запуском claude. */
+  gates: string[];
+}
+
 export class SessionManager {
   private readonly sessions = new Map<number, Session>();
   private nextId = 1;
-  private readonly settingsFile: string;
-  private readonly settings = hookSettings();
+  readonly settingsFile: string;
+  private readonly settings: object;
   private readonly eventsDir: string;
   private readonly emit: Emit;
   private readonly spawn: Spawn;
@@ -276,8 +285,9 @@ export class SessionManager {
   onChild: ((sid: string) => void) | null = null;
 
   // Чужой Stop-хук может продолжить ход: «ждёт» после Stop объявляется, только если сессия молчит stopDelayMs.
-  constructor(userData: string, emit: Emit, spawn: Spawn = nodePtySpawn, stopDelayMs = 30_000) {
+  constructor(userData: string, emit: Emit, spawn: Spawn = nodePtySpawn, stopDelayMs = 30_000, settings: object = hookSettings()) {
     this.emit = emit;
+    this.settings = settings;
     this.spawn = spawn;
     this.stopDelayMs = stopDelayMs;
     this.eventsDir = path.join(userData, 'sessions');
@@ -291,7 +301,7 @@ export class SessionManager {
   }
 
   // Атомарно: соседний инстанс пишет тот же файл, а запускающийся claude не должен прочитать обрезанный.
-  private writeSettings(): void {
+  writeSettings(): void {
     writeJsonAtomic(this.settingsFile, this.settings);
   }
 
@@ -312,28 +322,45 @@ export class SessionManager {
   create(project: string, cwd: string, addDirs: string[], prompt?: string, resume?: string, parent?: number, choice?: ModelChoice): number {
     this.checkParent(project, parent);
     const prelaunch = this.prelaunch(project, cwd);
-    this.writeSettings();
+    const plugins = this.plugins();
+    const args = [...plugins.dirs.flatMap((dir) => ['--plugin-dir', dir]), ...modelArgs(choice), ...claudeArgs(addDirs, prompt, resume, this.mcp && plugins.core ? (parent === undefined ? MCP_SESSION_PROMPT : MCP_CHILD_PROMPT) : SESSION_PROMPT)];
     const id = this.nextId++;
+    this.start(id, {
+      project,
+      cwd,
+      dirs: [cwd, ...addDirs],
+      parent,
+      args,
+      gates: [...(prelaunch ? [PRELAUNCH_GATE] : []), LOGIN_GATE],
+      env: {
+        CYBORG_ASK: this.askFlag,
+        ...(prelaunch ? { CYBORG_PRELAUNCH: prelaunch } : {}),
+        ...(this.agentd ? { CYBORG_NODE: process.execPath, CYBORG_AGENTD: this.agentd } : {}),
+      },
+    });
+    return id;
+  }
+
+  /** Запуск с составом вызывающего: ни плагинов, ни дописок к системному промту обычной сессии. Вышедшая с тем же номером убирается. */
+  launch(id: number, spec: LaunchSpec): void {
+    const old = this.sessions.get(id);
+    if (old && old.state !== 'exited') throw new Error(`сессия ${id} уже запущена`);
+    this.sessions.delete(id);
+    this.start(id, { project: '', dirs: [spec.cwd], ...spec });
+  }
+
+  private start(id: number, { project, cwd, dirs, parent, args, gates, env: own }: LaunchSpec & { project: string; dirs: string[]; parent?: number }): void {
+    this.writeSettings();
     const eventsFile = path.join(this.eventsDir, `${process.pid}-${id}.jsonl`);
     createEventsFile(eventsFile);
-    const env = sessionEnv({
-      TERM: 'xterm-256color',
-      COLORTERM: 'truecolor',
-      CYBORG_EVENTS: eventsFile,
-      CYBORG_SETTINGS: this.settingsFile,
-      CYBORG_ASK: this.askFlag,
-      ...(prelaunch ? { CYBORG_PRELAUNCH: prelaunch } : {}),
-      ...(this.agentd ? { CYBORG_NODE: process.execPath, CYBORG_AGENTD: this.agentd } : {}),
-    });
+    const env = sessionEnv({ TERM: 'xterm-256color', COLORTERM: 'truecolor', CYBORG_EVENTS: eventsFile, CYBORG_SETTINGS: this.settingsFile, ...own });
     const shell = loginShell('/bin/bash');
     const mcp = this.mcp;
-    const plugins = this.plugins();
-    const args = [...plugins.dirs.flatMap((dir) => ['--plugin-dir', dir]), ...modelArgs(choice), ...claudeArgs(addDirs, prompt, resume, mcp && plugins.core ? (parent === undefined ? MCP_SESSION_PROMPT : MCP_CHILD_PROMPT) : SESSION_PROMPT)];
     // Токен в файле 0600, а не в аргументе: командную строку процесса видят все пользователи машины.
     const mcpFile = mcp ? path.join(this.eventsDir, `${process.pid}-${id}.mcp.json`) : undefined;
     if (mcp && mcpFile) createEventsFile(mcpFile, JSON.stringify(mcp.connect(id)));
     // --mcp-config вариадический: за ним в args всегда идёт ключ (--plugin-dir, --model, --effort, --resume или --append-system-prompt).
-    const command = `${prelaunch ? `${PRELAUNCH_GATE}\n` : ''}${LOGIN_GATE}\nexec claude --settings "$CYBORG_SETTINGS"${mcpFile ? ' --mcp-config "$CYBORG_MCP"' : ''} "$@"`;
+    const command = `${gates.join('\n')}\nexec claude --settings "$CYBORG_SETTINGS"${mcpFile ? ' --mcp-config "$CYBORG_MCP"' : ''} "$@"`;
     // Логин-шелл даёт PATH пользователя: из меню приложений Electron стартует без ~/.local/bin.
     const proc = this.spawn(shell, ['-lc', command, 'cyborg', ...args], {
       name: 'xterm-256color',
@@ -350,7 +377,7 @@ export class SessionManager {
       envStamp: envStampNow(false),
       offset: 0,
       cwd,
-      dirs: [cwd, ...addDirs],
+      dirs,
       state: 'starting',
       outbox: [],
       draft: new DraftTracker(),
@@ -377,7 +404,6 @@ export class SessionManager {
       this.exited(session, exitCode);
       this.emit('session:exit', { id, exitCode });
     });
-    return id;
   }
 
   // Вкладка вышедшей сессии остаётся: открывшая должна её видеть и закрыть, а не счесть пропавшей.
@@ -843,7 +869,7 @@ export class SessionManager {
     clearTimeout(session.outboxTimer);
     this.dropHuman(session, 'сессия завершилась');
     this.sessions.delete(id);
-    this.emit('session:exit', { id, exitCode, ...(reason ? { reason } : {}), ...(closed ? { closed } : {}) });
+    this.emit('session:exit', { id, exitCode, host: session.remote.host, ...(reason ? { reason } : {}), ...(closed ? { closed } : {}) });
   }
 
   /** Убрать удалённую сессию без session:exit: вкладки интерфейс ещё не создал. */

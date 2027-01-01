@@ -1,0 +1,65 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { CYBORG_MODELS, type CyborgAction, type CyborgModel } from '../../shared/cyborg.ts';
+import { writeJsonAtomic } from '../jsonfile.ts';
+
+export const ACTIONS_MAX = 200;
+
+export interface CyborgState {
+  enabled: boolean;
+  model: CyborgModel;
+  /** Номер разговора Claude Code; null - следующий запуск начнёт новый. */
+  sid: string | null;
+}
+
+const EMPTY: CyborgState = { enabled: false, model: 'sonnet', sid: null };
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+export const isModel = (v: unknown): v is CyborgModel => CYBORG_MODELS.includes(v as CyborgModel);
+
+function readJson(file: string): unknown {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function parseAction(v: unknown): CyborgAction | null {
+  if (!isObject(v) || typeof v.at !== 'number' || typeof v.what !== 'string' || typeof v.origin !== 'string') return null;
+  const outcome = v.outcome === 'failed' || v.outcome === 'declined' ? v.outcome : 'done';
+  return { at: v.at, what: v.what, origin: v.origin, outcome, ...(typeof v.reason === 'string' ? { reason: v.reason } : {}), ...(typeof v.text === 'string' ? { text: v.text } : {}) };
+}
+
+/** Настройки, разговор и журнал действий сессии Cyborg одного воркспейса. */
+export class CyborgStore {
+  readonly dir: string;
+  /** Рабочий каталог процесса: постоянный, иначе Claude Code каждый раз спрашивал бы о доверии. */
+  readonly cwd: string;
+  state: CyborgState;
+  readonly actions: CyborgAction[];
+
+  constructor(root: string, workspace: string) {
+    this.dir = path.join(root, createHash('sha256').update(workspace).digest('hex').slice(0, 12));
+    this.cwd = path.join(this.dir, 'work');
+    fs.mkdirSync(this.cwd, { recursive: true, mode: 0o700 });
+    const state = readJson(path.join(this.dir, 'state.json'));
+    this.state = isObject(state)
+      ? { enabled: state.enabled === true, model: isModel(state.model) ? state.model : EMPTY.model, sid: typeof state.sid === 'string' && /^[\w-]{1,100}$/.test(state.sid) ? state.sid : null }
+      : { ...EMPTY };
+    const actions = readJson(path.join(this.dir, 'actions.json'));
+    this.actions = Array.isArray(actions) ? actions.map(parseAction).filter((a) => a !== null).slice(-ACTIONS_MAX) : [];
+  }
+
+  update(change: Partial<CyborgState>): void {
+    this.state = { ...this.state, ...change };
+    writeJsonAtomic(path.join(this.dir, 'state.json'), this.state, 0o600);
+  }
+
+  append(action: CyborgAction): void {
+    this.actions.push(action);
+    if (this.actions.length > ACTIONS_MAX) this.actions.splice(0, this.actions.length - ACTIONS_MAX);
+    writeJsonAtomic(path.join(this.dir, 'actions.json'), this.actions, 0o600);
+  }
+}

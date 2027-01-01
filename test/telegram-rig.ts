@@ -6,6 +6,7 @@ import { AskDesk, type Held } from '../src/main/asks';
 import type { HumanMessage, HumanState } from '../src/main/human-message';
 import type { SessionEvent, SessionInfo } from '../src/main/sessions';
 import { TelegramError, type TelegramPort, type TgMessage, type TgUpdate } from '../src/main/telegram/api';
+import type { Dispatcher } from '../src/main/telegram/general';
 import type { BotPorts } from '../src/main/telegram/ports';
 import { TelegramService } from '../src/main/telegram/service';
 import { until } from './helpers';
@@ -214,7 +215,7 @@ export const settle = async (turns = 60): Promise<void> => {
   for (let i = 0; i < turns; i++) await new Promise((resolve) => setImmediate(resolve));
 };
 
-export function telegramRig(t: TestContext, options: { available?: boolean; away?: boolean | null } = {}): Rig {
+export function telegramRig(t: TestContext, options: { available?: boolean; away?: boolean | null; dispatcher?: Dispatcher } = {}): Rig {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-tg-'));
   const tg = new FakeTelegram();
   const sessions = new FakeSessions();
@@ -241,6 +242,7 @@ export function telegramRig(t: TestContext, options: { available?: boolean; away
       ports: Object.assign(Object.create(ports) as typeof ports, { asks }),
       workspace: () => ({ file: workspace, name: path.basename(workspace, '.cyws') }),
       onChange: () => void changes++,
+      dispatcher: options.dispatcher,
       api: () => tg.port(),
       pid,
     });

@@ -24,6 +24,8 @@ export interface SessionEvent {
   tool_use_id?: string;
   background_tasks?: unknown[];
   session_crons?: unknown[];
+  /** Только StopFailure: чем оборван ход. */
+  error?: unknown;
 }
 
 // Код 2 у PreToolUse запрещает вызов: недоступный файл событий не должен останавливать сессию.
@@ -99,6 +101,8 @@ export function track(session: Tracked, event: SessionEvent): void {
     session.background = !!(event.background_tasks?.length || event.session_crons?.length);
     session.state = session.background ? 'working' : 'waiting';
     if (typeof event.last_assistant_message === 'string') session.lastAnswer = withoutSuggestions(event.last_assistant_message);
+  } else if (name === 'StopFailure') {
+    Object.assign(session, { state: 'waiting', background: false });
   } else if (name === 'Notification') {
     const reason = waitingReason(event);
     if (!reason) return;

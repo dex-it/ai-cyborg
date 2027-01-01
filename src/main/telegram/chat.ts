@@ -29,6 +29,8 @@ export const isTopicGone = (error: unknown): boolean => isBadRequest(error, /thr
 /** Ответ на сообщение человека, который меняется вместе с исходом. */
 export class StatusLine {
   private message?: number;
+  /** Человеку уже что-то сказано: исход дописывается туда же. */
+  used = false;
   private want: { body: Body; rows: Key[][] } = { body: {}, rows: [] };
 
   constructor(
@@ -39,6 +41,7 @@ export class StatusLine {
 
   set(body: Body, rows: Key[][] = []): Promise<unknown> {
     this.want = { body, rows };
+    this.used = true;
     return this.chat.sender
       .send(
         async () => {
@@ -104,14 +107,14 @@ export class Chat {
   }
 
   /** Текст целиком: сообщениями подряд либо файлом. Отклоняется, если хоть одна часть не дошла. */
-  async full(thread: number | undefined, text: string, fileName: string, valid?: () => boolean): Promise<void> {
+  async full(thread: number | undefined, text: string, fileName: string, valid?: () => boolean, silent = false): Promise<void> {
     const parts = splitText(text);
     if (parts.length > MAX_PARTS) {
       if (!(await this.sender.send(() => this.api.sendFile(this.id, thread, fileName, text), { valid }))) throw new Error('файл не отправлен');
       return;
     }
     for (const part of parts) {
-      const sent = await this.sender.send(() => this.post(thread, { markdown: part, exact: true }), { valid });
+      const sent = await this.sender.send(() => this.post(thread, { markdown: part, exact: true }, { silent }), { valid });
       if (sent === undefined) throw new Error('текст не отправлен');
     }
   }

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Сессия Cyborg</title>
+    <link rel="stylesheet" href="xterm.css" />
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="cyborg.css" />
+  </head>
+  <body>
+    <main id="cyborg">
+      <header id="cyborg-bar">
+        <label class="check"><input type="checkbox" id="cyborg-enabled" /> Включена</label>
+        <label>Модель <select id="cyborg-model"></select></label>
+        <span id="cyborg-state" role="status"></span>
+        <button id="cyborg-restart" type="button" title="Новый разговор: прежний забывается, вкладки не закрываются">Начать заново</button>
+      </header>
+      <section id="cyborg-terminal" aria-label="Терминал сессии Cyborg"><div id="cyborg-host"></div><p id="cyborg-hint"></p></section>
+      <aside id="cyborg-side">
+        <section id="cyborg-cards" aria-label="Ждут подтверждения" aria-live="polite"></section>
+        <h2>Действия</h2>
+        <ol id="cyborg-actions"></ol>
+      </aside>
+      <p id="cyborg-error" role="alert"></p>
+    </main>
+    <script src="cyborg.js"></script>
+  </body>
+</html>

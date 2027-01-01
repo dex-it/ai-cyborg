@@ -174,6 +174,7 @@ const api = {
   kill: (id: number): void => ipcRenderer.send('session:kill', id),
   release: (id: number): void => ipcRenderer.send('session:release', id),
   /** Вкладку по передаче от сессии открыть не удалось: причина вернётся передавшей модели. */
+  activeSession: (id: number | null): void => ipcRenderer.send('session:active', id),
   handoffFailed: (hid: string, reason: string): void => ipcRenderer.send('session:handoffFailed', hid, reason),
   notify: (id: number, title: string, body: string): void => ipcRenderer.send('session:notify', id, title, body),
   unnotify: (id: number): void => ipcRenderer.send('session:unnotify', id),

@@ -4,6 +4,7 @@ import type { TgCallback } from './api.ts';
 import { Asks } from './asks.ts';
 import { FULL_PREFIX, type Buttons, type Key } from './buttons.ts';
 import type { Chat } from './chat.ts';
+import { GeneralTopic, type Dispatcher } from './general.ts';
 import { Inbox } from './inbox.ts';
 import { Notices, type ExitEvent } from './notices.ts';
 import type { Boot, BotPorts } from './ports.ts';
@@ -15,16 +16,13 @@ const LIST_CHUNK = 30;
 const HELP = [
   'Тема - вкладка Cyborg: бот пишет туда, когда сессия закончила ход или ждёт, а твой текст уходит в эту сессию.',
   'Вопрос и разрешение решаются кнопками под сообщением либо в окне Cyborg - как раньше успеешь.',
+  'Текст здесь, в общей теме, уходит сессии Cyborg, если она включена: она управляет вкладками по твоей просьбе.',
   '/sessions - все вкладки воркспейса с переходом в их темы.',
   '/help - эта подсказка.',
 ].join('\n\n');
-const NO_DISPATCHER = 'Здесь ответить некому: пиши в тему вкладки (список - /sessions) либо включи сессию Cyborg в окне Cyborg';
 
 const STATES: Record<SessionInfo['state'], string> = { starting: 'запускается', working: 'работает', waiting: 'ждёт ответа', asking: 'ждёт человека', exited: 'завершилась' };
 const stateOf = (info: SessionInfo): string => [info.state === 'asking' && info.reason ? info.reason.toLowerCase() : STATES[info.state], info.link === 'offline' ? 'нет связи с хостом' : ''].filter(Boolean).join(', ');
-
-/** Текст общей темы для сессии Cyborg; false - она выключена. */
-export type General = (item: InboxItem) => boolean;
 
 /** Разговор с привязанным человеком: темы вкладок, сообщения о них и общая тема. */
 export class Room {
@@ -32,6 +30,7 @@ export class Room {
   readonly notices: Notices;
   readonly inbox: Inbox;
   readonly asks: Asks;
+  readonly general: GeneralTopic;
 
   constructor(
     readonly chat: Chat,
@@ -42,12 +41,14 @@ export class Room {
     boot: Boot,
     settings: () => TelegramSettings,
     private readonly botName: string,
-    private readonly general: General = () => false,
+    dispatcher?: Dispatcher,
   ) {
+    const reasonOnly = (): boolean => settings().content === 'reason';
     this.topics = new Topics(chat, data, save, ports, boot);
     this.notices = new Notices(chat, this.topics, buttons, ports, settings, ports.askGraceMs);
-    this.asks = new Asks(chat, this.topics, this.notices, buttons, ports, data, save, () => settings().content === 'reason');
-    this.inbox = new Inbox(chat, this.topics, buttons, ports.sessions, data, save, this.asks);
+    this.asks = new Asks(chat, this.topics, this.notices, buttons, ports, data, save, reasonOnly);
+    this.inbox = new Inbox(chat, this.topics, buttons, ports.sessions, data, save, this.asks, dispatcher);
+    this.general = new GeneralTopic(chat, buttons, reasonOnly);
   }
 
   open(): void {
@@ -70,7 +71,7 @@ export class Room {
     const threads = new Map<number | undefined, InboxItem[]>();
     for (const item of items) threads.set(item.thread, [...(threads.get(item.thread) ?? []), item]);
     for (const [thread, list] of threads) {
-      if (thread === undefined) list.forEach((item) => this.inGeneral(item));
+      if (thread === undefined) this.inGeneral(list);
       else if (this.topics.byThread(thread)) this.inbox.take(list);
       else this.foreign(thread, list);
     }
@@ -94,15 +95,21 @@ export class Room {
     void this.chat.say(thread, { note: 'Эту тему создал не Cyborg, сообщения из неё никуда не уходят. Вкладки - /sessions в общей теме' });
   }
 
-  private inGeneral(item: InboxItem): void {
+  private inGeneral(items: InboxItem[]): void {
+    const talk = items.filter((item) => !this.command(item));
+    if (talk.length) this.inbox.take(talk);
+  }
+
+  /** true - это команда бота, она исполнена. */
+  private command(item: InboxItem): boolean {
     const command = /^\/(\w+)(?:@(\w+))?(?:\s|$)/.exec(item.text.trim());
     const name = command && (!command[2] || command[2].toLowerCase() === this.botName.toLowerCase()) ? command[1].toLowerCase() : '';
-    if (!name && this.general(item)) return;
+    if (!name) return false;
     this.settle([item]);
     if (name === 'sessions') this.list();
     else if (name === 'help' || name === 'start') void this.chat.say(undefined, { plain: HELP });
-    else if (name) void this.chat.say(undefined, { note: 'Такой команды нет', plain: HELP }, { replyTo: item.message });
-    else void this.chat.say(undefined, { note: NO_DISPATCHER }, { replyTo: item.message });
+    else void this.chat.say(undefined, { note: 'Такой команды нет', plain: HELP }, { replyTo: item.message });
+    return true;
   }
 
   private list(): void {
@@ -157,6 +164,7 @@ export class Room {
 
   close(): void {
     this.asks.stop();
+    this.general.stop();
     this.inbox.stop();
     this.notices.stop();
   }

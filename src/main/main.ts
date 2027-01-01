@@ -53,7 +53,7 @@ import { MachineConfig } from './machine-config';
 import { direnvCommand, prelaunchDialog, PrelaunchGate, PrelaunchStore, type PrelaunchAnswer } from './prelaunch';
 import { SessionManager, sessionEnv } from './sessions';
 import { resumeSession } from './session-resume';
-import { McpServer } from './mcp';
+import { McpServer, type McpBackend } from './mcp';
 import { AskDesk } from './asks';
 import { isSideId, SideQuestions } from './side-questions';
 import { createSessionTools, Handoffs, type ButtonsToolsPort, type PassportToolsPort, type RemoteToolsPort, type SessionsPort } from './session-tools';
@@ -69,6 +69,9 @@ import { systemSsh } from './remote/ssh';
 import { isAlive } from './pid';
 import type { Fetch } from './telegram/api';
 import { TelegramService } from './telegram/service';
+import { CYBORG_ID, checkSet, cyborgSettings } from './cyborg-session/launch';
+import { CyborgService } from './cyborg-session/service';
+import { CyborgWindow, registerCyborgChannels } from './cyborg-session/window';
 import { createTaskHandlers, TaskDetailsService } from './task-details';
 import {
   createCliRunner,
@@ -202,7 +205,10 @@ const passportPort: PassportToolsPort = {
 const sideQuestions = new SideQuestions();
 const asks = new AskDesk({ flag: sessions.askFlag, sync: (id) => sessions.sync(id), answered: (id) => sessions.answered(id) });
 sessions.onEvent = (id, event) => asks.event(id, event);
-const mcpServer = new McpServer(createSessionTools(sessionsPort, handoffs, closeSession, undefined, remoteTools, buttonsPort, passportPort), app.getVersion(), sideQuestions, asks);
+const sessionTools = createSessionTools(sessionsPort, handoffs, closeSession, undefined, remoteTools, buttonsPort, passportPort);
+// Набор инструментов определяет токен вызывающей: сессия Cyborg и обычные чужих не видят.
+const toolsOf = (caller: number): McpBackend => (caller === CYBORG_ID ? cyborg : sessionTools);
+const mcpServer = new McpServer({ tools: (caller) => toolsOf(caller).tools(caller), call: (caller, name, args) => toolsOf(caller).call(caller, name, args) }, app.getVersion(), sideQuestions, asks);
 // На Linux без связки ключей safeStorage шифрует постоянным ключом: такое хранение токен на диск не пускает.
 const secretCrypt = {
   available: (): boolean => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
@@ -270,6 +276,7 @@ mcpServer
   .listen()
   .then(() => {
     sessions.mcp = mcpServer;
+    cyborgProcess.mcp = mcpServer;
   })
   .catch((error) => console.error('MCP-сервер Cyborg не запущен:', error));
 const trackerSettings = new TrackerSettingsStore(path.join(app.getPath('userData'), 'trackers.json'));
@@ -488,6 +495,62 @@ function userAway(): boolean | null {
   const idle = app.isReady() ? powerMonitor.getSystemIdleState(AWAY_AFTER_S) : 'unknown';
   return idle === 'unknown' ? null : idle !== 'active';
 }
+const cyborgRoot = path.join(userData, 'cyborg-session');
+const cyborgProcess = new SessionManager(cyborgRoot, (channel, payload) => cyborg.processEvent(channel, payload), undefined, undefined, cyborgSettings());
+const cyborgWindow = new CyborgWindow({
+  dist: __dirname,
+  background: () => windowBackground(),
+  beside: () => (win && !win.isDestroyed() ? win.getBounds() : undefined),
+});
+const TAB_CLOSE_TIMEOUT_MS = 10_000;
+/** Вкладку закрывает интерфейс: исход виден по списку сессий. */
+async function closeLocalTab(id: number): Promise<void> {
+  sessions.noteClosing(id, CYBORG_ID);
+  closeSession(id);
+  const until = Date.now() + TAB_CLOSE_TIMEOUT_MS;
+  while (sessions.info(id)) {
+    if (Date.now() > until) throw new Error('вкладка ещё не закрылась: проверь её в окне Cyborg');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+const cyborg: CyborgService = new CyborgService({
+  root: cyborgRoot,
+  process: cyborgProcess,
+  check: async (spec, signal) => {
+    if (!cyborgProcess.mcp) return 'сервер инструментов Cyborg не запущен';
+    await envReady();
+    cyborgProcess.writeSettings();
+    return checkSet(cyborgProcess.mcp, CYBORG_ID, cyborgProcess.settingsFile, spec, signal);
+  },
+  tabs: {
+    all: () => sessions.all(),
+    info: (id) => sessions.info(id),
+    sync: (id) => sessions.sync(id),
+    say: (id, text) => sessions.say(id, text),
+    open: (project, repo, prompt) => handoffs.request({ project }, repo, prompt),
+    close: async (id) => {
+      if (sessions.remoteOf(id)) return remote.close(id, false);
+      await closeLocalTab(id);
+      return '';
+    },
+  },
+  projects: () => projects.load().projects.map(({ id, name, repos }) => ({ id, name, repos })),
+  workspace: () => (current.file ? { file: current.file, name: workspaceDisplayName(current.file) } : null),
+  topic: () => telegram.general(),
+  away: userAway,
+  focused: () => (win && !win.isDestroyed() && win.isFocused() ? activeTab : null),
+  watched: () => cyborgWindow.focused,
+  notify: (title, body) => menuState.notifications && showNotification(CYBORG_NOTICE, title, body, () => cyborgWindow.open()),
+  onView: (view) => cyborgWindow.send('cyborg:view', view),
+  onData: (output) => cyborgWindow.send('cyborg:data', output),
+});
+cyborgProcess.onEvent = (_id, event) => cyborg.hook(event);
+registerCyborgChannels(ipcMain, cyborgWindow, cyborg);
+let activeTab: number | null = null;
+ipcMain.on('session:active', (_event, id: unknown) => {
+  activeTab = typeof id === 'number' ? id : null;
+});
+
 const telegram = new TelegramService({
   userData,
   crypt: secretCrypt,
@@ -503,10 +566,12 @@ const telegram = new TelegramService({
   },
   workspace: () => (current.file ? { file: current.file, name: workspaceDisplayName(current.file) } : null),
   onChange: () => sendToWindow('telegram:changed', telegram.view()),
+  dispatcher: cyborg,
 });
 onSessionEvent = (channel, payload) => {
   if (channel === 'session:exit') asks.drop((payload as { id: number }).id);
   telegram.sessionEvent(channel, payload);
+  cyborg.tabEvent(channel, payload);
 };
 
 let quitting = false;
@@ -567,13 +632,17 @@ function createWindow(bounds?: Electron.Rectangle): void {
   win.on('close', (event) => {
     if (!quitting && !confirmEndSessions()) event.preventDefault();
   });
+  win.on('closed', () => cyborgWindow.destroy());
   // Ссылки открываются браузером системы через url:open, а не окном Electron с preload и доступом к каналам.
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
-nativeTheme.on('updated', () => win?.setBackgroundColor(windowBackground()));
+nativeTheme.on('updated', () => {
+  win?.setBackgroundColor(windowBackground());
+  cyborgWindow.recolor();
+});
 
 ipcMain.handle('dialog:pickDir', async (_event, defaultPath?: string) => {
   const result = await dialog.showOpenDialog(win!, { properties: ['openDirectory'], defaultPath });
@@ -945,11 +1014,9 @@ ipcMain.on('session:handoffFailed', (_event, hid: unknown, reason: unknown) => h
 
 // Без ссылки уведомление собирает GC, и клик по нему уже некому обработать.
 const shownNotifications = new Map<number | symbol, Notification>();
-ipcMain.on('session:notify', (_event, rawId: unknown, rawTitle: unknown, rawBody: unknown) => {
-  const args = validateNotifyArgs(rawId, rawTitle, rawBody);
-  if (!args || !Notification.isSupported()) return;
-  const { id, title, body } = args;
-  const key = notificationKey(id);
+const CYBORG_NOTICE = Symbol('cyborg');
+function showNotification(key: number | symbol, title: string, body: string, onClick: () => void): void {
+  if (!Notification.isSupported()) return;
   shownNotifications.get(key)?.close();
   const notification = new Notification({ title, body, icon: path.join(__dirname, 'icon.png') });
   const forget = () => {
@@ -957,17 +1024,25 @@ ipcMain.on('session:notify', (_event, rawId: unknown, rawTitle: unknown, rawBody
   };
   notification.on('click', () => {
     forget();
-    if (!win || win.isDestroyed()) return;
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
-    win.webContents.send('session:reveal', { id });
+    onClick();
   });
   notification.on('close', forget);
   // Разрешение на уведомления снято или демона уведомлений нет: показа не будет, держать ссылку незачем.
   notification.on('failed', forget);
   shownNotifications.set(key, notification);
   notification.show();
+}
+ipcMain.on('session:notify', (_event, rawId: unknown, rawTitle: unknown, rawBody: unknown) => {
+  const args = validateNotifyArgs(rawId, rawTitle, rawBody);
+  if (!args) return;
+  const { id, title, body } = args;
+  showNotification(notificationKey(id), title, body, () => {
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    win.webContents.send('session:reveal', { id });
+  });
 });
 ipcMain.on('session:unnotify', (_event, id: unknown) => {
   if (typeof id !== 'number') return;
@@ -1086,6 +1161,7 @@ function rebuildMenu(): void {
     editClaudeMd: () => win?.webContents.send('menu:claude-md'),
     hosts: () => win?.webContents.send('menu:hosts'),
     telegram: () => win?.webContents.send('menu:telegram'),
+    cyborg: () => cyborgWindow.open(),
     search: (mode) => win?.webContents.send('menu:search', mode),
     extensions: (tab) => win?.webContents.send('menu:extensions', tab),
     env: () => win?.webContents.send('menu:env'),
@@ -1126,6 +1202,7 @@ function openHere(input: string): OpenResult {
   if (old && !old.isDestroyed()) setImmediate(() => old.destroy());
   menuState.hasProject = false;
   rebuildMenu();
+  cyborg.reload();
   telegram.refresh();
   return { ok: true };
 }
@@ -1198,6 +1275,7 @@ async function replaceFromMenu(): Promise<void> {
       sessions.killAll();
       jobs.killAll();
       telegram.pause();
+      cyborg.close();
       remote.closeLinks();
     },
     openHere,
@@ -1257,6 +1335,10 @@ const releaseHeldLock = (): void => {
 };
 app.on('will-quit', releaseHeldLock);
 app.on('will-quit', () => telegram.close());
+app.on('will-quit', () => {
+  cyborg.close();
+  cyborgProcess.killAll();
+});
 app.on('will-quit', removeOwnEnvFiles);
 // Фоновые команды не переживают Cyborg: группы снимаются при выходе, в том числе по SIGINT/SIGTERM (Electron ведёт их в will-quit).
 process.on('exit', releaseHeldLock);
@@ -1279,12 +1361,15 @@ app.whenReady().then(() => {
   managedEnv.watch();
   void trackers.warmAuth();
   createWindow();
+  cyborg.reload();
   telegram.start();
 });
 app.on('window-all-closed', () => {
   telegram.close();
+  cyborg.close();
   managedEnv.dispose();
   sessions.killAll();
+  cyborgProcess.killAll();
   remote.closeLinks();
   mic.close();
   mcpServer.close();

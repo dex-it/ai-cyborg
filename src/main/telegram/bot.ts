@@ -4,7 +4,8 @@ import type { BindingCode } from './binding.ts';
 import { Buttons } from './buttons.ts';
 import { Chat } from './chat.ts';
 import type { Boot, BotPorts } from './ports.ts';
-import { Room, type General } from './room.ts';
+import type { Dispatcher } from './general.ts';
+import { Room } from './room.ts';
 import { backoffMs, Sender } from './sender.ts';
 import type { InboxItem, Owner, TelegramConfigStore, TelegramData, TelegramDataStore } from './store.ts';
 
@@ -46,7 +47,7 @@ export interface BotDeps {
   ports: BotPorts;
   boot: Boot;
   code: BindingCode;
-  general?: General;
+  dispatcher?: Dispatcher;
   onChange(): void;
   /** Токен отозван: бот выключается. */
   onRevoked(): void;
@@ -102,9 +103,9 @@ export class Bot {
 
   private openRoom(owner: Owner): Room {
     this.deps.store.claim(owner.chat);
-    const { ports, boot, bot, store, general } = this.deps;
+    const { ports, boot, bot, store, dispatcher } = this.deps;
     const settings = () => this.deps.config.read().config.settings;
-    this.room = new Room(new Chat(this.deps.api, this.sender, owner.chat), this.data, () => store.save(), this.buttons, ports, boot, settings, bot.username, general);
+    this.room = new Room(new Chat(this.deps.api, this.sender, owner.chat), this.data, () => store.save(), this.buttons, ports, boot, settings, bot.username, dispatcher);
     this.room.open();
     return this.room;
   }

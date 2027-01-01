@@ -7,6 +7,7 @@
 #   `...ask`        - запрос человека (UserPromptSubmit);
 #   `perm`          - запрос разрешения (Notification, permission_prompt);
 #   `hook КОМАНДА`  - запрос разрешения Bash через настоящий хук Cyborg (PermissionRequest), ответ хука выводится `hookout: [...]`;
+#   `cyborg ИНСТРУМЕНТ {json}` - ход сессии Cyborg: UserPromptSubmit с текстом, вызов инструмента сервером Cyborg, Stop с «ответ: ...»;
 #   `link`          - строки со ссылкой и абсолютным путём к файлу (для кликов по выводу);
 #   `flood N [W]`   - N строк по W символов (по умолчанию 100) с цветом и номером, в конце строка `FLOOD-DONE N`;
 #   `trickle N`     - N коротких строк по одной записи в pty на строку (поток мелких кусков, как токены ответа), в конце `FLOOD-DONE N`;
@@ -34,6 +35,12 @@ case "$1" in
     exit 0;;
   mcp)
     printf 'Checking MCP server health…\n\nsmk-mcp: https://mcp.example.com (HTTP) - ✔ Connected\nclaude.ai Gmail: https://gmailmcp.example.com/mcp/v1 - ✔ Connected\n'
+    exit 0;;
+esac
+case "$*" in
+  *"--output-format stream-json"*)
+    printf '{"type":"system","subtype":"init","tools":[%s],"mcp_servers":[{"name":"cyborg","status":"connected"}],"permissionMode":"dontAsk","slash_commands":[],"skills":[],"plugins":[]}\n' \
+      "${FAKE_CYBORG_TOOLS:-\"mcp__cyborg__overview\",\"mcp__cyborg__read_answer\",\"mcp__cyborg__open_tab\",\"mcp__cyborg__send_to_tab\",\"mcp__cyborg__close_tabs\"}"
     exit 0;;
 esac
 flood() {
@@ -90,6 +97,14 @@ while IFS= read -r line; do
         out=$(printf '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"%s"},"cwd":"%s"}' "$cmd" "$PWD" | ELECTRON_RUN_AS_NODE=1 "$CYBORG_NODE" "$CYBORG_AGENTD" ask-hook)
       else out=off; fi
       echo "hookout: [$out]";;
+    *"[200~cyborg "*)
+      rest=${line#*cyborg }; rest="${rest%\}*}}"; line="cyborg $rest"
+      url=$(sed -n 's/.*"url":"\([^"]*\)".*/\1/p' "$CYBORG_MCP")
+      token=$(sed -n 's/.*Bearer \([^"]*\)".*/\1/p' "$CYBORG_MCP")
+      printf '{"hook_event_name":"UserPromptSubmit","prompt":"%s"}\n' "$(printf '%s' "$line" | sed 's/"/\\"/g')" >> "$CYBORG_EVENTS"
+      printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"%s","arguments":%s}}' "${rest%% *}" "${rest#* }" |
+        curl -s -X POST "$url" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d @-
+      echo; printf '{"hook_event_name":"Stop","last_assistant_message":"ответ: сделано"}\n' >> "$CYBORG_EVENTS"; echo "cyborg done";;
     link) echo "ссылка:"; echo "https://example.com/docs/start"; echo "файл:"; echo "$PWD/a.txt";;
     "env "*) name=${line#env }; eval "v=\${$name-UNSET}"; echo "envval $name=[$v]";;
     *ask) printf '{"hook_event_name":"UserPromptSubmit"}\n' >> "$CYBORG_EVENTS"; echo "asked";;

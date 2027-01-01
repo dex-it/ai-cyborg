@@ -1314,6 +1314,31 @@ async function telegram() {
   await waitFor('решение дошло до хука сессии', async () => /hookout: \[.*"behavior":"allow"/.test((await terminal()).replace(/\n/g, '')));
   await waitFor('исход в сообщении', () => mainEv('globalThis.__tg.sent.some((m) => /Разрешено/.test(m.text))'));
   log('Telegram: разрешение дано кнопкой, хук сессии его получил');
+
+  await clickMenu(mainEv, 'Сессия Cyborg…');
+  const own = await cdp((await waitFor('окно «Сессия Cyborg»', async () => (await started.pages()).find((p) => /cyborg\.html$/.test(p.url)))).webSocketDebuggerUrl);
+  await waitFor('сессия Cyborg выключена', async () => /выключена/.test(await text0(own.ev, '#cyborg-state')));
+  await own.ev('document.querySelector("#cyborg-enabled").click()');
+  await waitFor('сессия Cyborg ждёт', async () => /ждёт сообщения/.test(await text0(own.ev, '#cyborg-state')));
+  assert.match(await text0(own.ev, '.xterm-rows'), /fake-claude ready/);
+  assert.equal(await own.ev('typeof window.cyborg?.createSession'), 'undefined', 'каналы главного окна видны окну сессии Cyborg');
+  const tabs = () => ev('document.querySelectorAll("#session-list > .session").length');
+  const before = await tabs();
+  const call = (tool, args) => mainEv(`globalThis.__tg.say(${JSON.stringify(`cyborg ${tool} ${JSON.stringify(args)}`)})`);
+  const told = (re) => mainEv(`globalThis.__tg.sent.filter((m) => !m.message_thread_id).map((m) => m.text).filter((t) => ${re}.test(t)).at(-1)`);
+  await call('open_tab', { project: 'Tele', repo, task: 'проверь сборку', reason: 'просьба' });
+  const opened = await waitFor('строка об открытой вкладке', () => told(/Открыта вкладка CC\d+/));
+  await waitFor('ответ сессии Cyborg в общей теме', () => told(/ответ: сделано/));
+  const number = Number(/CC(\d+)/.exec(opened)[1]);
+  await waitFor('вкладка с заданием открыта', async () => (await tabs()) > before);
+  await call('close_tabs', { ids: [1, number], reason: 'просьба' });
+  await waitFor('карточка закрытия', () => told(/Закрыть вкладки/));
+  await waitFor('карточка в окне', () => own.ev('document.querySelectorAll(".cyborg-card").length === 1'));
+  await mainEv('globalThis.__tg.press("Закрыть")');
+  await waitFor('вкладки закрыты', async () => (await tabs()) < before);
+  await waitFor('журнал в окне', async () => /Закрыта вкладка/.test(await text0(own.ev, '#cyborg-actions')));
+  await waitFor('карточка снята', () => own.ev('document.querySelectorAll(".cyborg-card").length === 0'));
+  log('Сессия Cyborg: отвечает в общей теме, открывает вкладку, закрывает по карточке');
   await terminate(started.proc, started.stderr);
   for (const file of readdirSync(data, { recursive: true, withFileTypes: true })) {
     if (file.isFile()) assert.ok(!readFileSync(join(file.parentPath, file.name)).includes(token), `токен открытым текстом в ${file.name}`);

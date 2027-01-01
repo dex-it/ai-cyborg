@@ -6,7 +6,7 @@ import { BindingCode } from './binding.ts';
 import { Bot, nameOf } from './bot.ts';
 import { BotOwnership } from './ownership.ts';
 import type { Boot, BotPorts } from './ports.ts';
-import type { General } from './room.ts';
+import type { Dispatcher, GeneralTopic } from './general.ts';
 import { configFileOf, dataFileOf, lockBaseOf, parseSettings, TelegramConfigStore, TelegramDataStore, tokenFileOf } from './store.ts';
 import { TelegramTokenStore } from './token-store.ts';
 
@@ -20,7 +20,7 @@ export interface ServiceDeps {
   /** Открытый воркспейс; null - его нет, и боту нечего обслуживать. */
   workspace(): { file: string; name: string } | null;
   onChange(): void;
-  general?: General;
+  dispatcher?: Dispatcher;
   /** Подстановка для тестов. */
   api?: (token: string) => TelegramPort;
   pid?: number;
@@ -95,7 +95,7 @@ export class TelegramService {
       ports: this.deps.ports,
       boot: this.boot,
       code: this.code,
-      general: this.deps.general,
+      dispatcher: this.deps.dispatcher,
       onChange: () => this.deps.onChange(),
       onRevoked: () => {
         this.revokedRev = rev;
@@ -125,6 +125,12 @@ export class TelegramService {
 
   sessionEvent(channel: string, payload: unknown): void {
     this.running?.bot.room?.sessionEvent(channel, payload);
+  }
+
+  /** Общая тема для сессии Cyborg; null - бот сейчас не пишет. */
+  general(): GeneralTopic | null {
+    const state = this.state().kind;
+    return state === 'working' || state === 'offline' ? (this.running?.bot.room?.general ?? null) : null;
   }
 
   view(): TelegramView {

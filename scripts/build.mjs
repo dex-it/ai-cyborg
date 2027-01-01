@@ -30,6 +30,23 @@ await build({
 });
 await build({
   ...common,
+  entryPoints: ['src/main/cyborg-preload.ts'],
+  outfile: 'dist/cyborg-preload.js',
+  platform: 'node',
+  format: 'cjs',
+  target: 'node22',
+  external: ['electron'],
+});
+await build({
+  ...common,
+  entryPoints: ['src/renderer/cyborg.ts'],
+  outfile: 'dist/renderer/cyborg.js',
+  platform: 'browser',
+  format: 'iife',
+  target: 'chrome130',
+});
+await build({
+  ...common,
   entryPoints: ['src/agentd/agentd.ts'],
   outfile: 'dist/agentd.js',
   platform: 'node',
@@ -53,6 +70,8 @@ cpSync('assets/icon.png', 'dist/icon.png');
 cpSync('plugins', 'dist/plugins', { recursive: true, filter: (src) => basename(src) !== 'tests' });
 cpSync('src/renderer/index.html', 'dist/renderer/index.html');
 cpSync('src/renderer/styles.css', 'dist/renderer/styles.css');
+cpSync('src/renderer/cyborg.html', 'dist/renderer/cyborg.html');
+cpSync('src/renderer/cyborg.css', 'dist/renderer/cyborg.css');
 cpSync('node_modules/@xterm/xterm/css/xterm.css', 'dist/renderer/xterm.css');
 // Monaco грузится своим AMD-загрузчиком из min-сборки: так не нужно бандлить его воркеры.
 cpSync('node_modules/monaco-editor/min/vs', 'dist/renderer/vs', { recursive: true });
