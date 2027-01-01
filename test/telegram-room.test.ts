@@ -111,6 +111,25 @@ describe('сообщения о сессиях (FR-23005, NFR-23003)', () => {
     assert.deepEqual(rig.tg.labels(), []);
   });
 
+  it('новая сессия не началась: сообщение в её теме; человек за компьютером ответил сам - не уходит', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const rig = await bound(t);
+    rig.sessions.add(1, { state: 'starting' });
+    rig.event('session:stalled', { id: 1 });
+    await settle();
+    assert.match(rig.tg.texts(rig.tg.threadOf('CC1')).join(), /Сессия не началась: .*доверии к папке\. Ответь в окне Cyborg/);
+    rig.ports.awayNow = false;
+    rig.sessions.add(2, { state: 'starting' });
+    rig.sessions.add(3, { state: 'starting' });
+    rig.event('session:stalled', { id: 2 });
+    rig.event('session:stalled', { id: 3 });
+    await activity(rig, 2, 'waiting');
+    rig.ports.awayNow = true;
+    t.mock.timers.tick(5000);
+    await settle();
+    assert.deepEqual([...rig.tg.topics.values()].map((name) => name.slice(0, 3)), ['CC1', 'CC3']);
+  });
+
   it('человек за компьютером: сообщение ждёт его ухода; ответил раньше - не уходит', async (t) => {
     t.mock.timers.enable({ apis: ['setInterval'] });
     const rig = await bound(t, { away: false });

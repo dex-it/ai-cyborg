@@ -123,6 +123,7 @@ export class Room {
     const { id, event, reason, text, full } = payload as { id: number; event?: string; reason?: string; text?: string; full?: string };
     if (channel === 'session:activity') this.notices.activity(id, event);
     else if (channel === 'session:waiting') this.notices.waiting(id, reason ?? '');
+    else if (channel === 'session:stalled') this.notices.stalled(id);
     else if (channel === 'session:report') this.notices.report(id, text ?? '', full ?? '');
     else if (channel === 'session:exit') this.notices.exit(payload as ExitEvent);
     else if (channel === 'session:task' || channel === 'session:cwd') this.topics.rename(id);

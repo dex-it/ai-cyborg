@@ -4,11 +4,11 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { LOGIN_GATE, MCP_SESSION_PROMPT, PRELAUNCH_GATE, SESSION_PROMPT } from './claude-args.ts';
+import { LAUNCH_EVENT, LAUNCH_MARK, LOGIN_GATE, MCP_SESSION_PROMPT, PRELAUNCH_GATE, SESSION_PROMPT } from './claude-args.ts';
 import { useManagedEnv, type EnvPort, type Overlay } from './child-env.ts';
 import { prepareEventsDir, createEventsFile } from './events-store.ts';
 import type { HumanMessage, HumanState } from './human-message.ts';
-import { SessionManager, SETTINGS_TTL_MS, SUBMIT_DELAY_MS, waitingReason } from './sessions.ts';
+import { LAUNCH_WAIT_MS, SessionManager, SETTINGS_TTL_MS, SUBMIT_DELAY_MS, waitingReason } from './sessions.ts';
 import { DISPLAY_HOOK_COMMAND, HOOK_COMMAND, hookSettings } from './session-state.ts';
 
 const mode = (p: string) => fs.statSync(p).mode & 0o777;
@@ -297,6 +297,40 @@ test('waitingReason: только ожидание человека, текст 
   assert.equal(waitingReason({ hook_event_name: 'UserPromptSubmit' }), null);
 });
 
+test('SessionManager: claude запущен, а SessionStart не пришёл за 15 секунд - session:stalled один раз; началась, вышла или ещё идёт подготовка - молчит', async (t) => {
+  const advance = clock(t);
+  const events: { channel: string; payload: any }[] = [];
+  const { manager, eventsDir } = managerIn(t, events);
+  const open = () => {
+    const id = manager.create('p', os.tmpdir(), []);
+    return { id, append: (name: string) => fs.appendFileSync(path.join(eventsDir, `${process.pid}-${id}.jsonl`), `${JSON.stringify({ hook_event_name: name })}\n`) };
+  };
+  const stalled = () => events.filter((e) => e.channel === 'session:stalled').map((e) => e.payload.id);
+  const [waits, starts, exits, prepares] = [open(), open(), open(), open()];
+  for (const tab of [waits, starts, exits]) tab.append(LAUNCH_EVENT);
+  await pause(100);
+  starts.append('SessionStart');
+  await until(() => manager.info(starts.id)?.state === 'waiting');
+  manager.kill(exits.id);
+  await advance(LAUNCH_WAIT_MS - 1);
+  assert.deepEqual(stalled(), []);
+  await advance(LAUNCH_WAIT_MS * 2);
+  assert.deepEqual(stalled(), [waits.id]);
+  assert.equal(manager.info(prepares.id)?.state, 'starting');
+  assert.equal(manager.info(waits.id)?.state, 'starting');
+  assert.ok(!events.some((e) => e.channel === 'session:activity' && e.payload.event === LAUNCH_EVENT), 'запуск - не работа сессии');
+});
+
+test('LAUNCH_MARK: строка события уходит в файл; недоступный файл запуску не мешает', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-lm-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = (file: string) => spawnSync('/bin/sh', ['-c', `set -e\n${LAUNCH_MARK}\necho дальше`], { encoding: 'utf8', env: { ...process.env, CYBORG_EVENTS: file } }).stdout;
+  const file = path.join(dir, 'e.jsonl');
+  assert.equal(run(file), 'дальше\n');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { hook_event_name: LAUNCH_EVENT });
+  assert.equal(run(path.join(dir, 'нет', 'e.jsonl')), 'дальше\n');
+});
+
 test('SessionManager: после Stop «ждёт» объявляется, только если сессия промолчала задержку', async (t) => {
   const advance = clock(t);
   const events: { channel: string; payload: any }[] = [];
@@ -551,7 +585,7 @@ test('SessionManager с MCP: конфиг сессии в файле 0600, кл�
 test('SessionManager без MCP запускает claude без --mcp-config', (t) => {
   const { manager, box } = spawningManager(t);
   manager.create('p', os.tmpdir(), []);
-  assert.equal(box.call.args[1], `${LOGIN_GATE}\nexec claude --settings "$CYBORG_SETTINGS" "$@"`);
+  assert.equal(box.call.args[1], `${LOGIN_GATE}\n${LAUNCH_MARK}\nexec claude --settings "$CYBORG_SETTINGS" "$@"`);
   assert.equal(box.call.args[4], SESSION_PROMPT);
   assert.equal('CYBORG_MCP' in box.call.env, false);
   assert.equal('CYBORG_PLUGIN' in box.call.env, false);
@@ -561,13 +595,13 @@ test('SessionManager: команда проекта перед запуском 
   const { manager, box } = spawningManager(t);
   manager.prelaunch = (project) => (project === 'p' ? 'export KEY=secret' : '');
   manager.create('p', os.tmpdir(), [], undefined, 'sid');
-  assert.equal(box.call.args[1], `${PRELAUNCH_GATE}\n${LOGIN_GATE}\nexec claude --settings "$CYBORG_SETTINGS" "$@"`);
+  assert.equal(box.call.args[1], `${PRELAUNCH_GATE}\n${LOGIN_GATE}\n${LAUNCH_MARK}\nexec claude --settings "$CYBORG_SETTINGS" "$@"`);
   assert.equal(box.call.env.CYBORG_PRELAUNCH, 'export KEY=secret');
   assert.ok(!box.call.args.join(' ').includes('secret'));
   const other = spawningManager(t);
   other.manager.prelaunch = manager.prelaunch;
   other.manager.create('q', os.tmpdir(), []);
-  assert.equal(other.box.call.args[1], `${LOGIN_GATE}\nexec claude --settings "$CYBORG_SETTINGS" "$@"`);
+  assert.equal(other.box.call.args[1], `${LOGIN_GATE}\n${LAUNCH_MARK}\nexec claude --settings "$CYBORG_SETTINGS" "$@"`);
   assert.equal('CYBORG_PRELAUNCH' in other.box.call.env, false);
 });
 
@@ -600,7 +634,7 @@ test('SessionManager с плагином без MCP: скиллы подключ
   const { manager, box } = spawningManager(t);
   manager.plugins = () => ({ dirs: ['/app/plugins/cyborg'], core: true });
   manager.create('p', os.tmpdir(), []);
-  assert.equal(box.call.args[1], `${LOGIN_GATE}\nexec claude --settings "$CYBORG_SETTINGS" "$@"`);
+  assert.equal(box.call.args[1], `${LOGIN_GATE}\n${LAUNCH_MARK}\nexec claude --settings "$CYBORG_SETTINGS" "$@"`);
   assert.deepEqual(box.call.args.slice(3, 5), ['--plugin-dir', '/app/plugins/cyborg']);
   assert.equal(box.call.args[6], SESSION_PROMPT);
 });
