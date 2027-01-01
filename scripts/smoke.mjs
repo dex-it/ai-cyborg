@@ -1264,6 +1264,12 @@ async function telegram() {
       tg.updates.push({ update_id: tg.next++, message: { message_id: tg.next, date: Math.floor(Date.now() / 1000), from, chat: { id: 77, type: 'private' }, text, ...(thread ? { message_thread_id: thread, is_topic_message: true } : {}) } });
       tg.wake?.();
     };
+    tg.press = (label) => {
+      const at = tg.sent.findLastIndex((m) => m.reply_markup?.inline_keyboard?.flat().some((k) => k.text === label));
+      const key = tg.sent[at].reply_markup.inline_keyboard.flat().find((k) => k.text === label);
+      tg.updates.push({ update_id: tg.next++, callback_query: { id: 'c' + tg.next, from: { id: 77, is_bot: false, first_name: 'Проба' }, data: key.callback_data, message: { message_id: 1001 + at, date: 0, chat: { id: 77, type: 'private' }, message_thread_id: tg.sent[at].message_thread_id } } });
+      tg.wake?.();
+    };
     return 1;
   })()`);
   await clickMenu(mainEv, 'Telegram…');
@@ -1299,6 +1305,15 @@ async function telegram() {
   await mainEv(`globalThis.__tg.say('ответ из телефона', ${notice.message_thread_id})`);
   await waitFor('текст из Telegram в терминале', async () => /ответ из телефона/.test(await terminal()));
   log('Telegram: ожидание сессии пришло в её тему, текст из темы - в сессию');
+
+  await send('Input.insertText', { text: 'hook npm test' });
+  await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await waitFor('запрос разрешения с кнопками', () => mainEv('globalThis.__tg.sent.some((m) => /npm test/.test(m.text) && m.reply_markup?.inline_keyboard?.flat().some((k) => k.text === "Разрешить"))'));
+  await mainEv('globalThis.__tg.press("Разрешить")');
+  await waitFor('решение дошло до хука сессии', async () => /hookout: \[.*"behavior":"allow"/.test((await terminal()).replace(/\n/g, '')));
+  await waitFor('исход в сообщении', () => mainEv('globalThis.__tg.sent.some((m) => /Разрешено/.test(m.text))'));
+  log('Telegram: разрешение дано кнопкой, хук сессии его получил');
   await terminate(started.proc, started.stderr);
   for (const file of readdirSync(data, { recursive: true, withFileTypes: true })) {
     if (file.isFile()) assert.ok(!readFileSync(join(file.parentPath, file.name)).includes(token), `токен открытым текстом в ${file.name}`);

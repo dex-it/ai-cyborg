@@ -1244,7 +1244,7 @@ api.on<{ id: number; event?: string }>('session:activity', ({ id, event }) => {
     const asked = findSession(id);
     if (asked) commandBars.suggest(asked.command, []);
   }
-  if (event === 'UserPromptSubmit' || event === 'PostToolUse' || event === 'PostToolUseFailure') findSession(id)?.stripTab.classList.add('busy');
+  if (event === 'UserPromptSubmit' || event === 'PermissionAnswered' || event === 'PostToolUse' || event === 'PostToolUseFailure') findSession(id)?.stripTab.classList.add('busy');
   if (active?.id !== id) return;
   const session = active;
   clearTimeout(refreshTimer);

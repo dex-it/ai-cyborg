@@ -7,7 +7,7 @@ import { claudeArgs, LOGIN_GATE, MCP_CHILD_PROMPT, MCP_SESSION_PROMPT, modelArgs
 import { childEnvNow, envStampNow, loginShell, staleNames, type EnvStamp } from './child-env.ts';
 import { cleanMessage } from './clean-text.ts';
 import { DraftTracker } from './draft.ts';
-import { ACCEPT_POLL_MS, ACCEPT_TIMEOUT_MS, fileSize, HUMAN_QUEUE_TTL_MS, queuedInJournal, sameText, type HumanMessage, type HumanState, type Outgoing } from './human-message.ts';
+import { ACCEPT_POLL_MS, ACCEPT_TIMEOUT_MS, fileSize, HUMAN_QUEUE_TTL_MS, interruptedInJournal, queuedInJournal, sameText, type HumanMessage, type HumanState, type Outgoing } from './human-message.ts';
 import { parseSuggestions } from './suggestions.ts';
 import { childExitText, REPORT_ACCEPTED, REPORTED_ERROR, reportNote, reportText } from './report-text.ts';
 import { clipPrompt, hookSettings, isToolEnd, isToolEvent, notePrompt, track, waitingReason, type SessionContext, type SessionEvent, type SessionState } from './session-state.ts';
@@ -83,6 +83,7 @@ interface Session {
   outbox: Outgoing[];
   outboxTimer?: NodeJS.Timeout;
   lastEventAt: number;
+  interruptTimer?: NodeJS.Timeout;
   delivering?: boolean;
   /** Сообщение вставлено, а Enter ждёт конца вызова инструмента, начатого между вставкой и Enter. */
   submitPending?: boolean;
@@ -152,6 +153,9 @@ export type SayResult = 'sent' | 'sent-working' | 'queued';
 export const SUBMIT_DELAY_MS = 150;
 
 const TERMINATE_WAIT_MS = 5000;
+const INTERRUPT_CHECKS = 5;
+// Esc, Ctrl+C, Enter и цифра - ими прерывают ход либо отказывают в диалоге.
+const mayInterrupt = (data: string): boolean => /^(?:\x1b|\x03|\r|\d)$/.test(data);
 
 export const SETTINGS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -246,9 +250,14 @@ export class SessionManager {
   prelaunch: (project: string, cwd: string) => string = () => '';
   /** dist/agentd.js: им хук MessageDisplay прячет комментарий кнопок; нет файла - комментарий виден. */
   agentd: string | null = null;
+  /** Файл-признак: запросы сессий можно решать извне (asks.ts). */
+  readonly askFlag: string;
+  /** События хуков по мере чтения. */
+  onEvent: ((id: number, event: SessionEvent) => void) | null = null;
   outboxDelayMs = 2000;
   humanQueueTtlMs = HUMAN_QUEUE_TTL_MS;
   acceptTimeoutMs = ACCEPT_TIMEOUT_MS;
+  interruptPollMs = 700;
   /** Номер разговора дочерней сессии: приходит с первым событием хука и после /clear. */
   onChild: ((sid: string) => void) | null = null;
 
@@ -259,6 +268,7 @@ export class SessionManager {
     this.stopDelayMs = stopDelayMs;
     this.eventsDir = path.join(userData, 'sessions');
     prepareEventsDir(this.eventsDir);
+    this.askFlag = path.join(this.eventsDir, `${process.pid}-ask`);
     this.removeOrphanedEvents();
     // Экземпляр другой версии с тем же userData не подменит сессиям набор хуков.
     this.settingsFile = path.join(userData, `claude-hooks-${createHash('sha256').update(JSON.stringify(this.settings)).digest('hex').slice(0, 12)}.json`);
@@ -297,6 +307,7 @@ export class SessionManager {
       COLORTERM: 'truecolor',
       CYBORG_EVENTS: eventsFile,
       CYBORG_SETTINGS: this.settingsFile,
+      CYBORG_ASK: this.askFlag,
       ...(prelaunch ? { CYBORG_PRELAUNCH: prelaunch } : {}),
       ...(this.agentd ? { CYBORG_NODE: process.execPath, CYBORG_AGENTD: this.agentd } : {}),
     });
@@ -673,8 +684,32 @@ export class SessionManager {
     if (!args) return;
     const session = this.sessions.get(args.id);
     // Клавиши на вопросе и запуске уходят в диалог, а не в поле ввода.
-    if (session && session.state !== 'asking' && session.state !== 'starting') session.draft.feed(args.data);
+    const inDialog = session?.state === 'asking' || session?.state === 'starting' || (!!session?.inFlight.size && /^\d$/.test(args.data));
+    if (session && !inDialog) session.draft.feed(args.data);
     this.guarded(args.id, (t) => t.write(args.data));
+    if (session && mayInterrupt(args.data)) this.watchInterrupt(session);
+  }
+
+  private watchInterrupt(session: Session): void {
+    clearTimeout(session.interruptTimer);
+    if (session.remote || (session.state !== 'working' && session.state !== 'asking')) return;
+    const check = (left: number): void => {
+      session.interruptTimer = setTimeout(() => {
+        if (interruptedInJournal(session.transcript)) this.interrupted(session);
+        else if (left > 1) check(left - 1);
+      }, this.interruptPollMs);
+      session.interruptTimer.unref?.();
+    };
+    check(INTERRUPT_CHECKS);
+  }
+
+  private interrupted(session: Session): void {
+    this.readEvents(session);
+    if (session.state !== 'working' && session.state !== 'asking') return;
+    for (const [id, agent] of session.inFlight) if (agent === '') session.inFlight.delete(id);
+    Object.assign(session, { state: 'waiting', reason: undefined, background: false });
+    this.emit('session:activity', { id: session.id, event: 'Interrupted' });
+    this.scheduleOutbox(session);
   }
 
   resize(id: unknown, cols: unknown, rows: unknown): void {
@@ -722,7 +757,7 @@ export class SessionManager {
   // Убитый экземпляр не доходит до onExit, и его файлы событий остаются.
   private removeOrphanedEvents(): void {
     for (const name of fs.readdirSync(this.eventsDir)) {
-      const pid = Number(/^(\d+)-\d+\.(?:jsonl|mcp\.json)$/.exec(name)?.[1]);
+      const pid = Number(/^(\d+)-(?:\d+\.(?:jsonl|mcp\.json)|ask)$/.exec(name)?.[1]);
       if (pid && pid !== process.pid && !isAlive(pid)) fs.rmSync(path.join(this.eventsDir, name), { force: true });
     }
   }
@@ -853,10 +888,21 @@ export class SessionManager {
     return true;
   }
 
-  /**
-   * Строки событий хука: из файла (live) либо с канала хоста. replay - догон после отсутствия:
-   * состояние, cwd, ответ и кнопки считаются по всем событиям, уведомление и задержка Stop - только по последнему.
-   */
+  /** Прочитать записанные события сейчас, не дожидаясь наблюдателя. */
+  sync(id: number): void {
+    const session = this.sessions.get(id);
+    if (session && !session.remote && session.state !== 'exited') this.readEvents(session);
+  }
+
+  /** Запрос сессии решён извне: события об этом не будет, пока не кончится разрешённый вызов. */
+  answered(id: number): void {
+    const session = this.sessions.get(id);
+    if (session?.state !== 'asking') return;
+    Object.assign(session, { state: 'working', reason: undefined });
+    this.emit('session:activity', { id, event: 'PermissionAnswered' });
+  }
+
+  /** replay - догон после отсутствия: уведомление и задержка Stop - только по последнему событию, иначе человек получил бы их за всё пропущенное. */
   ingest(id: number, lines: string[], { replay }: { replay: boolean }): void {
     const session = this.sessions.get(id);
     if (!session || session.state === 'exited') return;
@@ -907,6 +953,7 @@ export class SessionManager {
     }
     noteCall(session.inFlight, event);
     track(session, event);
+    this.onEvent?.(session.id, event);
     if (session.state === 'asking') this.askQueued(session, `сессия ждёт человека: ${(session.reason ?? '').toLowerCase()}`);
     this.noteContext(session, event);
     this.scheduleOutbox(session);

@@ -1,6 +1,7 @@
 import type { TelegramSettings } from '../../shared/telegram.ts';
 import type { SessionInfo } from '../sessions.ts';
 import type { TgCallback } from './api.ts';
+import { Asks } from './asks.ts';
 import { FULL_PREFIX, type Buttons, type Key } from './buttons.ts';
 import type { Chat } from './chat.ts';
 import { Inbox } from './inbox.ts';
@@ -13,6 +14,7 @@ const LIST_CHUNK = 30;
 
 const HELP = [
   'Тема - вкладка Cyborg: бот пишет туда, когда сессия закончила ход или ждёт, а твой текст уходит в эту сессию.',
+  'Вопрос и разрешение решаются кнопками под сообщением либо в окне Cyborg - как раньше успеешь.',
   '/sessions - все вкладки воркспейса с переходом в их темы.',
   '/help - эта подсказка.',
 ].join('\n\n');
@@ -29,6 +31,7 @@ export class Room {
   readonly topics: Topics;
   readonly notices: Notices;
   readonly inbox: Inbox;
+  readonly asks: Asks;
 
   constructor(
     readonly chat: Chat,
@@ -42,12 +45,14 @@ export class Room {
     private readonly general: General = () => false,
   ) {
     this.topics = new Topics(chat, data, save, ports, boot);
-    this.notices = new Notices(chat, this.topics, buttons, ports, settings);
-    this.inbox = new Inbox(chat, this.topics, buttons, ports.sessions, data, save);
+    this.notices = new Notices(chat, this.topics, buttons, ports, settings, ports.askGraceMs);
+    this.asks = new Asks(chat, this.topics, this.notices, buttons, ports, data, save, () => settings().content === 'reason');
+    this.inbox = new Inbox(chat, this.topics, buttons, ports.sessions, data, save, this.asks);
   }
 
   open(): void {
     this.inbox.restore();
+    this.asks.start();
     this.topics.closeOrphans();
   }
 
@@ -151,6 +156,7 @@ export class Room {
   }
 
   close(): void {
+    this.asks.stop();
     this.inbox.stop();
     this.notices.stop();
   }

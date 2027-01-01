@@ -54,6 +54,7 @@ import { direnvCommand, prelaunchDialog, PrelaunchGate, PrelaunchStore, type Pre
 import { SessionManager, sessionEnv } from './sessions';
 import { resumeSession } from './session-resume';
 import { McpServer } from './mcp';
+import { AskDesk } from './asks';
 import { isSideId, SideQuestions } from './side-questions';
 import { createSessionTools, Handoffs, type ButtonsToolsPort, type PassportToolsPort, type RemoteToolsPort, type SessionsPort } from './session-tools';
 import { collectGitAuth, HOST_AGNOSTIC_TOKEN_ENV } from './remote/auth';
@@ -199,7 +200,9 @@ const passportPort: PassportToolsPort = {
   close: (caller, args) => passport.close(caller, args),
 };
 const sideQuestions = new SideQuestions();
-const mcpServer = new McpServer(createSessionTools(sessionsPort, handoffs, closeSession, undefined, remoteTools, buttonsPort, passportPort), app.getVersion(), sideQuestions);
+const asks = new AskDesk({ flag: sessions.askFlag, sync: (id) => sessions.sync(id), answered: (id) => sessions.answered(id) });
+sessions.onEvent = (id, event) => asks.event(id, event);
+const mcpServer = new McpServer(createSessionTools(sessionsPort, handoffs, closeSession, undefined, remoteTools, buttonsPort, passportPort), app.getVersion(), sideQuestions, asks);
 // На Linux без связки ключей safeStorage шифрует постоянным ключом: такое хранение токен на диск не пускает.
 const secretCrypt = {
   available: (): boolean => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
@@ -491,6 +494,7 @@ const telegram = new TelegramService({
   fetch: ((url, init) => net.fetch(url, init)) as Fetch,
   ports: {
     sessions,
+    asks,
     projectName: (id) => projects.load().projects.find((p) => p.id === id)?.name ?? id,
     remoteSid: (id) => remote.sidOf(id),
     away: userAway,
@@ -500,7 +504,10 @@ const telegram = new TelegramService({
   workspace: () => (current.file ? { file: current.file, name: workspaceDisplayName(current.file) } : null),
   onChange: () => sendToWindow('telegram:changed', telegram.view()),
 });
-onSessionEvent = (channel, payload) => telegram.sessionEvent(channel, payload);
+onSessionEvent = (channel, payload) => {
+  if (channel === 'session:exit') asks.drop((payload as { id: number }).id);
+  telegram.sessionEvent(channel, payload);
+};
 
 let quitting = false;
 app.on('before-quit', () => {
@@ -914,7 +921,10 @@ ipcMain.handle('mrs:details', (_event, id: unknown) => {
   return mrs.details(valid);
 });
 // Аргументы не проверены: SessionManager отбрасывает недопустимые (session-args.ts), главный процесс не бросает.
-ipcMain.on('session:input', (_event, id: unknown, data: unknown) => sessions.write(id, data));
+ipcMain.on('session:input', (_event, id: unknown, data: unknown) => {
+  asks.keys(id, data);
+  sessions.write(id, data);
+});
 ipcMain.handle('side:ask', (_event, id: unknown, prompt: unknown, askId: unknown) =>
   typeof id === 'number' && typeof prompt === 'string' && isSideId(askId) ? sideQuestions.ask(id, prompt, askId) : { ok: false, reason: 'bad-request' },
 );

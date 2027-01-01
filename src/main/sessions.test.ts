@@ -1143,6 +1143,37 @@ test('SessionManager.sayHuman: очередь - отзыв, срок, вопро
   assert.deepEqual(writes, []);
 });
 
+test('SessionManager: ход прерван в терминале - сессия ждёт, очередь уходит; без записи в журнале состояние прежнее', async (t) => {
+  const { manager, id, writes, push, advance } = talkingManager(t, 0);
+  const journal = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-j-')), 'j.jsonl');
+  t.after(() => fs.rmSync(path.dirname(journal), { recursive: true, force: true }));
+  const note = (entry: object): void => fs.appendFileSync(journal, JSON.stringify(entry) + '\n');
+  note({ isSidechain: false, type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+  note({ isSidechain: false, type: 'assistant', message: { content: [{ type: 'tool_use' }] } });
+  await push({ hook_event_name: 'UserPromptSubmit', transcript_path: journal });
+  await push({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1' });
+  const message = human();
+  manager.sayHuman(id, 'дальше', message);
+  manager.write(id, '\x1b');
+  await advance(5000);
+  assert.equal(manager.info(id)?.state, 'working', 'прежнее прерывание не в счёт');
+  note({ isSidechain: false, type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } });
+  note({ type: 'last-prompt', lastPrompt: 'x' });
+  manager.write(id, '\x1b');
+  await advance(1000);
+  assert.equal(manager.info(id)?.state, 'waiting');
+  await advance(SUBMIT_DELAY_MS + 50);
+  assert.deepEqual(writes.slice(2), ['\x1b[200~дальше\x1b[201~', '\r']);
+  await push({ hook_event_name: 'UserPromptSubmit', prompt: 'дальше' });
+  assert.deepEqual(kinds(message), ['queued', 'sent']);
+  await push({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't2' });
+  await push({ hook_event_name: 'Notification', notification_type: 'permission_prompt' });
+  note({ isSidechain: false, type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } });
+  manager.write(id, '3');
+  await advance(1000);
+  assert.equal(manager.info(id)?.state, 'waiting', 'отказ в диалоге');
+});
+
 test('SessionManager.sayHuman: из очереди уходит после вызова инструмента и подтверждается', async (t) => {
   const { manager, id, writes, push, advance } = talkingManager(t, 0);
   await push({ hook_event_name: 'UserPromptSubmit' });

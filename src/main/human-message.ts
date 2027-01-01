@@ -29,6 +29,7 @@ export const HUMAN_QUEUE_TTL_MS = 30 * 60_000;
 export const ACCEPT_TIMEOUT_MS = 10_000;
 export const ACCEPT_POLL_MS = 500;
 const JOURNAL_MAX = 4 * 1024 * 1024;
+const TAIL_MAX = 256 * 1024;
 
 const flat = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
@@ -46,11 +47,10 @@ export const fileSize = (file: string | undefined): number => {
   }
 };
 
-/** Текст, введённый посреди хода, Claude Code ставит в свою очередь: события UserPromptSubmit нет, запись есть в журнале разговора. */
-export function queuedInJournal(file: string | undefined, from: number, text: string, within = false): boolean {
+function linesFrom(file: string | undefined, from: number): string[] {
+  const start = Math.max(0, from);
   const size = fileSize(file);
-  if (!file || size <= from) return false;
-  const start = Math.max(from, size - JOURNAL_MAX);
+  if (!file || size <= start) return [];
   const buffer = Buffer.alloc(size - start);
   try {
     const fd = fs.openSync(file, 'r');
@@ -60,17 +60,35 @@ export function queuedInJournal(file: string | undefined, from: number, text: st
       fs.closeSync(fd);
     }
   } catch {
-    return false;
+    return [];
   }
-  return buffer
-    .toString('utf8')
-    .split('\n')
-    .some((line) => {
-      if (!line.includes('"queue-operation"') || !line.includes('"enqueue"')) return false;
-      try {
-        return sameText((JSON.parse(line) as { content?: unknown }).content, text, within);
-      } catch {
-        return false;
-      }
-    });
+  return buffer.toString('utf8').split('\n');
+}
+
+/** Текст, введённый посреди хода, Claude Code ставит в свою очередь: события UserPromptSubmit нет, запись есть в журнале разговора. */
+export function queuedInJournal(file: string | undefined, from: number, text: string, within = false): boolean {
+  return linesFrom(file, Math.max(from, fileSize(file) - JOURNAL_MAX)).some((line) => {
+    if (!line.includes('"queue-operation"') || !line.includes('"enqueue"')) return false;
+    try {
+      return sameText((JSON.parse(line) as { content?: unknown }).content, text, within);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Ход прерван в терминале (Esc, отказ): события хука об этом нет, последняя запись разговора в журнале - есть. */
+export function interruptedInJournal(file: string | undefined): boolean {
+  for (const line of linesFrom(file, fileSize(file) - TAIL_MAX).reverse()) {
+    if (!/"type":"(?:user|assistant)"/.test(line)) continue;
+    try {
+      const entry = JSON.parse(line) as { type?: string; isSidechain?: boolean; message?: { content?: unknown } };
+      if (entry.isSidechain || (entry.type !== 'user' && entry.type !== 'assistant')) continue;
+      const content = entry.message?.content;
+      return entry.type === 'user' && Array.isArray(content) && content.some((part: { text?: unknown }) => typeof part?.text === 'string' && part.text.startsWith('[Request interrupted by user'));
+    } catch {
+      continue;
+    }
+  }
+  return false;
 }

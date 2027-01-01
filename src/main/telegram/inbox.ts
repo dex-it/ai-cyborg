@@ -1,5 +1,6 @@
 import { cleanMessage } from '../clean-text.ts';
 import type { HumanMessage, HumanState } from '../human-message.ts';
+import type { Asks } from './asks.ts';
 import type { ButtonGroup, Buttons, Key } from './buttons.ts';
 import { StatusLine, type Chat } from './chat.ts';
 import type { BotSessions } from './ports.ts';
@@ -8,6 +9,7 @@ import type { Topics } from './topics.ts';
 
 export const STALE_MS = 2 * 60_000;
 const LIST_MAX = 3500;
+const MISSED = 'Вопрос уже закрыт. Отправить текст обычным сообщением?';
 
 /** Почему текст нельзя отправить в сессию; null - можно. */
 export function textProblem(text: string): string | null {
@@ -37,6 +39,7 @@ export class Inbox {
     private readonly sessions: BotSessions,
     private readonly data: TelegramData,
     private readonly save: () => void,
+    private readonly asks: Pick<Asks, 'take' | 'missed'>,
   ) {}
 
   /** Тексты одной темы в порядке отправки. */
@@ -44,7 +47,15 @@ export class Inbox {
     const now = this.chat.api.now();
     const stale = items.filter((item) => now - item.date * 1000 > STALE_MS);
     if (stale.length) this.offer(stale, 'Написано больше двух минут назад, Cyborg был недоступен. Отправить?');
-    for (const item of items) if (!stale.includes(item)) this.submit(item);
+    const missed = items.filter((item) => !stale.includes(item) && this.isMissed(item));
+    if (missed.length) this.offer(missed, MISSED);
+    for (const item of items) if (!stale.includes(item) && !missed.includes(item)) this.submit(item);
+  }
+
+  private isMissed(item: InboxItem): boolean {
+    const topic = item.thread === undefined ? undefined : this.topics.byThread(item.thread);
+    const session = topic && this.topics.sessionOf(topic);
+    return !!session && typeof session !== 'string' && this.asks.missed(session.id, item);
   }
 
   /** Тексты прошлого запуска без исхода: дошёл ли он до сессии, уже не узнать. */
@@ -91,11 +102,24 @@ export class Inbox {
     this.save();
     const topic = item.thread === undefined ? undefined : this.topics.byThread(item.thread);
     const session = topic ? this.topics.sessionOf(topic) : 'вкладка закрыта';
+    const taken = typeof session === 'string' ? null : this.asks.take(session.id, item);
+    if (taken) return this.answering(item, taken, status);
     const problem = typeof session === 'string' ? session : textProblem(item.text);
     if (problem || typeof session === 'string') return this.finish(item, `Не доставлено: ${problem}`, status);
     const delivery: Delivery = { item, id: session.id, status, message: { force, onState: (state) => this.onState(delivery, state) } };
     this.active.add(delivery);
     this.sessions.sayHuman(session.id, item.text, delivery.message);
+  }
+
+  /** Текст ушёл своим ответом на вопрос сессии. */
+  private answering(item: InboxItem, taken: Promise<string | null>, status: StatusLine): void {
+    item.outcome = 'Не подтверждено, проверь окно';
+    this.save();
+    void taken.then((outcome) => {
+      if (this.stopped) return;
+      if (outcome === null) this.offer([item], MISSED);
+      else this.finish(item, outcome, status);
+    });
   }
 
   private onState(delivery: Delivery, state: HumanState): void {

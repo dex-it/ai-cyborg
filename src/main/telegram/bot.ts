@@ -57,7 +57,7 @@ export class Bot {
   state: TelegramState = { kind: 'offline', detail: 'подключаюсь' };
   room: Room | null = null;
   private readonly buttons = new Buttons();
-  private readonly sender: Sender;
+  private sender: Sender;
   private readonly data: TelegramData;
   private readonly controller = new AbortController();
   private stopped = false;
@@ -65,7 +65,11 @@ export class Bot {
 
   constructor(private readonly deps: BotDeps) {
     this.data = deps.store.open(deps.bot.id);
-    this.sender = new Sender({
+    this.sender = this.newSender();
+  }
+
+  private newSender(): Sender {
+    return new Sender({
       offline: (reason) => this.setState({ kind: 'offline', detail: reason }),
       online: () => this.setState({ kind: 'working' }),
       fatal: (error) => this.fatal(error),
@@ -86,7 +90,12 @@ export class Bot {
     const { config } = this.deps.config.read();
     const owner = config.owner;
     if (this.room && owner && this.room.chat.id === owner.chat) return;
-    this.room?.close();
+    if (this.room) {
+      this.room.close();
+      // Неотправленное прежнему человеку уже не уходит.
+      this.sender.stop();
+      this.sender = this.newSender();
+    }
     this.room = null;
     if (owner) this.openRoom(owner);
   }

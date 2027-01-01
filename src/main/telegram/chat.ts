@@ -100,15 +100,14 @@ export class Chat {
   }
 
   /** Текст целиком: сообщениями подряд либо файлом. Отклоняется, если хоть одна часть не дошла. */
-  async full(thread: number | undefined, text: string, fileName: string, rows: Key[][] = []): Promise<void> {
+  async full(thread: number | undefined, text: string, fileName: string): Promise<void> {
     const parts = splitText(text);
     if (parts.length > MAX_PARTS) {
       if (!(await this.sender.send(() => this.api.sendFile(this.id, thread, fileName, text)))) throw new Error('файл не отправлен');
-      if (rows.length) await this.sender.send(() => this.post(thread, { note: 'Текст целиком - в файле выше' }, { rows }));
       return;
     }
-    for (const [i, part] of parts.entries()) {
-      const sent = await this.sender.send(() => this.post(thread, { markdown: part }, i === parts.length - 1 ? { rows } : {}));
+    for (const part of parts) {
+      const sent = await this.sender.send(() => this.post(thread, { markdown: part }));
       if (sent === undefined) throw new Error('текст не отправлен');
     }
   }

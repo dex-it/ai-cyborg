@@ -6,6 +6,7 @@
 #   `...suggest`    - хвост ответа с кнопками из $FAKE_SUGGEST (событие Stop);
 #   `...ask`        - запрос человека (UserPromptSubmit);
 #   `perm`          - запрос разрешения (Notification, permission_prompt);
+#   `hook КОМАНДА`  - запрос разрешения Bash через настоящий хук Cyborg (PermissionRequest), ответ хука выводится `hookout: [...]`;
 #   `link`          - строки со ссылкой и абсолютным путём к файлу (для кликов по выводу);
 #   `flood N [W]`   - N строк по W символов (по умолчанию 100) с цветом и номером, в конце строка `FLOOD-DONE N`;
 #   `trickle N`     - N коротких строк по одной записи в pty на строку (поток мелких кусков, как токены ответа), в конце `FLOOD-DONE N`;
@@ -83,6 +84,12 @@ while IFS= read -r line; do
     "trickle "*) set -- $line; trickle "$2";;
     *suggest) cat "$FAKE_SUGGEST" >> "$CYBORG_EVENTS"; echo "suggested";;
     perm) printf '{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Allow Bash(rm -rf /)?"}\n' >> "$CYBORG_EVENTS"; echo "asking permission";;
+    "hook "*)
+      cmd=${line#hook }
+      if [ -e "$CYBORG_ASK" ]; then
+        out=$(printf '{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"%s"},"cwd":"%s"}' "$cmd" "$PWD" | ELECTRON_RUN_AS_NODE=1 "$CYBORG_NODE" "$CYBORG_AGENTD" ask-hook)
+      else out=off; fi
+      echo "hookout: [$out]";;
     link) echo "ссылка:"; echo "https://example.com/docs/start"; echo "файл:"; echo "$PWD/a.txt";;
     "env "*) name=${line#env }; eval "v=\${$name-UNSET}"; echo "envval $name=[$v]";;
     *ask) printf '{"hook_event_name":"UserPromptSubmit"}\n' >> "$CYBORG_EVENTS"; echo "asked";;

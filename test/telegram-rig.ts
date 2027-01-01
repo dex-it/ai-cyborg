@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { TestContext } from 'node:test';
+import { AskDesk, type Held } from '../src/main/asks';
 import type { HumanMessage, HumanState } from '../src/main/human-message';
-import type { SessionInfo } from '../src/main/sessions';
+import type { SessionEvent, SessionInfo } from '../src/main/sessions';
 import { TelegramError, type TelegramPort, type TgMessage, type TgUpdate } from '../src/main/telegram/api';
 import type { BotPorts } from '../src/main/telegram/ports';
 import { TelegramService } from '../src/main/telegram/service';
@@ -188,6 +189,9 @@ export interface Rig {
   tg: FakeTelegram;
   sessions: FakeSessions;
   service: TelegramService;
+  asks: AskDesk;
+  /** Ожидающий хук: отдаёт запрос, принимает решение; abort - диалог закрыт в терминале. */
+  hook(id: number, body: object): FakeHook;
   userData: string;
   ports: BotPorts & { awayNow: boolean | null };
   changes: () => number;
@@ -197,6 +201,13 @@ export interface Rig {
   /** Ещё один экземпляр на том же каталоге. */
   second(pid: number, workspace?: string): TelegramService;
   settle(): Promise<void>;
+}
+
+export interface FakeHook {
+  body: any;
+  output?: any;
+  done: boolean;
+  abort(): void;
 }
 
 export const settle = async (turns = 60): Promise<void> => {
@@ -215,17 +226,19 @@ export function telegramRig(t: TestContext, options: { available?: boolean; away
     away: (): boolean | null => ports.awayNow,
     isAlive: (pid: number) => alive.has(pid),
     bootedAt: (): number => 0,
+    askGraceMs: 0,
   };
+  const desk = (): AskDesk => new AskDesk({ sync: () => undefined, answered: (id) => sessions.set(id, { state: 'working' }), confirmMs: 20 });
   const alive = new Set<number>();
   let changes = 0;
   const open: TelegramService[] = [];
-  const make = (pid: number, workspace: string): TelegramService => {
+  const make = (pid: number, workspace: string, asks = desk()): TelegramService => {
     alive.add(pid);
     const service = new TelegramService({
       userData,
       crypt: crypt(options.available !== false),
       fetch: () => Promise.reject(new Error('сети в тестах нет')),
-      ports,
+      ports: Object.assign(Object.create(ports) as typeof ports, { asks }),
       workspace: () => ({ file: workspace, name: path.basename(workspace, '.cyws') }),
       onChange: () => void changes++,
       api: () => tg.port(),
@@ -239,17 +252,32 @@ export function telegramRig(t: TestContext, options: { available?: boolean; away
     };
     return service;
   };
+  const first = desk();
   const rig: Rig = {
     tg,
     sessions,
     userData,
-    ports,
-    service: make(1, '/w/main.cyws'),
+    ports: Object.assign(ports, { asks: first }),
+    asks: first,
+    hook: (id, body) => {
+      const controller = new AbortController();
+      const hook: FakeHook = { body: { tool_input: {}, cwd: '/repo/api', ...body }, done: false, abort: () => controller.abort() };
+      void rig.asks.hold(id, hook.body, controller.signal).then((held: Held | null) => {
+        hook.done = true;
+        hook.output = held?.output;
+        held?.delivered(!controller.signal.aborted);
+        const questions = hook.body.tool_name === 'AskUserQuestion' && held;
+        if (questions) rig.asks.event(id, { ...hook.body, hook_event_name: 'PostToolUse' } as SessionEvent);
+      });
+      return hook;
+    },
+    service: make(1, '/w/main.cyws', first),
     changes: () => changes,
     event: (channel, payload) => rig.service.sessionEvent(channel, payload),
     restart: (pid = 2) => {
       rig.service.close();
-      rig.service = make(pid, '/w/main.cyws');
+      rig.asks = desk();
+      rig.service = make(pid, '/w/main.cyws', rig.asks);
       rig.service.start();
     },
     second: (pid, workspace = '/w/other.cyws') => make(pid, workspace),

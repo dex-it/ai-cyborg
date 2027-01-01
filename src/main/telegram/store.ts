@@ -112,9 +112,11 @@ export interface TelegramData {
   dropped: { day: string; count: number };
   /** Темы, созданные не ботом: о них уже сказано. */
   foreign: number[];
+  /** Сообщения с кнопками ответа сессиям: после аварийного конца кнопки с них снимаются. */
+  asks: number[];
 }
 
-const emptyData = (botId: number): TelegramData => ({ botId, chat: 0, offset: 0, topics: [], inbox: [], dropped: { day: '', count: 0 }, foreign: [] });
+const emptyData = (botId: number): TelegramData => ({ botId, chat: 0, offset: 0, topics: [], inbox: [], dropped: { day: '', count: 0 }, foreign: [], asks: [] });
 
 const isTopic = (v: unknown): v is Topic => isObject(v) && isId(v.thread) && typeof v.key === 'string' && typeof v.title === 'string';
 const isInbox = (v: unknown): v is InboxItem => isObject(v) && isId(v.message) && typeof v.text === 'string' && typeof v.date === 'number';
@@ -139,6 +141,7 @@ export class TelegramDataStore {
       if (Array.isArray(parsed.topics)) data.topics = parsed.topics.filter(isTopic);
       if (Array.isArray(parsed.inbox)) data.inbox = parsed.inbox.filter(isInbox);
       if (Array.isArray(parsed.foreign)) data.foreign = parsed.foreign.filter(isId);
+      if (Array.isArray(parsed.asks)) data.asks = parsed.asks.filter(isId);
       if (isObject(parsed.dropped) && typeof parsed.dropped.day === 'string' && Number.isSafeInteger(parsed.dropped.count)) data.dropped = parsed.dropped as TelegramData['dropped'];
     }
     this.data = data;
@@ -148,7 +151,7 @@ export class TelegramDataStore {
   /** Темы и тексты прежнего человека новому не достаются. */
   claim(chat: number): void {
     if (!this.data || this.data.chat === chat) return;
-    Object.assign(this.data, { chat, topics: [], inbox: [], foreign: [] });
+    Object.assign(this.data, { chat, topics: [], inbox: [], foreign: [], asks: [] });
     this.save();
   }
 

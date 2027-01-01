@@ -158,6 +158,12 @@ describe('сообщения о сессиях (FR-23005, NFR-23003)', () => {
     rig.event('session:report', { id: 1, text: 'done: готово', full: 'Итог целиком' });
     await settle();
     assert.match(rig.tg.all(), /done: готово[\s\S]*Итог целиком/);
+    rig.service.setSettings({ content: 'reason', when: 'always' });
+    rig.event('session:report', { id: 1, text: 'done: секрет', full: 'Секрет целиком' });
+    await settle();
+    assert.match(rig.tg.all(), /Сессия сдала итог/);
+    assert.doesNotMatch(rig.tg.all(), /[Сс]екрет/);
+    rig.service.setSettings({ content: 'answer', when: 'always' });
     rig.sessions.add(2, { lastAnswer: 'последнее' });
     rig.sessions.set(2, { state: 'exited', exitCode: 3 });
     rig.event('session:exit', { id: 2, exitCode: 3 });

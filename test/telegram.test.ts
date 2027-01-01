@@ -176,6 +176,20 @@ describe('привязка (FR-23002)', () => {
     assert.equal(service.view().owner, null);
   });
 
+  it('неотправленное прежнему человеку после «Отвязать» не уходит', async (t) => {
+    const rig = await bound(t);
+    rig.tg.intercept = (method) => {
+      if (method === 'createForumTopic') throw new TelegramError(429, 'Too Many Requests', 20);
+    };
+    rig.sessions.add(1, { lastAnswer: 'ответ' });
+    rig.event('session:waiting', { id: 1, reason: 'Готово' });
+    await settle();
+    rig.service.unbind();
+    rig.tg.intercept = () => undefined;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.doesNotMatch(rig.tg.all(), /ответ/);
+  });
+
   it('«Отвязать» выдаёт новый код, прежний человек больше не исполняется', async (t) => {
     const rig = await bound(t);
     const view = rig.service.unbind();
