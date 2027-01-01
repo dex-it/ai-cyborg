@@ -1292,7 +1292,8 @@ async function telegram() {
   await ev('document.querySelector("#telegram-close").click()');
   await ev('document.querySelector("#new-session").click()');
   const terminal = () => ev('[...document.querySelectorAll(".xterm-rows")].find((e) => e.offsetParent)?.innerText ?? ""');
-  await waitFor('сессия готова', async () => /fake-claude ready/.test(await terminal()));
+  // На низком окне (раннер macOS) первые строки вывода уже за верхом: работу сессии проверяет ввод ниже.
+  await waitFor('сессия готова', async () => (await terminal()).trim());
   const type = async (line, seen) => {
     await send('Input.insertText', { text: line });
     await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
@@ -1320,7 +1321,7 @@ async function telegram() {
   await waitFor('сессия Cyborg выключена', async () => /выключена/.test(await text0(own.ev, '#cyborg-state')));
   await own.ev('document.querySelector("#cyborg-enabled").click()');
   await waitFor('сессия Cyborg ждёт', async () => /ждёт сообщения/.test(await text0(own.ev, '#cyborg-state')));
-  assert.match(await text0(own.ev, '.xterm-rows'), /fake-claude ready/);
+  await waitFor('вывод в терминале окна', async () => (await text0(own.ev, '.xterm-rows')).trim());
   assert.equal(await own.ev('typeof window.cyborg?.createSession'), 'undefined', 'каналы главного окна видны окну сессии Cyborg');
   const tabs = () => ev('document.querySelectorAll("#session-list > .session").length');
   const before = await tabs();
