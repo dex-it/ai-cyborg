@@ -962,6 +962,7 @@ async function main() {
   await firstRun();
   await historyBulk();
   await markdownEdit();
+  await telegram();
 }
 
 // Первый запуск с пустым userData: окно создания воркспейса, «Отмена», «Создать…» из меню, файл, «Недавние», замок, настройки в своей сессии.
@@ -1223,6 +1224,138 @@ async function markdownEdit() {
   assert.ok(!readFileSync(readme, 'utf8').includes('Брошено.'), 'отброшенная правка записана');
   log('Markdown: закрытие с несохранённой правкой спрашивает, отказ её отбрасывает');
   await terminate(started.proc, started.stderr);
+}
+
+// Окно «Telegram»: Bot API и хранилище секретов подменяются в главном процессе, в сеть проба не ходит.
+async function telegram() {
+  const token = '123456789:SMOKEsmokeSMOKEsmokeSMOKEsmokeSMOKE';
+  const data = join(base, 'userdata-telegram');
+  mkdirSync(data);
+  writeFileSync(join(data, 'projects.json'), JSON.stringify({ projects: [{ id: 't1', name: 'Tele', description: '', repos: [repo], trackers: { github: false, gitlab: false } }], lastProjectId: 't1' }));
+  const started = await launch(data);
+  extraApps.push(started.proc);
+  const mainEv = (await cdp(started.inspect)).ev;
+  const page = await waitFor('страница окна', async () => (await started.pages())[0]);
+  const { send, ev } = await cdp(page.webSocketDebuggerUrl);
+  await waitFor('проект Tele', async () => /Tele/.test(await text0(ev, '#project-select')));
+  await mainEv(`(() => {
+    const { net, safeStorage } = process.mainModule.require('electron');
+    const tg = (globalThis.__tg = { sent: [], updates: [], next: 1, thread: 40, wake: null });
+    safeStorage.isEncryptionAvailable = () => true;
+    safeStorage.getSelectedStorageBackend = () => 'gnome_libsecret';
+    safeStorage.encryptString = (text) => Buffer.from([...Buffer.from(text)].map((b) => b ^ 0x5a));
+    safeStorage.decryptString = (data) => Buffer.from([...data].map((b) => b ^ 0x5a)).toString();
+    const answer = async (method, body) => {
+      if (method === 'getMe') return { id: 5, is_bot: true, first_name: 'Smoke', username: 'smoke_bot', has_topics_enabled: true };
+      if (method === 'createForumTopic') return { message_thread_id: ++tg.thread, name: body.name };
+      if (method === 'sendMessage') return tg.sent.push(body), { message_id: 1000 + tg.sent.length };
+      if (method === 'editMessageText') return tg.sent.push(body), true;
+      if (method !== 'getUpdates') return true;
+      if (!tg.updates.some((u) => u.update_id >= body.offset) && body.timeout) await new Promise((r) => ((tg.wake = r), setTimeout(r, 2000)));
+      return tg.updates.filter((u) => u.update_id >= body.offset);
+    };
+    net.fetch = async (url, init) => {
+      const [, key, method] = /^https:\\/\\/api\\.telegram\\.org\\/bot([^/]+)\\/(\\w+)$/.exec(url);
+      const reply = key === '${token}' ? { ok: true, result: await answer(method, JSON.parse(init.body || '{}')) } : { ok: false, error_code: 401, description: 'Unauthorized' };
+      return { status: reply.ok ? 200 : 401, headers: { get: () => null }, text: async () => JSON.stringify(reply) };
+    };
+    tg.say = (text, thread) => {
+      const from = { id: 77, is_bot: false, first_name: 'Проба' };
+      tg.updates.push({ update_id: tg.next++, message: { message_id: tg.next, date: Math.floor(Date.now() / 1000), from, chat: { id: 77, type: 'private' }, text, ...(thread ? { message_thread_id: thread, is_topic_message: true } : {}) } });
+      tg.wake?.();
+    };
+    tg.press = (label) => {
+      const at = tg.sent.findLastIndex((m) => m.reply_markup?.inline_keyboard?.flat().some((k) => k.text === label));
+      const key = tg.sent[at].reply_markup.inline_keyboard.flat().find((k) => k.text === label);
+      tg.updates.push({ update_id: tg.next++, callback_query: { id: 'c' + tg.next, from: { id: 77, is_bot: false, first_name: 'Проба' }, data: key.callback_data, message: { message_id: 1001 + at, date: 0, chat: { id: 77, type: 'private' }, message_thread_id: tg.sent[at].message_thread_id } } });
+      tg.wake?.();
+    };
+    return 1;
+  })()`);
+  await clickMenu(mainEv, 'Telegram…');
+  await waitFor('окно «Telegram»', () => ev('document.querySelector("#telegram-dialog").open'));
+  assert.equal(await text0(ev, '#telegram-state'), 'не подключён');
+  const connect = async (value) => {
+    await ev(`document.querySelector('#telegram-token').value = ${JSON.stringify(value)}; document.querySelector('#telegram-connect').click()`);
+  };
+  await connect('123456789:WRONGwrongWRONGwrongWRONGwrongWRONG');
+  await waitFor('неверный токен назван', async () => /не признал токен/.test(await text0(ev, '#telegram-error')));
+  await connect(token);
+  const code = await waitFor('код привязки', () => text0(ev, '#telegram-code'));
+  assert.match(await text0(ev, '#telegram-state'), /Smoke \(@smoke_bot\): ждёт привязки/);
+  assert.equal(await ev('document.querySelector("#telegram-token").value'), '', 'токен остался в поле');
+  await mainEv(`globalThis.__tg.say(${JSON.stringify(code)})`);
+  await waitFor('человек привязан', async () => /Проба, идентификатор 77/.test(await text0(ev, '#telegram-owner')));
+  await ev('(() => { const e = document.querySelector("#telegram-when"); e.value = "always"; e.dispatchEvent(new Event("change")); })()');
+  log('Telegram: неверный токен назван, верный показывает бота, привязка по коду');
+
+  await ev('document.querySelector("#telegram-close").click()');
+  await ev('document.querySelector("#new-session").click()');
+  const terminal = () => ev('[...document.querySelectorAll(".xterm-rows")].find((e) => e.offsetParent)?.innerText ?? ""');
+  // На низком окне (раннер macOS) первые строки вывода уже за верхом: работу сессии проверяет ввод ниже.
+  await waitFor('сессия готова', async () => (await terminal()).trim());
+  const type = async (line, seen) => {
+    await send('Input.insertText', { text: line });
+    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await waitFor(`сессия ответила ${seen}`, async () => (await terminal()).includes(seen));
+  };
+  await type('perm', 'asking permission');
+  const notice = await waitFor('сообщение о ждущей сессии', () => mainEv('globalThis.__tg.sent.find((m) => m.message_thread_id && /ответь в окне Cyborg/.test(m.text))'));
+  await type('suggest', 'suggested');
+  await mainEv(`globalThis.__tg.say('ответ из телефона', ${notice.message_thread_id})`);
+  await waitFor('текст из Telegram в терминале', async () => /ответ из телефона/.test(await terminal()));
+  log('Telegram: ожидание сессии пришло в её тему, текст из темы - в сессию');
+
+  await send('Input.insertText', { text: 'hook npm test' });
+  await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await waitFor('запрос разрешения с кнопками', () => mainEv('globalThis.__tg.sent.some((m) => /npm test/.test(m.text) && m.reply_markup?.inline_keyboard?.flat().some((k) => k.text === "Разрешить"))'));
+  await mainEv('globalThis.__tg.press("Разрешить")');
+  await waitFor('решение дошло до хука сессии', async () => /hookout: \[.*"behavior":"allow"/.test((await terminal()).replace(/\n/g, '')));
+  await waitFor('исход в сообщении', () => mainEv('globalThis.__tg.sent.some((m) => /Разрешено/.test(m.text))'));
+  log('Telegram: разрешение дано кнопкой, хук сессии его получил');
+
+  await clickMenu(mainEv, 'Сессия Cyborg…');
+  const own = await cdp((await waitFor('окно «Сессия Cyborg»', async () => (await started.pages()).find((p) => /cyborg\.html$/.test(p.url)))).webSocketDebuggerUrl);
+  await waitFor('сессия Cyborg выключена', async () => /выключена/.test(await text0(own.ev, '#cyborg-state')));
+  await own.ev('document.querySelector("#cyborg-enabled").click()');
+  await waitFor('сессия Cyborg ждёт', async () => /ждёт сообщения/.test(await text0(own.ev, '#cyborg-state')));
+  await waitFor('вывод в терминале окна', async () => (await text0(own.ev, '.xterm-rows')).trim());
+  assert.equal(await own.ev('typeof window.cyborg?.createSession'), 'undefined', 'каналы главного окна видны окну сессии Cyborg');
+  const tabs = () => ev('document.querySelectorAll("#session-list > .session").length');
+  const before = await tabs();
+  const call = (tool, args) => mainEv(`globalThis.__tg.say(${JSON.stringify(`cyborg ${tool} ${JSON.stringify(args)}`)})`);
+  const told = (re) => mainEv(`globalThis.__tg.sent.filter((m) => !m.message_thread_id).map((m) => m.text).filter((t) => ${re}.test(t)).at(-1)`);
+  await call('open_tab', { project: 'Tele', repo, task: 'проверь сборку', reason: 'просьба' });
+  const opened = await waitFor('строка об открытой вкладке', () => told(/Открыта вкладка CC\d+/));
+  await waitFor('ответ сессии Cyborg в общей теме', () => told(/ответ: сделано/));
+  const number = Number(/CC(\d+)/.exec(opened)[1]);
+  await waitFor('вкладка с заданием открыта', async () => (await tabs()) > before);
+  await call('close_tabs', { ids: [1, number], reason: 'просьба' });
+  await waitFor('карточка закрытия', () => told(/Закрыть вкладки/));
+  await waitFor('карточка в окне', () => own.ev('document.querySelectorAll(".cyborg-card").length === 1'));
+  await mainEv('globalThis.__tg.press("Закрыть")');
+  await waitFor('вкладки закрыты', async () => (await tabs()) < before);
+  await waitFor('журнал в окне', async () => /Закрыта вкладка/.test(await text0(own.ev, '#cyborg-actions')));
+  await waitFor('карточка снята', () => own.ev('document.querySelectorAll(".cyborg-card").length === 0'));
+  log('Сессия Cyborg: отвечает в общей теме, открывает вкладку, закрывает по карточке');
+
+  const ownPage = async () => (await started.pages()).find((p) => /cyborg\.html$/.test(p.url));
+  await own.ev('window.cyborgWindow.write("слово из окна\\r"); 1');
+  await waitFor('ввод в окне дошёл до сессии', async () => /слово из окна/.test(await text0(own.ev, '.xterm-rows')));
+  await own.ev('setTimeout(() => window.close(), 50); 1');
+  await waitFor('окно закрыто', async () => !(await ownPage()));
+  await clickMenu(mainEv, 'Сессия Cyborg…');
+  const again = await cdp((await waitFor('окно открыто снова', ownPage)).webSocketDebuggerUrl);
+  await waitFor('разговор на месте', async () => /слово из окна/.test(await text0(again.ev, '.xterm-rows')));
+  assert.match(await text0(again.ev, '#cyborg-state'), /ждёт сообщения|работает/, 'закрытие окна остановило сессию');
+  log('Сессия Cyborg: закрытие окна её не останавливает, разговор на месте');
+  await terminate(started.proc, started.stderr);
+  for (const file of readdirSync(data, { recursive: true, withFileTypes: true })) {
+    if (file.isFile()) assert.ok(!readFileSync(join(file.parentPath, file.name)).includes(token), `токен открытым текстом в ${file.name}`);
+  }
+  assert.ok(!existsSync(join(data, 'telegram-bot.lock')), 'замок бота остался после выхода');
 }
 
 const text0 = (ev, selector) => ev(`document.querySelector(${JSON.stringify(selector)})?.innerText ?? ''`);

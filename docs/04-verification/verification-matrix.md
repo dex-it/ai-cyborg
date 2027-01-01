@@ -9,14 +9,14 @@ date: 2026-10-26
 Уровень выводится из текста: `автотест` - названы файлы `*.test.ts`; `smoke` - назван `scripts/smoke.mjs`; `ручная` - замер у владельца
 (`npm run measure`); `осмотр и демонстрация` - ничего из перечисленного. Уровни складываются: `автотест + smoke`.
 
-Требований: 307; с автотестом - 209, из них со smoke - 51; только smoke - 11; ручная - 2; только осмотр и демонстрация - 85.
+Требований: 308; с автотестом - 237, из них со smoke - 52; только smoke - 11; ручная - 2; только осмотр и демонстрация - 58.
 
 | Требование | Название | Фича | Уровень | Файлы |
 |---|---|---|---|---|
 | FR-1001 | Панель задач в рабочей области | 01-tasks-panel | smoke | `scripts/smoke.mjs` |
 | NFR-1001 | Токен трекера не проходит через Cyborg | 01-tasks-panel | автотест | `test/trackers.test.ts` |
 | FR-1002 | Источники задач по remote проекта | 01-tasks-panel | автотест | `test/trackers.test.ts`, `test/stores.test.ts` |
-| NFR-1002 | Сеть только к трекерам и хабам магазинов | 01-tasks-panel | автотест | `test/trackers.test.ts` |
+| NFR-1002 | Сеть только к трекерам, хабам магазинов и Telegram | 01-tasks-panel | автотест | `test/trackers.test.ts`, `test/telegram.test.ts` |
 | FR-1003 | Выборка открытых задач со всех страниц | 01-tasks-panel | автотест | `test/trackers.test.ts` |
 | NFR-1003 | Пределы ожидания CLI трекера | 01-tasks-panel | автотест | `test/cli-limits.test.ts`, `test/mrs.test.ts`, `test/trackers.test.ts` |
 | FR-1004 | Фильтр «Назначено мне» на стороне трекера | 01-tasks-panel | автотест | `test/trackers.test.ts` |
@@ -293,30 +293,31 @@ date: 2026-10-26
 | FR-22019 | Инструменты сессии для действий | 22-actions | осмотр и демонстрация | - |
 | FR-22020 | Предложения модели остаются текстом агенту | 22-actions | осмотр и демонстрация | - |
 | FR-22021 | Прежние файлы кнопок и откат на прежнюю версию | 22-actions | осмотр и демонстрация | - |
-| FR-23001 | Окно «Telegram» подключает своего бота и показывает его состояние | 23-telegram-bot | осмотр и демонстрация | - |
-| NFR-23001 | Бот исполняет сообщения только привязанного человека | 23-telegram-bot | осмотр и демонстрация | - |
-| FR-23002 | Бот привязывается к одному человеку одноразовым кодом из окна | 23-telegram-bot | осмотр и демонстрация | - |
-| NFR-23002 | Токен бота лежит только в системном хранилище секретов | 23-telegram-bot | осмотр и демонстрация | - |
-| FR-23003 | Бота держит один экземпляр Cyborg | 23-telegram-bot | осмотр и демонстрация | - |
-| NFR-23003 | В Telegram уходит только названное в окне | 23-telegram-bot | осмотр и демонстрация | - |
-| FR-23004 | У каждой вкладки сессии своя тема в чате | 23-telegram-bot | осмотр и демонстрация | - |
-| NFR-23004 | Сбой Telegram не мешает сессиям, сообщения не теряются молча | 23-telegram-bot | осмотр и демонстрация | - |
-| FR-23005 | Бот сообщает о сессии, которая закончила ход или ждёт человека | 23-telegram-bot | осмотр и демонстрация | - |
-| FR-23006 | Текст человека в теме уходит в сессию этой темы | 23-telegram-bot | осмотр и демонстрация | - |
-| FR-23007 | На вопрос сессии с вариантами отвечают кнопками | 23-telegram-bot | осмотр и демонстрация | - |
-| FR-23008 | Запрос разрешения решают кнопками «Разрешить» и «Отклонить» | 23-telegram-bot | осмотр и демонстрация | - |
-| FR-23009 | Длинный текст приходит целиком | 23-telegram-bot | осмотр и демонстрация | - |
-| FR-23010 | Общая тема показывает сессии и ведёт разговор с сессией Cyborg | 23-telegram-bot | осмотр и демонстрация | - |
-| FR-23011 | Запоздавшее сообщение и устаревшая кнопка сами не исполняются | 23-telegram-bot | осмотр и демонстрация | - |
-| FR-24001 | Сессия Cyborg одна на экземпляр, включается в настройках, модель выбирается | 24-cyborg-session | осмотр и демонстрация | - |
-| NFR-24001 | У сессии Cyborg есть только инструменты управления | 24-cyborg-session | осмотр и демонстрация | - |
-| FR-24002 | Сессия Cyborg видит проекты воркспейса и все вкладки | 24-cyborg-session | осмотр и демонстрация | - |
-| NFR-24002 | Сессия Cyborg подчиняется только человеку, сама действует в пределах | 24-cyborg-session | осмотр и демонстрация | - |
-| FR-24003 | Сессия Cyborg открывает вкладку с заданием в названном проекте | 24-cyborg-session | осмотр и демонстрация | - |
-| FR-24004 | Сессия Cyborg пишет вкладке любого проекта | 24-cyborg-session | осмотр и демонстрация | - |
-| FR-24005 | Работающую или ждущую ответа вкладку сессия Cyborg закрывает только с подтверждения человека | 24-cyborg-session | осмотр и демонстрация | - |
-| FR-24006 | О каждом действии человеку сообщает сам Cyborg | 24-cyborg-session | осмотр и демонстрация | - |
-| FR-24007 | Общая тема бота - разговор с сессией Cyborg | 24-cyborg-session | осмотр и демонстрация | - |
-| FR-24008 | Сессия Cyborg открывается отдельным окном с терминалом | 24-cyborg-session | осмотр и демонстрация | - |
-| FR-24009 | Сессия Cyborg запускается по нужде и продолжает разговор | 24-cyborg-session | осмотр и демонстрация | - |
-| FR-24010 | Обычные сессии прав сессии Cyborg не получают | 24-cyborg-session | осмотр и демонстрация | - |
+| FR-23001 | Окно «Telegram» подключает своего бота и показывает его состояние | 23-telegram-bot | автотест | `test/telegram.test.ts` |
+| NFR-23001 | Бот исполняет сообщения только привязанного человека | 23-telegram-bot | автотест | `test/telegram.test.ts` |
+| FR-23002 | Бот привязывается к одному человеку одноразовым кодом из окна | 23-telegram-bot | автотест | `test/telegram.test.ts` |
+| NFR-23002 | Токен бота лежит только в системном хранилище секретов | 23-telegram-bot | автотест | `test/telegram.test.ts` |
+| FR-23003 | Бота держит один экземпляр Cyborg | 23-telegram-bot | автотест | `test/telegram.test.ts` |
+| NFR-23003 | В Telegram уходит только названное в окне | 23-telegram-bot | автотест | `test/telegram-room.test.ts`, `test/telegram.test.ts` |
+| FR-23004 | У каждой вкладки сессии своя тема в чате | 23-telegram-bot | автотест | `test/telegram-room.test.ts` |
+| NFR-23004 | Сбой Telegram не мешает сессиям, сообщения не теряются молча | 23-telegram-bot | автотест | `test/telegram.test.ts` |
+| FR-23005 | Бот сообщает о сессии, которая закончила ход или ждёт человека | 23-telegram-bot | автотест | `test/telegram-room.test.ts` |
+| FR-23006 | Текст человека в теме уходит в сессию этой темы | 23-telegram-bot | автотест | `test/telegram-room.test.ts`, `src/main/sessions.test.ts`, `test/draft.test.ts` |
+| FR-23007 | На вопрос сессии с вариантами отвечают кнопками | 23-telegram-bot | автотест | `test/telegram-asks.test.ts`, `test/asks.test.ts` |
+| FR-23008 | Запрос разрешения решают кнопками «Разрешить» и «Отклонить» | 23-telegram-bot | автотест | `test/telegram-asks.test.ts`, `test/asks.test.ts` |
+| FR-23009 | Длинный текст приходит целиком | 23-telegram-bot | автотест | `test/telegram-text.test.ts` |
+| FR-23010 | Общая тема показывает сессии и ведёт разговор с сессией Cyborg | 23-telegram-bot | автотест | `test/telegram-room.test.ts` |
+| FR-23011 | Запоздавшее сообщение и устаревшая кнопка сами не исполняются | 23-telegram-bot | автотест | `test/telegram-room.test.ts`, `test/telegram-asks.test.ts` |
+| FR-23012 | Человек переводит бота в нужный воркспейс из Telegram | 23-telegram-bot | автотест | `test/telegram-workspaces.test.ts`, `test/cyborg-service.test.ts` |
+| FR-24001 | Сессия Cyborg одна на экземпляр, включается в настройках, модель выбирается | 24-cyborg-session | автотест | `test/cyborg-service.test.ts`, `test/cyborg-launch.test.ts` |
+| NFR-24001 | У сессии Cyborg есть только инструменты управления | 24-cyborg-session | автотест | `test/cyborg-launch.test.ts`, `test/cyborg-service.test.ts` |
+| FR-24002 | Сессия Cyborg видит проекты воркспейса и все вкладки | 24-cyborg-session | автотест | `test/cyborg-service.test.ts` |
+| NFR-24002 | Сессия Cyborg подчиняется только человеку, сама действует в пределах | 24-cyborg-session | автотест | `test/cyborg-service.test.ts` |
+| FR-24003 | Сессия Cyborg открывает вкладку с заданием в названном проекте | 24-cyborg-session | автотест | `test/cyborg-service.test.ts` |
+| FR-24004 | Сессия Cyborg пишет вкладке любого проекта | 24-cyborg-session | автотест | `test/cyborg-service.test.ts` |
+| FR-24005 | Работающую или ждущую ответа вкладку сессия Cyborg закрывает только с подтверждения человека | 24-cyborg-session | автотест | `test/cyborg-service.test.ts`, `test/telegram-general.test.ts` |
+| FR-24006 | О каждом действии человеку сообщает сам Cyborg | 24-cyborg-session | автотест | `test/cyborg-service.test.ts`, `test/telegram-general.test.ts` |
+| FR-24007 | Общая тема бота - разговор с сессией Cyborg | 24-cyborg-session | автотест | `test/telegram-general.test.ts`, `test/cyborg-service.test.ts` |
+| FR-24008 | Сессия Cyborg открывается отдельным окном с терминалом | 24-cyborg-session | автотест + smoke | `scripts/smoke.mjs`, `test/cyborg-launch.test.ts` |
+| FR-24009 | Сессия Cyborg запускается по нужде и продолжает разговор | 24-cyborg-session | автотест | `test/cyborg-service.test.ts` |
+| FR-24010 | Обычные сессии прав сессии Cyborg не получают | 24-cyborg-session | автотест | `test/cyborg-service.test.ts`, `test/session-tools.test.ts`, `test/cyborg-launch.test.ts` |

@@ -37,7 +37,7 @@ flowchart LR
   MAIN --> GIT["<b>git</b> - status, diff, grep, switch"]
   MAIN --> TR["<b>gh, glab, jira-cli</b> - задачи, MR, Jira"]
   MAIN --> PLG["<b>claude plugin</b> - магазины, плагины"]
-  MAIN --> NET["<b>https</b> - api.github.com, хабы"]
+  MAIN --> NET["<b>https</b> - api.github.com, хабы, Telegram"]
   MAIN <--> WS[("<b>Файл воркспейса</b> - проекты, кнопки")]
   MAIN <--> CFG[("<b>Папка настроек</b> - JSON, события")]
   MAIN -->|"только чтение"| CC[("<b>Файлы Claude Code</b> - ~/.claude, .mcp.json")]
@@ -66,6 +66,8 @@ flowchart LR
 | Расширения | `extensions*`, `hubs` | Магазины, плагины, скиллы, MCP, хабы, статистика вызовов. |
 | Инструменты сессий | `mcp`, `session-tools`, `session-state`, `report-text`, `child-sessions`, `builtin-plugins`; плагины - `plugins/` | MCP-сервер на `127.0.0.1`, инструменты `open_session`, `send_to_session`, `report_done` и другие, состояние сессии, дочерние сессии ([делегирование](/features/delegation/)). |
 | Удалённые сессии | `remote/` (канал, установка агента, запуск, микрофон); агент на хосте - `src/agentd` | Хосты SSH, демон на хосте, сон и пробуждение, токены, зеркало настройки Claude ([удалённые сессии](/features/remote/)). |
+| Telegram-бот | `telegram/`, `asks`, `human-message`, `draft`; хук ответа - `src/agentd/ask-hook.ts` | Опрос Bot API, привязка, темы вкладок, отправка текста в сессию, ответы на вопросы и разрешения ([Telegram-бот](/features/telegram/)). |
+| Сессия Cyborg | `cyborg-session/`, `cyborg-preload`; окно - `src/renderer/cyborg.ts` | Отдельный процесс `claude` с пятью инструментами управления, карточки подтверждений, журнал действий ([сессия Cyborg](/features/cyborg-session/)). |
 | Запуск файла | `run-file`, `run-terminal`, `run-approvals` | Проверка файла, команда для терминала системы, одобрения по хэшу ([запуск файла](/features/run-file/)). |
 
 Запуск внешних программ в сервисы приходит снаружи (runner), поэтому тесты подставляют `claude`, `gh` и `jira`, а дымовой тест запускает приложение с подставными программами.

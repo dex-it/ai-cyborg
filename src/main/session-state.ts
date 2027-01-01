@@ -9,6 +9,8 @@ export interface SessionEvent {
   session_id?: string;
   cwd?: string;
   tool_name?: string;
+  tool_input?: unknown;
+  tool_response?: unknown;
   message?: string;
   notification_type?: string;
   last_assistant_message?: string;
@@ -22,6 +24,8 @@ export interface SessionEvent {
   tool_use_id?: string;
   background_tasks?: unknown[];
   session_crons?: unknown[];
+  /** Только StopFailure: чем оборван ход. */
+  error?: unknown;
 }
 
 // Код 2 у PreToolUse запрещает вызов: недоступный файл событий не должен останавливать сессию.
@@ -38,6 +42,10 @@ export const isToolEvent = (name: string | undefined): boolean => name === 'PreT
 // Claude Code ждёт хук на каждой порции ответа: процесс разбора запускается только на порции с комментарием кнопок; сбой - порция показывается как есть.
 export const DISPLAY_HOOK_COMMAND = 'i=$(cat); case "$i" in *cyborg-buttons:*) printf "%s" "$i" | ELECTRON_RUN_AS_NODE=1 "$CYBORG_NODE" "$CYBORG_AGENTD" display-hook ;; esac; true';
 
+// Без файла-признака (бот выключен, сессия на хосте) хук не запускает ничего; exec - чтобы отказ в терминале завершил сам ожидающий процесс.
+export const ASK_HOOK_COMMAND = 'if [ -e "$CYBORG_ASK" ] && [ -n "$CYBORG_MCP" ]; then ELECTRON_RUN_AS_NODE=1 exec "$CYBORG_NODE" "$CYBORG_AGENTD" ask-hook; fi; true';
+export const ASK_HOOK_TIMEOUT_S = 7200;
+
 /** set_task только подписывает сессию для соседок: запрос разрешения на каждую смену этапа отвлекал бы человека зря. */
 export const AUTO_ALLOWED_TOOLS = ['mcp__cyborg__set_task'];
 
@@ -45,12 +53,11 @@ export const AUTO_ALLOWED_TOOLS = ['mcp__cyborg__set_task'];
 export function hookSettings(): { hooks: Record<string, unknown[]>; permissions: { allow: string[] } } {
   return {
     permissions: { allow: [...AUTO_ALLOWED_TOOLS] },
-    hooks: Object.fromEntries(
-      HOOK_EVENTS.map((event) => [
-        event,
-        [{ ...(isToolEvent(event) ? { matcher: '*' } : {}), hooks: [{ type: 'command', command: HOOK_COMMAND }] }],
-      ]).concat([['MessageDisplay', [{ hooks: [{ type: 'command', command: DISPLAY_HOOK_COMMAND }] }]]]),
-    ),
+    hooks: {
+      ...Object.fromEntries(HOOK_EVENTS.map((event) => [event, [{ ...(isToolEvent(event) ? { matcher: '*' } : {}), hooks: [{ type: 'command', command: HOOK_COMMAND }] }]])),
+      MessageDisplay: [{ hooks: [{ type: 'command', command: DISPLAY_HOOK_COMMAND }] }],
+      PermissionRequest: [{ matcher: '*', hooks: [{ type: 'command', command: ASK_HOOK_COMMAND, timeout: ASK_HOOK_TIMEOUT_S }] }],
+    },
   };
 }
 
@@ -94,6 +101,8 @@ export function track(session: Tracked, event: SessionEvent): void {
     session.background = !!(event.background_tasks?.length || event.session_crons?.length);
     session.state = session.background ? 'working' : 'waiting';
     if (typeof event.last_assistant_message === 'string') session.lastAnswer = withoutSuggestions(event.last_assistant_message);
+  } else if (name === 'StopFailure') {
+    Object.assign(session, { state: 'waiting', background: false });
   } else if (name === 'Notification') {
     const reason = waitingReason(event);
     if (!reason) return;

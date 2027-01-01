@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
+import type { AskDesk } from './asks.ts';
 import { isSideId, parseSideAnswer, type SideQuestions } from './side-questions.ts';
 
 // Порт на 127.0.0.1 виден всем пользователям машины: вызывающую сессию называет только токен из её --mcp-config.
@@ -76,6 +77,7 @@ export class McpServer {
     private readonly backend: McpBackend,
     private readonly version: string,
     private readonly side?: SideQuestions,
+    private readonly asks?: Pick<AskDesk, 'hold'>,
   ) {
     this.server = http.createServer((req, res) => void this.serve(req, res));
   }
@@ -134,7 +136,8 @@ export class McpServer {
     };
     const pathname = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
     const sideRoute = this.side && (pathname === '/side/next' || pathname === '/side/answer' || pathname === '/side/alive');
-    if (pathname !== '/mcp' && !sideRoute) return send(404);
+    const askRoute = this.asks && pathname === '/ask';
+    if (pathname !== '/mcp' && !sideRoute && !askRoute) return send(404);
     // Страница в браузере дотянется до 127.0.0.1, но всегда шлёт Origin; клиент CC его не шлёт.
     if (req.headers.origin !== undefined) return send(403);
     const caller = this.callers.get(/^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '');
@@ -147,6 +150,7 @@ export class McpServer {
     } catch {
       return send(413);
     }
+    if (askRoute && this.asks) return this.serveAsk(this.asks, caller, body, res, send);
     if (sideRoute && this.side) return this.serveSide(this.side, pathname, caller, body, res, send);
     let message: unknown;
     try {
@@ -157,6 +161,23 @@ export class McpServer {
     const answer = await handleRpc(message, caller, this.backend, this.version);
     if (!answer) return send(202);
     send('error' in answer && answer.id === null ? 400 : 200, answer);
+  }
+
+  /** Ожидающий хук PermissionRequest: ответ приходит, когда запрос решён; обрыв соединения - его решили в терминале. */
+  private async serveAsk(asks: Pick<AskDesk, 'hold'>, caller: number, body: string, res: http.ServerResponse, send: Send): Promise<void> {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      return send(400);
+    }
+    const gone = new AbortController();
+    res.on('close', () => gone.abort());
+    const held = await asks.hold(caller, parsed, gone.signal);
+    if (!held) return res.destroyed ? undefined : send(204);
+    if (res.destroyed) return held.delivered(false);
+    res.on('close', () => held.delivered(res.writableFinished));
+    send(200, held.output);
   }
 
   /** Долгий опрос мода cyborg-ask, его ответы и проверка, не снят ли вопрос; вопрос, отданный в оборванное соединение, возвращается в очередь. */

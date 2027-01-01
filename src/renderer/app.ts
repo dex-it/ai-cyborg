@@ -37,7 +37,9 @@ import { bindTabDrag, bindTablist, markTab, selectTab } from './tabs';
 import { ExtensionsDialog, type ExtensionsTab } from './extensions-dialog';
 import { PassportUi } from './passport-dialog';
 import { EnvDialog } from './env-dialog';
+import { TelegramDialog } from './telegram-dialog';
 import { staleTitle, type EnvView } from '../shared/env-vars';
+import type { TelegramView } from '../shared/telegram';
 import { SearchDialog, type SearchMode } from './search-dialog';
 import { TrackerPanel } from './panel';
 import { StatusHub } from './status';
@@ -585,6 +587,7 @@ function projectHint(): string[] | null {
 
 function showNoSession(): void {
   active = null;
+  api.activeSession(null);
   for (const s of sessions) {
     s.container.classList.remove('active');
     selectTab(s.stripTab, false);
@@ -703,6 +706,7 @@ function activateSession(s: Session, keepPanel = false): void {
   const same = s === active;
   closePreview();
   active = s;
+  api.activeSession(s.id);
   lastSessionOf.set(s.project.id, s);
   if (document.hasFocus()) notifier.dismiss(s.id);
   for (const other of sessions) {
@@ -916,7 +920,7 @@ type TrackerStart = { task: Task; button?: string } | { mr: Mr; intent: MrIntent
 /** handoff - задача, переданная другой сессией через MCP Cyborg: её текст держит главный процесс. */
 type StartFrom =
   | TrackerStart
-  | { handoff: string; parent: Session }
+  | { handoff: string; parent?: Session }
   | { passport: { kind: 'probe' } | { kind: 'fix'; capability: string } }
   | { action: { label: string; row: RowRef } };
 
@@ -1242,7 +1246,7 @@ api.on<{ id: number; event?: string }>('session:activity', ({ id, event }) => {
     const asked = findSession(id);
     if (asked) commandBars.suggest(asked.command, []);
   }
-  if (event === 'UserPromptSubmit' || event === 'PostToolUse' || event === 'PostToolUseFailure') findSession(id)?.stripTab.classList.add('busy');
+  if (event === 'UserPromptSubmit' || event === 'PermissionAnswered' || event === 'PostToolUse' || event === 'PostToolUseFailure') findSession(id)?.stripTab.classList.add('busy');
   if (active?.id !== id) return;
   const session = active;
   clearTimeout(refreshTimer);
@@ -1269,20 +1273,22 @@ api.on<{ id: number; reason: string }>('session:waiting', ({ id, reason }) => {
   if (session) notifier.waiting(id, `${sessionTitle(session)} · ${session.project.name}`, reason, session === active && document.hasFocus());
 });
 
-api.on<{ hid: string; from: number; repo: string; host?: string }>('session:handoff', ({ hid, from, repo, host }) => {
-  const caller = findSession(from);
+api.on<{ hid: string; from?: number; project?: string; repo: string; host?: string }>('session:handoff', ({ hid, from, project: projectId, repo, host }) => {
+  const caller = from === undefined ? undefined : findSession(from);
   // Проект ищется по передавшей сессии: её вкладка уже в своём проекте, а главный процесс проектов сессий не знает.
-  if (!caller) return api.handoffFailed(hid, 'вкладка передавшей сессии не найдена');
-  if (!caller.project.repos.includes(repo)) return api.handoffFailed(hid, `каталог ${repo} больше не входит в проект ${caller.project.name}`);
+  if (from !== undefined && !caller) return api.handoffFailed(hid, 'вкладка передавшей сессии не найдена');
+  const owner = caller?.project ?? state.projects.find((p) => p.id === projectId);
+  if (!owner) return api.handoffFailed(hid, 'проект не найден');
+  if (!owner.repos.includes(repo)) return api.handoffFailed(hid, `каталог ${repo} больше не входит в проект ${owner.name}`);
   if (host) {
     // Ошибку создания главный процесс уже вернул вызвавшей модели через reject передачи.
     api
-      .createRemoteSession({ projectId: caller.project.id, handoff: hid, repo })
-      .then((info) => createSessionView(caller.project, repo, { handoff: hid, parent: caller }, undefined, info))
+      .createRemoteSession({ projectId: owner.id, handoff: hid, repo })
+      .then((info) => createSessionView(owner, repo, { handoff: hid, parent: caller }, undefined, info))
       .catch(() => undefined);
     return;
   }
-  createSessionView(caller.project, repo, { handoff: hid, parent: caller }).catch((error) => api.handoffFailed(hid, ipcErrorText(error)));
+  createSessionView(owner, repo, { handoff: hid, parent: caller }).catch((error) => api.handoffFailed(hid, ipcErrorText(error)));
 });
 
 api.on<{ id: number }>('session:close', ({ id }) => {
@@ -1999,6 +2005,9 @@ api.on<void>('menu:hosts', () => void openHosts());
 const envDialog = new EnvDialog(api, () => project);
 api.on<EnvView>('env:changed', (view) => envDialog.update(view));
 api.on<void>('menu:env', () => void envDialog.open());
+const telegramDialog = new TelegramDialog(api);
+api.on<TelegramView>('telegram:changed', (view) => telegramDialog.update(view));
+api.on<void>('menu:telegram', () => void telegramDialog.open());
 
 /** Вкладка сессии, запущенной с прежним окружением, помечена и предлагает перезапуск: разговор продолжается с новым. */
 async function restartSession(s: Session): Promise<void> {

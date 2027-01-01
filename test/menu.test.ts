@@ -24,6 +24,8 @@ const workspaceMenu = (over: Partial<WorkspaceMenu> = {}): WorkspaceMenu => ({
   editClaudeMd() {},
   env() {},
   hosts() {},
+  telegram() {},
+  cyborg() {},
   search() {},
   extensions() {},
   openUrl() {},
@@ -52,7 +54,7 @@ describe('appMenuTemplate', () => {
       const unlabeled = (items: MenuItemConstructorOptions[]): string[] =>
         items.flatMap((item) => [
           ...(item.type !== 'separator' && !item.label ? [String(item.role)] : []),
-          ...(item.label && /[A-Za-z]/.test(item.label.replace('Cyborg', '').replace('CLAUDE.md', '').replace('MCP', '').replace('Claude', '')) ? [item.label] : []),
+          ...(item.label && /[A-Za-z]/.test(item.label.replace('Cyborg', '').replace('CLAUDE.md', '').replace('MCP', '').replace('Claude', '').replace('Telegram', '')) ? [item.label] : []),
           ...(Array.isArray(item.submenu) ? unlabeled(item.submenu) : []),
         ]);
       assert.deepEqual(unlabeled(appMenuTemplate(platform, () => {}, notifications, workspaceMenu())), []);
@@ -86,7 +88,7 @@ describe('appMenuTemplate', () => {
   for (const platform of ['darwin', 'linux', 'win32'] as const) {
     it(`${platform}: «Воркспейс» - создать, открыть и недавние, затем проект, кнопки и хосты; вне macOS последним выход`, () => {
       const labels = workspaceItems(platform).filter((item) => item.type !== 'separator').map((item) => item.label);
-      const expected = ['Создать…', 'Открыть…', 'Открыть в новом окне…', 'Недавние', 'Новый проект…', 'Свойства проекта…', 'Кнопки…', 'Глобальный CLAUDE.md…', 'Окружение…', 'Хосты…'];
+      const expected = ['Создать…', 'Открыть…', 'Открыть в новом окне…', 'Недавние', 'Новый проект…', 'Свойства проекта…', 'Кнопки…', 'Глобальный CLAUDE.md…', 'Окружение…', 'Хосты…', 'Telegram…', 'Сессия Cyborg…'];
       assert.deepEqual(labels, platform === 'darwin' ? expected : [...expected, 'Выход']);
     });
 

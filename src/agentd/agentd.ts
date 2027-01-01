@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { askHook } from './ask-hook.ts';
 import { Daemon, type PtyProc } from './daemon.ts';
 import { arecord, MIC_BIN } from './mic.ts';
 import type { Msg } from './protocol.ts';
@@ -185,7 +186,15 @@ function displayHook(): void {
   });
 }
 
+/** Хук PermissionRequest локальной сессии: решение - на stdout; что бы ни случилось, диалог остаётся терминалу. */
+function askHookMain(): void {
+  const chunks: Buffer[] = [];
+  process.stdin.on('data', (chunk: Buffer) => chunks.push(chunk));
+  process.stdin.on('end', () => void askHook(Buffer.concat(chunks).toString('utf8'), process.env.CYBORG_MCP ?? '').then((output) => output && process.stdout.write(output)));
+}
+
 if (process.argv[2] === 'serve') void serve();
+else if (process.argv[2] === 'ask-hook') askHookMain();
 else if (process.argv[2] === 'display-hook') displayHook();
 else if (process.argv[2] === 'connect') void connect();
 else if (process.argv[2] === 'arecord') void arecord(process.argv.slice(3), process.env, path.join(path.dirname(process.env.CYBORG_MIC ?? ''), MIC_BIN)).then((code) => process.exit(code));

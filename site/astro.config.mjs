@@ -92,6 +92,8 @@ export default defineConfig({
             { slug: 'features', label: 'Обзор' },
             'features/sessions',
             'features/delegation',
+            'features/telegram',
+            'features/cyborg-session',
             'features/remote',
             'features/tree',
             'features/run-file',

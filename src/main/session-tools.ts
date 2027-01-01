@@ -607,7 +607,9 @@ export function describePeers(peers: SessionInfo[], caller: number, detail: List
 
 export interface HandoffRequest {
   hid: string;
-  from: number;
+  /** Нет у сессии Cyborg: вкладка открывается без открывшей, проект назван в project. */
+  from?: number;
+  project?: string;
   repo: string;
   /** Есть у spawn_agent: интерфейс открывает удалённую вкладку. */
   host?: string;
@@ -640,12 +642,13 @@ export class Handoffs {
   ) {}
 
   /** Номер новой сессии, когда интерфейс её создал. */
-  request(from: number, repo: string, prompt: string, remote?: RemoteHandoff, choice: ModelChoice = {}): Promise<number> {
+  request(opener: number | { project: string }, repo: string, prompt: string, remote?: RemoteHandoff, choice: ModelChoice = {}): Promise<number> {
     const hid = randomUUID();
+    const who = typeof opener === 'number' ? { from: opener } : { project: opener.project };
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.fail(hid, `интерфейс Cyborg не открыл вкладку за ${this.timeoutMs / 1000} с`), this.timeoutMs);
-      this.pending.set(hid, { hid, from, repo, prompt, choice, remote, resolve, reject, timer });
-      if (!this.send({ hid, from, repo, ...(remote ? { host: remote.host } : {}) })) this.fail(hid, 'окно Cyborg закрыто');
+      this.pending.set(hid, { hid, ...who, repo, prompt, choice, remote, resolve, reject, timer });
+      if (!this.send({ hid, ...who, repo, ...(remote ? { host: remote.host } : {}) })) this.fail(hid, 'окно Cyborg закрыто');
     });
   }
 

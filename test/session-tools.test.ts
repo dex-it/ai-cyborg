@@ -23,7 +23,7 @@ import { modelArgs } from '../src/main/claude-args';
 
 const DIRS = ['/repo/a', '/repo/b'];
 
-const peer = (id: number, state: SessionInfo['state'], extra: Partial<SessionInfo> = {}): SessionInfo => ({ id, dirs: DIRS, cwd: '/repo/a', state, queued: 0, ...extra });
+const peer = (id: number, state: SessionInfo['state'], extra: Partial<SessionInfo> = {}): SessionInfo => ({ id, project: 'p', dirs: DIRS, cwd: '/repo/a', state, queued: 0, ...extra });
 
 describe('validateOpenSession', () => {
   it('принимает задание и каталог из перечня, края промпта обрезаны', () => {
@@ -226,6 +226,7 @@ describe('createSessionTools', () => {
     assert.ok(!backend.tools(1).some((t) => t.name === 'report_done'));
     assert.equal(await backend.call(2, 'report_done', { status: 'ok', summary: 's', branch: 'b' }), 'принят');
     await assert.rejects(backend.call(1, 'report_done', { status: 'ok', summary: 's' }), /недоступен этой сессии/);
+    for (const name of ['overview', 'read_answer', 'open_tab', 'send_to_tab', 'close_tabs']) await assert.rejects(backend.call(1, name, {}), /недоступен этой сессии/);
     await assert.rejects(backend.call(2, 'report_done', { status: 'done', summary: 's' }), /status/);
     assert.deepEqual(reported, [[2, { status: 'ok', summary: 's', branch: 'b' }]]);
   });

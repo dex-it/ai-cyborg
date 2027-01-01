@@ -136,6 +136,68 @@
       </form>
     </dialog>
 
+    <dialog id="telegram-dialog" aria-labelledby="telegram-dialog-title">
+      <form method="dialog">
+        <h2 id="telegram-dialog-title">Telegram</h2>
+        <p class="hint">
+          Свой бот пишет, когда сессия ждёт ответа, и передаёт ей текст из Telegram. Сообщения идут через серверы Telegram без сквозного
+          шифрования; секреты в ответах сессий Cyborg не ищет и не вырезает.
+        </p>
+        <p id="telegram-state" class="telegram-state" role="status"></p>
+        <div id="telegram-storage" class="dialog-error" hidden></div>
+        <div id="telegram-config" class="dialog-error" hidden></div>
+        <label class="field">
+          <span>Токен бота из BotFather</span>
+          <input id="telegram-token" type="password" autocomplete="off" spellcheck="false" />
+        </label>
+        <div id="telegram-error" class="dialog-error" role="alert" hidden></div>
+        <div class="hosts-actions">
+          <button type="button" id="telegram-clear" hidden>Удалить токен</button>
+          <span class="spacer"></span>
+          <button type="button" id="telegram-connect">Подключить</button>
+        </div>
+        <section id="telegram-bound" aria-label="Привязка и сообщения" hidden>
+          <label class="telegram-check"><input id="telegram-enabled" type="checkbox" /> Бот включён в этом воркспейсе</label>
+          <div id="telegram-owner" class="hosts-actions" hidden>
+            <span id="telegram-owner-name"></span>
+            <span class="spacer"></span>
+            <button type="button" id="telegram-unbind">Отвязать</button>
+          </div>
+          <div id="telegram-binding" hidden>
+            <output id="telegram-code" class="telegram-code" aria-label="Код привязки"></output>
+            <p id="telegram-code-hint" class="hint"></p>
+            <div class="hosts-actions">
+              <button type="button" id="telegram-open-bot">Открыть бота</button>
+              <span class="spacer"></span>
+              <button type="button" id="telegram-new-code">Новый код</button>
+            </div>
+          </div>
+          <div class="telegram-settings">
+            <label class="field">
+              <span>Содержимое</span>
+              <select id="telegram-content">
+                <option value="tail">Причина и конец ответа</option>
+                <option value="reason">Только причина</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Когда присылать</span>
+              <select id="telegram-when">
+                <option value="away">Когда меня нет за компьютером</option>
+                <option value="always">Сразу</option>
+              </select>
+            </label>
+          </div>
+          <p id="telegram-idle" class="hint" hidden>Система не сообщает о простое: сообщения уходят сразу.</p>
+          <p id="telegram-dropped" class="hint"></p>
+        </section>
+        <footer>
+          <span class="spacer"></span>
+          <button type="button" id="telegram-close">Закрыть</button>
+        </footer>
+      </form>
+    </dialog>
+
     <dialog id="hosts-dialog" aria-labelledby="hosts-dialog-title">
       <form method="dialog">
         <h2 id="hosts-dialog-title">Хосты</h2>

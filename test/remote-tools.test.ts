@@ -14,7 +14,7 @@ import { createSessionTools, describePeers, sessionTools, validateCloseAgent, va
 
 const DIRS = ['/repo/a', '/repo/b'];
 const names = (tools: { name: string }[]): string[] => tools.map((t) => t.name);
-const peer = (id: number, state: SessionInfo['state'], extra: Partial<SessionInfo> = {}): SessionInfo => ({ id, dirs: DIRS, cwd: '/repo/a', state, queued: 0, ...extra });
+const peer = (id: number, state: SessionInfo['state'], extra: Partial<SessionInfo> = {}): SessionInfo => ({ id, project: 'p', dirs: DIRS, cwd: '/repo/a', state, queued: 0, ...extra });
 
 describe('набор инструментов по виду сессии', () => {
   it('локальная без хостов проекта - прежний набор, без spawn_agent и close_agent', () => {

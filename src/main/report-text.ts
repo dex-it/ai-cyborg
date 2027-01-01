@@ -16,5 +16,6 @@ export function reportText(id: number | string, host: string | undefined, report
 export function childExitText(id: number, exit: { code: number; released: boolean; closedBy?: number }): string {
   if (!exit.released) return `Сессия CC${id} завершилась (код ${exit.code}): её вкладка открыта, закрыть - close_session.`;
   if (exit.closedBy === id) return `Сессия CC${id} закрыла свою вкладку.`;
+  if (exit.closedBy === 0) return `Вкладку сессии CC${id} закрыла сессия Cyborg.`;
   return exit.closedBy === undefined ? `Вкладку сессии CC${id} закрыл человек.` : `Вкладку сессии CC${id} закрыла сессия CC${exit.closedBy}.`;
 }
