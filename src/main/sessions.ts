@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type * as pty from 'node-pty';
 import { createEventsFile, prepareEventsDir } from './events-store.ts';
-import { claudeArgs, LOGIN_GATE, MCP_CHILD_PROMPT, MCP_SESSION_PROMPT, modelArgs, PRELAUNCH_GATE, SESSION_PROMPT, type ModelChoice } from './claude-args.ts';
+import { claudeArgs, LAUNCH_EVENT, LAUNCH_MARK, LOGIN_GATE, MCP_CHILD_PROMPT, MCP_SESSION_PROMPT, modelArgs, PRELAUNCH_GATE, SESSION_PROMPT, type ModelChoice } from './claude-args.ts';
 import { childEnvNow, envStampNow, loginShell, staleNames, type EnvStamp } from './child-env.ts';
 import { cleanMessage } from './clean-text.ts';
 import { DraftTracker } from './draft.ts';
@@ -70,6 +70,8 @@ interface Session {
   watcher?: fs.FSWatcher;
   /** Отложенное «ждёт» после Stop: любое следующее событие сессии его отменяет. */
   stopTimer?: NodeJS.Timeout;
+  /** claude запущен, SessionStart ещё не пришёл. */
+  launchTimer?: NodeJS.Timeout;
   /** Интерфейсу отправлены предложенные моделью кнопки, которые ещё не сняты. */
   suggested?: boolean;
   state: SessionState;
@@ -155,6 +157,9 @@ export type SayResult = 'sent' | 'sent-working' | 'queued';
 
 /** Пауза между текстом и Enter, как у кнопок команд (command-bar.ts): пакет «текст и Enter» TUI вправе принять за вставку. */
 export const SUBMIT_DELAY_MS = 150;
+
+/** claude запущен, а сессия за это время не началась: до ответа о доверии к папке хуки молчат. */
+export const LAUNCH_WAIT_MS = 15_000;
 
 const TERMINATE_WAIT_MS = 5000;
 const INTERRUPT_CHECKS = 5;
@@ -360,7 +365,7 @@ export class SessionManager {
     const mcpFile = mcp ? path.join(this.eventsDir, `${process.pid}-${id}.mcp.json`) : undefined;
     if (mcp && mcpFile) createEventsFile(mcpFile, JSON.stringify(mcp.connect(id)));
     // --mcp-config вариадический: за ним в args всегда идёт ключ (--plugin-dir, --model, --effort, --resume или --append-system-prompt).
-    const command = `${gates.join('\n')}\nexec claude --settings "$CYBORG_SETTINGS"${mcpFile ? ' --mcp-config "$CYBORG_MCP"' : ''} "$@"`;
+    const command = `${[...gates, LAUNCH_MARK].join('\n')}\nexec claude --settings "$CYBORG_SETTINGS"${mcpFile ? ' --mcp-config "$CYBORG_MCP"' : ''} "$@"`;
     // Логин-шелл даёт PATH пользователя: из меню приложений Electron стартует без ~/.local/bin.
     const proc = this.spawn(shell, ['-lc', command, 'cyborg', ...args], {
       name: 'xterm-256color',
@@ -394,6 +399,7 @@ export class SessionManager {
     proc.onData((data) => this.emit('session:data', { id, data }));
     proc.onExit(({ exitCode }) => {
       clearTimeout(session.stopTimer);
+      clearTimeout(session.launchTimer);
       clearTimeout(session.outboxTimer);
       session.watcher?.close();
       fs.rmSync(eventsFile, { force: true });
@@ -980,7 +986,16 @@ export class SessionManager {
     if (JSON.stringify(context) !== before) this.emit('session:context', { id: session.id, ...context });
   }
 
+  private launched(session: Session): void {
+    clearTimeout(session.launchTimer);
+    session.launchTimer = setTimeout(() => {
+      if (session.state === 'starting') this.emit('session:stalled', { id: session.id });
+    }, LAUNCH_WAIT_MS);
+    session.launchTimer.unref?.();
+  }
+
   private apply(session: Session, event: SessionEvent, notify: boolean): void {
+    if (event.hook_event_name === LAUNCH_EVENT) return this.launched(session);
     if (event.cwd && event.cwd !== session.cwd) {
       session.cwd = event.cwd;
       this.emit('session:cwd', { id: session.id, cwd: event.cwd });

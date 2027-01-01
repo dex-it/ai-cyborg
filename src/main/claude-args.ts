@@ -18,6 +18,10 @@ export const LOGIN_GATE = [
   'fi',
 ].join('\n');
 
+/** Событие от оболочки запуска: дальше только сам claude. */
+export const LAUNCH_EVENT = 'CyborgLaunch';
+export const LAUNCH_MARK = `echo '{"hook_event_name":"${LAUNCH_EVENT}"}' >> "$CYBORG_EVENTS" || true`;
+
 /** Функция, а не голый eval: аргументы claude иначе достались бы команде как её собственные (их разбирает `. nvm.sh`). */
 export const PRELAUNCH_GATE = [
   'cyborg_cwd=$PWD',

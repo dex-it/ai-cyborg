@@ -10,6 +10,7 @@ const PRESENCE_POLL_MS = 5000;
 /** Запрос с кнопками приходит отдельным путём и чуть позже события об ожидании: без паузы о нём сказали бы дважды. */
 export const ASK_GRACE_MS = 1500;
 const LABEL_TTL_MS = 60_000;
+export const STALLED_TEXT = 'Сессия не началась: скорее всего, Claude Code спрашивает о доверии к папке. Ответь в окне Cyborg';
 
 interface Notice {
   info: SessionInfo;
@@ -90,6 +91,14 @@ export class Notices {
     this.note(info);
     if (info.state !== 'asking' || info.host || !this.graceMs) return this.expect(id, reason);
     setTimeout(() => !this.stopped && this.ports.sessions.info(id)?.state === 'asking' && this.expect(id, reason), this.graceMs).unref?.();
+  }
+
+  /** claude запущен, а сессия не началась. */
+  stalled(id: number): void {
+    const info = this.ports.sessions.info(id);
+    if (info?.state !== 'starting') return;
+    this.note(info);
+    this.offer({ info, note: STALLED_TEXT, live: () => this.ports.sessions.info(id)?.state === 'starting' });
   }
 
   private expect(id: number, event: string): void {

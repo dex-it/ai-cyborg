@@ -301,7 +301,7 @@ date: 2026-10-26
 | NFR-23003 | В Telegram уходит только названное в окне | 23-telegram-bot | автотест | `test/telegram-room.test.ts`, `test/telegram.test.ts` |
 | FR-23004 | У каждой вкладки сессии своя тема в чате | 23-telegram-bot | автотест | `test/telegram-room.test.ts` |
 | NFR-23004 | Сбой Telegram не мешает сессиям, сообщения не теряются молча | 23-telegram-bot | автотест | `test/telegram.test.ts` |
-| FR-23005 | Бот сообщает о сессии, которая закончила ход или ждёт человека | 23-telegram-bot | автотест | `test/telegram-room.test.ts` |
+| FR-23005 | Бот сообщает о сессии, которая закончила ход или ждёт человека | 23-telegram-bot | автотест | `test/telegram-room.test.ts`, `src/main/sessions.test.ts` |
 | FR-23006 | Текст человека в теме уходит в сессию этой темы | 23-telegram-bot | автотест | `test/telegram-room.test.ts`, `src/main/sessions.test.ts`, `test/draft.test.ts` |
 | FR-23007 | На вопрос сессии с вариантами отвечают кнопками | 23-telegram-bot | автотест | `test/telegram-asks.test.ts`, `test/asks.test.ts` |
 | FR-23008 | Запрос разрешения решают кнопками «Разрешить» и «Отклонить» | 23-telegram-bot | автотест | `test/telegram-asks.test.ts`, `test/asks.test.ts` |
