@@ -8,7 +8,7 @@ import { bound, settle } from './telegram-rig';
 
 const talk = async (t: TestContext, enabled = true) => {
   const said: { text: string; message: HumanMessage }[] = [];
-  const dispatcher = { enabled, sayHuman: (text: string, message: HumanMessage) => void said.push({ text, message }), recall: () => true };
+  const dispatcher = { enabled, sayHuman: (text: string, message: HumanMessage) => void said.push({ text, message }), recall: () => true, topicBack: () => undefined };
   const rig = await bound(t, { dispatcher });
   const topic = rig.service.general()!;
   return Object.assign(rig, { said, topic });

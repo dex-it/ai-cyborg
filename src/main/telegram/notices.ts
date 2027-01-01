@@ -113,6 +113,21 @@ export class Notices {
     });
   }
 
+  /** Что со вкладкой сейчас: пока бот был у другого воркспейса, о ней не сообщалось. */
+  async snapshot(id: number, state: (info: SessionInfo) => string): Promise<void> {
+    const now = (): SessionInfo | null => this.ports.sessions.info(id);
+    await this.chat.sender
+      .send(
+        async () => {
+          const info = now() as SessionInfo;
+          const { body, rows } = this.render({ info, note: state(info), text: info.state === 'waiting' ? info.lastAnswer : undefined, live: () => true });
+          await this.topics.post(info, body, { rows, silent: true });
+        },
+        { valid: () => !this.muted && !!now() },
+      )
+      .catch(() => undefined);
+  }
+
   report(id: number, note: string, text: string): void {
     const info = this.ports.sessions.info(id) ?? this.seen.get(id);
     if (!info) return;

@@ -5,6 +5,7 @@ import { Buttons } from './buttons.ts';
 import { Chat } from './chat.ts';
 import type { Boot, BotPorts } from './ports.ts';
 import type { Dispatcher } from './general.ts';
+import type { Arrival, Seats } from './handover.ts';
 import { Room } from './room.ts';
 import { backoffMs, Sender } from './sender.ts';
 import type { InboxItem, Owner, TelegramConfigStore, TelegramData, TelegramDataStore } from './store.ts';
@@ -12,6 +13,9 @@ import type { InboxItem, Owner, TelegramConfigStore, TelegramData, TelegramDataS
 const POLL_S = 50;
 const POLL_TIMEOUT_MS = (POLL_S + 15) * 1000;
 const BUSY_RETRY_MS = 60_000;
+/** Telegram не сразу замечает, что прежнее окно Cyborg опрос прекратило. */
+const HANDOVER_RETRY_MS = 3000;
+const HANDOVER_TRIES = 3;
 const TEXT_MAX = 8192;
 
 export const TOPICS_OFF = 'бот не умеет темы: в BotFather включи ему темы в личных чатах (Threaded Mode)';
@@ -48,6 +52,8 @@ export interface BotDeps {
   boot: Boot;
   code: BindingCode;
   dispatcher?: Dispatcher;
+  seats: Seats;
+  arrival: Arrival;
   onChange(): void;
   /** Токен отозван: бот выключается. */
   onRevoked(): void;
@@ -62,9 +68,12 @@ export class Bot {
   private readonly data: TelegramData;
   private readonly controller = new AbortController();
   private stopped = false;
+  private polled = false;
   private blocked = false;
+  private arrival: Arrival | null;
 
   constructor(private readonly deps: BotDeps) {
+    this.arrival = deps.arrival;
     this.data = deps.store.open(deps.bot.id);
     this.sender = this.newSender();
   }
@@ -103,10 +112,11 @@ export class Bot {
 
   private openRoom(owner: Owner): Room {
     this.deps.store.claim(owner.chat);
-    const { ports, boot, bot, store, dispatcher } = this.deps;
+    const { ports, boot, bot, store, dispatcher, seats } = this.deps;
     const settings = () => this.deps.config.read().config.settings;
-    this.room = new Room(new Chat(this.deps.api, this.sender, owner.chat), this.data, () => store.save(), this.buttons, ports, boot, settings, bot.username, dispatcher);
-    this.room.open();
+    this.room = new Room(new Chat(this.deps.api, this.sender, owner.chat), this.data, () => store.save(), this.buttons, ports, boot, settings, bot.username, seats, dispatcher);
+    this.room.open(this.arrival);
+    this.arrival = null;
     return this.room;
   }
 
@@ -136,7 +146,7 @@ export class Bot {
           const me = await ensureTopics(this.deps.api);
           if (me.id !== this.deps.bot.id) throw new Refusal('токен принадлежит другому боту: замени его в этом окне');
           ready = true;
-          void this.sender.send(() => this.deps.api.call('setMyCommands', { commands: [{ command: 'sessions', description: 'Вкладки воркспейса' }, { command: 'help', description: 'Что умеет бот' }] })).catch(() => undefined);
+          void this.sender.send(() => this.deps.api.call('setMyCommands', { commands: [{ command: 'sessions', description: 'Вкладки воркспейса' }, { command: 'workspaces', description: 'Воркспейсы и переход между ними' }, { command: 'help', description: 'Что умеет бот' }] })).catch(() => undefined);
         }
         const updates = await this.deps.api.call<TgUpdate[]>(
           'getUpdates',
@@ -146,6 +156,7 @@ export class Bot {
         if (this.stopped) return;
         attempt = 0;
         quick = false;
+        this.polled = true;
         this.setState({ kind: 'working' });
         if (Array.isArray(updates)) this.take(updates);
       } catch (error) {
@@ -171,7 +182,7 @@ export class Bot {
     }
     if (error.code === 409) {
       this.setState({ kind: 'busy-program' });
-      return BUSY_RETRY_MS;
+      return !this.polled && attempt < HANDOVER_TRIES ? HANDOVER_RETRY_MS : BUSY_RETRY_MS;
     }
     this.setState({ kind: 'offline', detail: error.message });
     return error.retryAfterMs || backoffMs(attempt);
@@ -265,6 +276,11 @@ export class Bot {
     this.blocked = false;
     if (this.room) this.room.notices.muted = false;
     this.setState({ kind: 'working' });
+  }
+
+  /** Сказанное до этой минуты ушло. */
+  async drained(): Promise<void> {
+    await this.sender.send(() => Promise.resolve());
   }
 
   stop(): void {

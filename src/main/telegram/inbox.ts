@@ -75,7 +75,7 @@ export class Inbox {
     for (const item of left.filter((i) => i.outcome)) this.finish(item, item.outcome as string, new StatusLine(this.chat, item.thread, item.message));
     const threads = new Map<number | undefined, InboxItem[]>();
     for (const item of left.filter((i) => !i.outcome)) threads.set(item.thread, [...(threads.get(item.thread) ?? []), item]);
-    for (const items of threads.values()) this.offer(items, 'Cyborg закрывался или бот был выключен: сообщение не дошло. Отправить?');
+    for (const items of threads.values()) this.offer(items, 'Сообщение не дошло: Cyborg закрывался либо бот был выключен или перешёл в другой воркспейс. Отправить?');
   }
 
   private drop(item: InboxItem): void {

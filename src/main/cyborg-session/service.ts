@@ -19,6 +19,7 @@ const BUFFER_MAX = 512 * 1024;
 const EVENTS_MARK = '[События вкладок]';
 const ERRAND_MARK = 'По поручению человека:';
 const UNFINISHED = ['starting', 'working', 'asking'];
+const UNSENT_MAX = 10;
 const REMINDER = '/sessions и темы вкладок работают';
 export const OFF_TEXT = 'сессия Cyborg выключена';
 export const HIDDEN_TEXT = 'в окне «Telegram» выбрано «Только причина», а ответы сессии Cyborg пересказывают ответы вкладок: пиши ей в окне «Сессия Cyborg»';
@@ -83,6 +84,8 @@ export class CyborgService implements McpBackend {
   private selfTimer: NodeJS.Timeout | undefined;
 
   private readonly actions: CyborgActions;
+  /** Ответы человеку, пока бот у другого окна. */
+  private unsent: string[] = [];
   private buffer = '';
   private written = 0;
   private size = { cols: 120, rows: 40 };
@@ -103,6 +106,7 @@ export class CyborgService implements McpBackend {
     const workspace = this.deps.workspace();
     this.store = workspace ? new CyborgStore(this.deps.root, workspace.file) : null;
     this.forget();
+    this.unsent = [];
     this.crashes = [];
     this.barred = false;
     this.setPhase(this.store?.state.enabled ? 'idle' : 'off');
@@ -402,6 +406,7 @@ export class CyborgService implements McpBackend {
       const asks = /\?[\s*_)»"]*$/.test(answer);
       const shown = forTopic(turn.origin) || (turn.origin.by === 'self' && (turn.actions > 0 || asks));
       const topic = this.deps.topic();
+      if (!topic && forTopic(turn.origin)) this.unsent = [...this.unsent, answer].slice(-UNSENT_MAX);
       if (shown && topic && !topic.reasonOnly()) topic.answer(answer, { silent: !forTopic(turn.origin) && this.deps.away() === false });
       else if (shown && topic && asks) {
         topic.note('Сессия Cyborg спрашивает: вопрос в её окне', { silent: this.deps.away() === false });
@@ -409,6 +414,15 @@ export class CyborgService implements McpBackend {
       } else if (shown && !topic && turn.origin.by === 'self' && asks) this.actions.desktop('Сессия Cyborg спрашивает', answer);
     }
     this.turnOver();
+  }
+
+  /** Бот снова у этого окна: человек получает ответы, которых ждал. */
+  topicBack(): void {
+    const topic = this.deps.topic();
+    if (!topic || !this.unsent.length) return;
+    topic.note('Ответ сессии Cyborg, пока бота у этого воркспейса не было', { silent: true });
+    if (!topic.reasonOnly()) for (const answer of this.unsent) topic.answer(answer);
+    this.unsent = [];
   }
 
   private failed(event: SessionEvent): void {

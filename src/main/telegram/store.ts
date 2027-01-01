@@ -90,6 +90,11 @@ export interface Topic {
   pid?: number;
   at?: number;
   closed?: boolean;
+  /** Воркспейс вкладки; paused - бот сейчас у другого, и название темы с отметкой. */
+  workspace?: string;
+  paused?: boolean;
+  /** Отпечаток состояния вкладки при последнем сообщении в теме. */
+  shown?: string;
 }
 
 /** Текст человека, принятый от Telegram и ещё не получивший исхода. */
@@ -114,6 +119,8 @@ export interface TelegramData {
   foreign: number[];
   /** Сообщения с кнопками ответа сессиям: после аварийного конца кнопки с них снимаются. */
   asks: number[];
+  /** Воркспейс, который отвечал последним. */
+  workspace?: string;
 }
 
 const emptyData = (botId: number): TelegramData => ({ botId, chat: 0, offset: 0, topics: [], inbox: [], dropped: { day: '', count: 0 }, foreign: [], asks: [] });
@@ -142,6 +149,7 @@ export class TelegramDataStore {
       if (Array.isArray(parsed.inbox)) data.inbox = parsed.inbox.filter(isInbox);
       if (Array.isArray(parsed.foreign)) data.foreign = parsed.foreign.filter(isId);
       if (Array.isArray(parsed.asks)) data.asks = parsed.asks.filter(isId);
+      if (typeof parsed.workspace === 'string') data.workspace = parsed.workspace;
       if (isObject(parsed.dropped) && typeof parsed.dropped.day === 'string' && Number.isSafeInteger(parsed.dropped.count)) data.dropped = parsed.dropped as TelegramData['dropped'];
     }
     this.data = data;
@@ -151,7 +159,7 @@ export class TelegramDataStore {
   /** Темы и тексты прежнего человека новому не достаются. */
   claim(chat: number): void {
     if (!this.data || this.data.chat === chat) return;
-    Object.assign(this.data, { chat, topics: [], inbox: [], foreign: [], asks: [] });
+    Object.assign(this.data, { chat, topics: [], inbox: [], foreign: [], asks: [], workspace: undefined });
     this.save();
   }
 
@@ -172,4 +180,5 @@ export class TelegramDataStore {
 export const configFileOf = (userData: string): string => path.join(userData, 'telegram.json');
 export const dataFileOf = (userData: string): string => path.join(userData, 'telegram-state.json');
 export const tokenFileOf = (userData: string): string => path.join(userData, 'telegram-token.bin');
+export const handoverFileOf = (userData: string): string => path.join(userData, 'telegram-handover.json');
 export const lockBaseOf = (userData: string): string => path.join(userData, 'telegram-bot');

@@ -525,6 +525,21 @@ describe('сессия Cyborg: действия', () => {
     assert.equal(rig.done.length, 31);
   });
 
+  it('бот у другого воркспейса: ответ ждёт его возврата и приходит один раз', async (t) => {
+    const rig = cyborgRig(t);
+    await rig.boot();
+    await rig.ask('кто чем занят?');
+    rig.env.topic = false;
+    await rig.answer('CC1 ждёт');
+    rig.service.topicBack();
+    assert.deepEqual(rig.topic.answers, []);
+    rig.env.topic = true;
+    rig.service.topicBack();
+    rig.service.topicBack();
+    assert.deepEqual(rig.topic.answers, ['CC1 ждёт']);
+    assert.match(rig.topic.notes.at(-1) ?? '', /пока бота у этого воркспейса не было/);
+  });
+
   it('бот выключен: строка своего хода и карточка - уведомлением рабочего стола', async (t) => {
     const rig = cyborgRig(t);
     rig.env.topic = false;

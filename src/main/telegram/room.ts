@@ -7,8 +7,10 @@ import type { Chat } from './chat.ts';
 import { GeneralTopic, type Dispatcher } from './general.ts';
 import { Inbox } from './inbox.ts';
 import { Notices, type ExitEvent } from './notices.ts';
+import type { Arrival, Seats } from './handover.ts';
 import type { Boot, BotPorts } from './ports.ts';
 import type { InboxItem, TelegramData } from './store.ts';
+import { workspaceDisplayName } from '../workspaces.ts';
 import { DELETE_PREFIX, Topics } from './topics.ts';
 
 const LIST_CHUNK = 30;
@@ -18,11 +20,14 @@ const HELP = [
   'Вопрос и разрешение решаются кнопками под сообщением либо в окне Cyborg - как раньше успеешь.',
   'Текст здесь, в общей теме, уходит сессии Cyborg, если она включена: она управляет вкладками по твоей просьбе.',
   '/sessions - все вкладки воркспейса с переходом в их темы.',
+  '/workspaces - воркспейсы, где бот включён, и переход к нужному: темы перестроятся под его вкладки.',
   '/help - эта подсказка.',
 ].join('\n\n');
 
 const STATES: Record<SessionInfo['state'], string> = { starting: 'запускается', working: 'работает', waiting: 'ждёт ответа', asking: 'ждёт человека', exited: 'завершилась' };
 const stateOf = (info: SessionInfo): string => [info.state === 'asking' && info.reason ? info.reason.toLowerCase() : STATES[info.state], info.link === 'offline' ? 'нет связи с хостом' : ''].filter(Boolean).join(', ');
+
+const aboutOf = (info: SessionInfo): string => `Вкладка ${stateOf(info)}${info.state === 'asking' ? ': ответь в окне Cyborg' : ''}`;
 
 /** Разговор с привязанным человеком: темы вкладок, сообщения о них и общая тема. */
 export class Room {
@@ -41,20 +46,58 @@ export class Room {
     boot: Boot,
     settings: () => TelegramSettings,
     private readonly botName: string,
+    private readonly seats: Seats,
     dispatcher?: Dispatcher,
   ) {
     const reasonOnly = (): boolean => settings().content === 'reason';
-    this.topics = new Topics(chat, data, save, ports, boot);
+    this.topics = new Topics(chat, data, save, ports, boot, seats.here.file);
     this.notices = new Notices(chat, this.topics, buttons, ports, settings, ports.askGraceMs);
     this.asks = new Asks(chat, this.topics, this.notices, buttons, ports, data, save, reasonOnly);
     this.inbox = new Inbox(chat, this.topics, buttons, ports.sessions, data, save, this.asks, dispatcher);
     this.general = new GeneralTopic(chat, buttons, reasonOnly);
   }
 
-  open(): void {
-    this.inbox.restore();
+  open(arrival: Arrival | null): void {
     this.asks.start();
+    this.arrive(arrival);
+    this.inbox.restore();
     this.topics.closeOrphans();
+  }
+
+  /** Бот перешёл от другого воркспейса: человек узнаёт, кто теперь отвечает. */
+  private arrive(arrival: Arrival | null): void {
+    const { here } = this.seats;
+    const before = this.data.workspace;
+    this.data.workspace = here.file;
+    this.save();
+    if (before !== undefined && before !== here.file) {
+      this.topics.pauseOthers();
+      const why = arrival?.asked ? 'Темы перестраиваются под его вкладки' : `Окно воркспейса «${workspaceDisplayName(before)}» закрыто либо бот в нём выключен`;
+      void this.chat.say(undefined, { note: `Теперь отвечает воркспейс «${here.name}»`, plain: why }, { silent: !arrival?.asked && this.ports.away() === false });
+      if (arrival?.asked) void this.rebuild();
+    } else if (arrival?.refused) void this.chat.say(undefined, { note: `«${arrival.refused}» бота не взял: снова отвечает «${here.name}»` });
+  }
+
+  /** Темы всех вкладок этого воркспейса и список с переходами. */
+  private async rebuild(): Promise<void> {
+    const live = this.ports.sessions.all().filter((info) => info.state !== 'exited');
+    await Promise.all(live.map((info) => (this.topics.isShown(info) ? this.topics.open(info).catch(() => undefined) : this.notices.snapshot(info.id, aboutOf))));
+    this.list(this.cleanup());
+  }
+
+  /** Кнопка удаления тем других воркспейсов; нечего удалять - пусто. */
+  private cleanup(): Key[][] {
+    const count = this.topics.paused.length;
+    if (!count) return [];
+    const remove = ({ message }: { message: number }): string => {
+      this.chat.dropButtons(message);
+      void this.topics.removePaused().then(
+        (removed) => this.chat.say(undefined, { note: `Удалено тем других воркспейсов: ${removed}` }, { silent: true }),
+        (error) => this.chat.say(undefined, { note: `Темы удалены не все: ${(error as Error).message}` }),
+      );
+      return 'Удаляю';
+    };
+    return [[this.buttons.group().add(`Удалить темы других воркспейсов: ${count}`, remove)]];
   }
 
   sessionEvent(channel: string, payload: unknown): void {
@@ -107,17 +150,31 @@ export class Room {
     if (!name) return false;
     this.settle([item]);
     if (name === 'sessions') this.list();
+    else if (name === 'workspaces') this.workspaces();
     else if (name === 'help' || name === 'start') void this.chat.say(undefined, { plain: HELP });
     else void this.chat.say(undefined, { note: 'Такой команды нет', plain: HELP }, { replyTo: item.message });
     return true;
   }
 
-  private list(): void {
+  private workspaces(): void {
+    const { seats, silent } = this.seats.list();
+    const tabs = this.ports.sessions.all().length;
+    const lines = seats.map(({ name, here, open }) => `${here ? '●' : '○'} ${name} - ${here ? `отвечает сейчас, вкладок: ${tabs}` : open ? 'открыт' : 'закрыт, откроется на компьютере'}`);
+    const group = this.buttons.group();
+    const rows = seats.filter((seat) => !seat.here).map((seat) => [group.add(`${seat.open ? 'Перейти' : 'Открыть'}: ${seat.name}`, () => this.seats.go(seat.file), true)]);
+    const hints = [
+      silent ? `Открыты ещё и без бота: ${silent}` : '',
+      silent || !rows.length ? 'Бот включается в окне нужного воркспейса: Воркспейс → Telegram…' : '',
+    ].filter(Boolean);
+    void this.chat.say(undefined, { note: 'Воркспейсы', plain: [lines.join('\n'), hints.join('\n')].filter(Boolean).join('\n\n') }, { rows: [...rows, ...this.cleanup()] });
+  }
+
+  private list(extra: Key[][] = []): void {
     const all = this.ports.sessions.all();
-    if (!all.length) return void this.chat.say(undefined, { note: 'Открытых вкладок нет' });
+    if (!all.length) return void this.chat.say(undefined, { note: 'Открытых вкладок нет' }, { rows: extra });
     for (let from = 0; from < all.length; from += LIST_CHUNK) {
       const { lines, rows } = this.listPart(from);
-      void this.chat.say(undefined, { note: from ? undefined : 'Вкладки воркспейса', plain: lines }, { rows });
+      void this.chat.say(undefined, { note: from ? undefined : 'Вкладки воркспейса', plain: lines }, { rows: from + LIST_CHUNK < all.length ? rows : [...rows, ...extra] });
     }
   }
 

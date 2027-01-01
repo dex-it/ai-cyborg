@@ -9,7 +9,7 @@ date: 2026-10-26
 Уровень выводится из текста: `автотест` - названы файлы `*.test.ts`; `smoke` - назван `scripts/smoke.mjs`; `ручная` - замер у владельца
 (`npm run measure`); `осмотр и демонстрация` - ничего из перечисленного. Уровни складываются: `автотест + smoke`.
 
-Требований: 307; с автотестом - 236, из них со smoke - 52; только smoke - 11; ручная - 2; только осмотр и демонстрация - 58.
+Требований: 308; с автотестом - 237, из них со smoke - 52; только smoke - 11; ручная - 2; только осмотр и демонстрация - 58.
 
 | Требование | Название | Фича | Уровень | Файлы |
 |---|---|---|---|---|
@@ -308,6 +308,7 @@ date: 2026-10-26
 | FR-23009 | Длинный текст приходит целиком | 23-telegram-bot | автотест | `test/telegram-text.test.ts` |
 | FR-23010 | Общая тема показывает сессии и ведёт разговор с сессией Cyborg | 23-telegram-bot | автотест | `test/telegram-room.test.ts` |
 | FR-23011 | Запоздавшее сообщение и устаревшая кнопка сами не исполняются | 23-telegram-bot | автотест | `test/telegram-room.test.ts`, `test/telegram-asks.test.ts` |
+| FR-23012 | Человек переводит бота в нужный воркспейс из Telegram | 23-telegram-bot | автотест | `test/telegram-workspaces.test.ts`, `test/cyborg-service.test.ts` |
 | FR-24001 | Сессия Cyborg одна на экземпляр, включается в настройках, модель выбирается | 24-cyborg-session | автотест | `test/cyborg-service.test.ts`, `test/cyborg-launch.test.ts` |
 | NFR-24001 | У сессии Cyborg есть только инструменты управления | 24-cyborg-session | автотест | `test/cyborg-launch.test.ts`, `test/cyborg-service.test.ts` |
 | FR-24002 | Сессия Cyborg видит проекты воркспейса и все вкладки | 24-cyborg-session | автотест | `test/cyborg-service.test.ts` |

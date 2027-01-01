@@ -89,6 +89,7 @@ import {
   isLegacyWorkspace,
   isRegularFile,
   launchArgs,
+  isWorkspaceBusy,
   launchInstance,
   legacyFileOf,
   lockPathOf,
@@ -566,6 +567,15 @@ const telegram = new TelegramService({
     bootedAt: () => Date.now() - os.uptime() * 1000,
   },
   workspace: () => (current.file ? { file: current.file, name: workspaceDisplayName(current.file) } : null),
+  workspaces: {
+    recent: () => readRecent(userData),
+    exists: isRegularFile,
+    isOpen: (file) => isWorkspaceBusy(file).busy,
+    open: async (file) => {
+      const result = await openWorkspaceFile(file, openDeps);
+      return 'missing' in result ? 'файла больше нет' : 'error' in result ? result.error : null;
+    },
+  },
   onChange: () => sendToWindow('telegram:changed', telegram.view()),
   dispatcher: cyborg,
 });

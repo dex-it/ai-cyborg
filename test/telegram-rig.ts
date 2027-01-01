@@ -7,6 +7,7 @@ import type { HumanMessage, HumanState } from '../src/main/human-message';
 import type { SessionEvent, SessionInfo } from '../src/main/sessions';
 import { TelegramError, type TelegramPort, type TgMessage, type TgUpdate } from '../src/main/telegram/api';
 import type { Dispatcher } from '../src/main/telegram/general';
+import type { WorkspacePort } from '../src/main/telegram/handover';
 import type { BotPorts } from '../src/main/telegram/ports';
 import { TelegramService } from '../src/main/telegram/service';
 import { until } from './helpers';
@@ -200,7 +201,9 @@ export interface Rig {
   /** Закрыть и запустить заново: тот же каталог данных. */
   restart(pid?: number): void;
   /** Ещё один экземпляр на том же каталоге. */
-  second(pid: number, workspace?: string): TelegramService;
+  second(pid: number, workspace?: string, sessions?: FakeSessions): TelegramService;
+  /** Какие воркспейсы есть на компьютере; открыт тот, чей экземпляр жив. */
+  workspaces: WorkspacePort & { opened: Set<string> };
   settle(): Promise<void>;
 }
 
@@ -233,14 +236,24 @@ export function telegramRig(t: TestContext, options: { available?: boolean; away
   const alive = new Set<number>();
   let changes = 0;
   const open: TelegramService[] = [];
-  const make = (pid: number, workspace: string, asks = desk()): TelegramService => {
+  const opened = new Set<string>();
+  const workspaces = {
+    opened,
+    recent: (): string[] => [],
+    exists: (): boolean => true,
+    isOpen: (file: string): boolean => opened.has(file),
+    open: (): Promise<string | null> => Promise.resolve('не настроено'),
+  };
+  const make = (pid: number, workspace: string, asks = desk(), own = sessions): TelegramService => {
     alive.add(pid);
+    opened.add(workspace);
     const service = new TelegramService({
       userData,
       crypt: crypt(options.available !== false),
       fetch: () => Promise.reject(new Error('сети в тестах нет')),
-      ports: Object.assign(Object.create(ports) as typeof ports, { asks }),
+      ports: Object.assign(Object.create(ports) as typeof ports, { asks, sessions: own }),
       workspace: () => ({ file: workspace, name: path.basename(workspace, '.cyws') }),
+      workspaces,
       onChange: () => void changes++,
       dispatcher: options.dispatcher,
       api: () => tg.port(),
@@ -251,6 +264,7 @@ export function telegramRig(t: TestContext, options: { available?: boolean; away
     service.close = () => {
       close();
       alive.delete(pid);
+      opened.delete(workspace);
     };
     return service;
   };
@@ -282,7 +296,8 @@ export function telegramRig(t: TestContext, options: { available?: boolean; away
       rig.service = make(pid, '/w/main.cyws', rig.asks);
       rig.service.start();
     },
-    second: (pid, workspace = '/w/other.cyws') => make(pid, workspace),
+    second: (pid, workspace = '/w/other.cyws', own) => make(pid, workspace, desk(), own),
+    workspaces,
     settle,
   };
   t.after(() => {

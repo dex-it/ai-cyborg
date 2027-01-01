@@ -15,6 +15,8 @@ export interface Dispatcher {
   readonly enabled: boolean;
   sayHuman(text: string, message: HumanMessage, replyTo?: number): void;
   recall(message: HumanMessage): boolean;
+  /** Бот снова у этого окна. */
+  topicBack(): void;
 }
 
 interface Say {
