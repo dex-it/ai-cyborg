@@ -34,6 +34,10 @@ export class GeneralTopic {
     readonly reasonOnly: () => boolean,
   ) {}
 
+  get human(): number {
+    return this.chat.id;
+  }
+
   note(text: string, { silent }: Say = {}): void {
     void this.chat.say(undefined, { note: text }, { silent });
   }

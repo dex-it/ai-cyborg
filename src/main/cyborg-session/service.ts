@@ -6,7 +6,7 @@ import { waitingReason, type SessionEvent } from '../session-state.ts';
 import { withoutSuggestions } from '../suggestions.ts';
 import { CyborgActions, STATE_WORDS } from './actions.ts';
 import { CYBORG_ID, cyborgLaunch, END_TOOL, isOwnTool } from './launch.ts';
-import type { Asker, CyborgDeps, Origin, Turn } from './ports.ts';
+import type { Asker, CyborgDeps, CyborgTopic, Origin, Turn } from './ports.ts';
 import { CyborgStore, isModel } from './store.ts';
 import { CYBORG_TOOLS } from './tools.ts';
 
@@ -86,6 +86,7 @@ export class CyborgService implements McpBackend {
   private readonly actions: CyborgActions;
   /** Ответы человеку, пока бот у другого окна. */
   private unsent: string[] = [];
+  private human: number | undefined;
   private buffer = '';
   private written = 0;
   private size = { cols: 120, rows: 40 };
@@ -400,6 +401,7 @@ export class CyborgService implements McpBackend {
   }
 
   private answered(event: SessionEvent): void {
+    this.meet(this.deps.topic());
     const { turn } = this;
     const answer = withoutSuggestions(event.last_assistant_message ?? '').trim();
     if (turn && answer) {
@@ -416,9 +418,23 @@ export class CyborgService implements McpBackend {
     this.turnOver();
   }
 
+  /** Бота привязали к другому: спрошенное прежним человеком новому не уходит. */
+  private meet(topic: CyborgTopic | null): void {
+    if (!topic || topic.human === this.human) return;
+    if (this.human !== undefined) {
+      this.unsent = [];
+      for (const item of this.queue) clearTimeout(item.timer);
+      this.queue = [];
+      for (const [id, asker] of this.errands) if (asker === 'topic') this.errands.set(id, 'window');
+      for (const work of [this.turn, this.handing, this.late]) if (work && forTopic(work.origin)) work.origin = { by: 'window' };
+    }
+    this.human = topic.human;
+  }
+
   /** Бот снова у этого окна: человек получает ответы, которых ждал. */
   topicBack(): void {
     const topic = this.deps.topic();
+    this.meet(topic);
     if (!topic || !this.unsent.length) return;
     topic.note('Ответ сессии Cyborg, пока бота у этого воркспейса не было', { silent: true });
     if (!topic.reasonOnly()) for (const answer of this.unsent) topic.answer(answer);
@@ -469,6 +485,7 @@ export class CyborgService implements McpBackend {
 
   /** Сообщение из общей темы: по одному на ход, в порядке прихода. */
   sayHuman(text: string, message: HumanMessage, replyTo?: number): void {
+    this.meet(this.deps.topic());
     const problem = this.problem();
     if (problem) return message.onState({ kind: 'failed', reason: problem });
     const item: Queued = { text, message, replyTo };

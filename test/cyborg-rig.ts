@@ -34,6 +34,7 @@ export class FakeProcess {
 }
 
 export class FakeTopic implements CyborgTopic {
+  human = 1;
   notes: string[] = [];
   answers: string[] = [];
   actions: CyborgAction[] = [];

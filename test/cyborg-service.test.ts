@@ -540,6 +540,25 @@ describe('сессия Cyborg: действия', () => {
     assert.match(rig.topic.notes.at(-1) ?? '', /пока бота у этого воркспейса не было/);
   });
 
+  it('бота привязали к другому человеку: ответы на вопросы прежнего ему не уходят', async (t) => {
+    const rig = cyborgRig(t);
+    await rig.boot();
+    await rig.ask('кто чем занят?');
+    rig.env.topic = false;
+    await rig.answer('CC1 ждёт');
+    rig.env.topic = true;
+    rig.topic.human = 2;
+    rig.service.topicBack();
+    assert.deepEqual(rig.topic.answers, []);
+    await rig.ask('а сейчас?');
+    rig.topic.human = 3;
+    await rig.answer('CC1 работает');
+    assert.deepEqual(rig.topic.answers, []);
+    await rig.ask('привет');
+    await rig.answer('слушаю');
+    assert.deepEqual(rig.topic.answers, ['слушаю']);
+  });
+
   it('бот выключен: строка своего хода и карточка - уведомлением рабочего стола', async (t) => {
     const rig = cyborgRig(t);
     rig.env.topic = false;

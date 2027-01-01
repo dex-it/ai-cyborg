@@ -6,6 +6,8 @@ import type { CyborgProject } from './tools.ts';
 
 /** Общая тема бота; null у порта - бот не работает. */
 export interface CyborgTopic {
+  /** Чат привязанного человека. */
+  readonly human: number;
   note(text: string, options?: { silent?: boolean; replyTo?: number }): void;
   answer(text: string, options?: { silent?: boolean }): void;
   action(action: CyborgAction, options: { silent: boolean }): void;
