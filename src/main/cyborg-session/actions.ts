@@ -73,6 +73,8 @@ export interface ActionHost {
   changed(): void;
   /** Вкладку закрывает сама сессия: её события рассказывать незачем. */
   closing(id: number): void;
+  /** Вкладке передана работа: её итог ждёт тот, кто начал ход. */
+  entrusted(id: number, origin: Origin): void;
 }
 
 /** Действия сессии Cyborg: пределы, карточки, исполнение и строки человеку. */
@@ -211,11 +213,12 @@ export class CyborgActions {
       no: 'Не отправлять',
       text: task,
       reason,
-      run: async () => {
+      run: async (origin) => {
         const again = validateOpen(value, this.deps.projects());
         if (typeof again === 'string') return [{ what: `Вкладка в ${place} не открыта: ${again}`, outcome: 'failed' }];
         try {
           const id = await this.deps.tabs.open(project.id, repo, `[Cyborg] ${task}`);
+          this.host.entrusted(id, origin);
           return [{ what: `Открыта вкладка CC${id} в ${place}`, outcome: 'done' }];
         } catch (error) {
           return [{ what: `Вкладка в ${place} не открыта: ${(error as Error).message}`, outcome: 'failed' }];
@@ -238,11 +241,12 @@ export class CyborgActions {
       text: message,
       reason,
       remote: !!tab.host,
-      run: async () => {
+      run: async (origin) => {
         const again = validateSendTo({ id: tab.id, message }, this.tabs());
         if (typeof again === 'string') return [{ what: `Сообщение для CC${tab.id} не отправлено: ${again}`, outcome: 'failed' }];
         try {
           const sent = await this.deps.tabs.say(tab.id, `[Cyborg → CC${tab.id}] ${message}`);
+          this.host.entrusted(tab.id, origin);
           return [{ what: `${sent === 'queued' ? 'В очередь' : 'Отправлено'} вкладке ${this.nameOf(tab)}`, outcome: 'done' }];
         } catch (error) {
           this.heard(tab);

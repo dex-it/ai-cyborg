@@ -60,8 +60,11 @@ export interface CyborgDeps {
   now?(): number;
 }
 
-/** Чем начат ход. */
-export type Origin = { by: 'topic'; replyTo?: number } | { by: 'window' } | { by: 'self'; tabs: number[] };
+/** Где человек дал поручение и ждёт его итога. */
+export type Asker = 'topic' | 'window';
+
+/** Чем начат ход; errand - среди вкладок есть порученные человеком, done - закончившие порученное. */
+export type Origin = { by: 'topic'; replyTo?: number } | { by: 'window' } | { by: 'self'; tabs: number[]; errand?: Asker; done?: number[] };
 
 export interface Turn {
   origin: Origin;

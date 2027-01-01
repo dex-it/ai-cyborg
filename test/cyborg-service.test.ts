@@ -306,6 +306,91 @@ describe('сессия Cyborg: события вкладок', () => {
     assert.deepEqual(rig.topic.answers, ['Открыть проверку?']);
     assert.deepEqual(rig.topic.silent, [true]);
   });
+
+  it('порученное из темы: итог вкладки приходит в тему со звуком, по разу на поручение', async (t) => {
+    const { rig, pass, self, begin } = await ready(t);
+    rig.env.away = false;
+    await rig.ask('открой сессию и скажи состояние папки');
+    await rig.call('open_tab', OPEN);
+    await rig.call('send_to_tab', { id: 1, message: 'и ты', reason: 'просьба' });
+    await rig.answer('Поручила CC9 и CC1.');
+    rig.tab(9);
+    rig.tab(1, { state: 'working' });
+    rig.service.tabEvent('session:waiting', { id: 9 });
+    await pass(60_000);
+    assert.match(self()[0], /- CC9: закончила ход, ждёт сообщения\nПо поручению человека: CC9$/);
+    begin();
+    assert.equal(rig.topic.typingNow, true);
+    await rig.answer('В api чисто, CC1 ещё работает.');
+    rig.tab(1);
+    rig.service.tabEvent('session:waiting', { id: 1 });
+    await pass(60_000);
+    begin();
+    await rig.answer('Обе папки чистые.');
+    assert.deepEqual(rig.topic.answers, ['Поручила CC9 и CC1.', 'В api чисто, CC1 ещё работает.', 'Обе папки чистые.']);
+    assert.deepEqual(rig.topic.silent.slice(-2), [false, false]);
+    rig.service.tabEvent('session:waiting', { id: 9 });
+    await pass(60_000);
+    begin();
+    await rig.answer('Делать нечего.');
+    assert.equal(rig.topic.answers.length, 3);
+  });
+
+  it('вопрос вкладки поручения не снимает, продолжение своим ходом - то же поручение', async (t) => {
+    const { rig, pass, self, begin } = await ready(t);
+    await rig.ask('поручи CC1 правку');
+    await rig.call('send_to_tab', { id: 1, message: 'правь', reason: 'просьба' });
+    await rig.answer('Поручила.');
+    const turn = async (state: 'asking' | 'waiting', answer: string, next?: string): Promise<void> => {
+      rig.tab(1, { state });
+      rig.service.tabEvent('session:waiting', { id: 1 });
+      await pass(60_000);
+      begin();
+      if (next) await rig.call('send_to_tab', { id: 1, message: next, reason: 'продолжение' });
+      await rig.answer(answer);
+    };
+    await turn('asking', 'CC1 ждёт разрешения.');
+    await turn('waiting', 'Правка готова, прошу тесты.', 'добавь тесты');
+    await turn('waiting', 'Тесты добавлены.');
+    assert.equal(self().length, 3);
+    assert.deepEqual(rig.topic.answers.slice(1), ['CC1 ждёт разрешения.', 'Правка готова, прошу тесты.', 'Тесты добавлены.']);
+  });
+
+  it('порученная вкладка перед человеком: итог даёт ход, её вопрос - нет', async (t) => {
+    const { rig, pass, self } = await ready(t);
+    await rig.ask('поручи CC1 правку');
+    await rig.call('send_to_tab', { id: 1, message: 'правь', reason: 'просьба' });
+    await rig.answer('Поручила.');
+    rig.env.focused = 1;
+    rig.tab(1, { state: 'asking' });
+    rig.service.tabEvent('session:waiting', { id: 1 });
+    await pass(60_000);
+    assert.equal(self().length, 0);
+    rig.tab(1);
+    rig.service.tabEvent('session:waiting', { id: 1 });
+    await pass(60_000);
+    assert.equal(self().length, 1);
+  });
+
+  it('порученное из окна в тему не пишет, срыв хода с итогом из темы назван', async (t) => {
+    const { rig, pass, begin } = await ready(t);
+    rig.type('поручи CC1 правку');
+    await rig.call('send_to_tab', { id: 1, message: 'правь', reason: 'просьба' });
+    await rig.answer('Поручила.');
+    rig.service.tabEvent('session:waiting', { id: 1 });
+    await pass(60_000);
+    begin();
+    await rig.answer('Правка готова.');
+    assert.deepEqual(rig.topic.answers, []);
+    await rig.ask('теперь CC2');
+    await rig.call('send_to_tab', { id: 2, message: 'правь', reason: 'просьба' });
+    await rig.answer('Поручила CC2.');
+    rig.service.tabEvent('session:waiting', { id: 2 });
+    await pass(60_000);
+    begin();
+    rig.hook('StopFailure', { error: 'rate_limit' });
+    assert.match(rig.topic.notes.at(-1) ?? '', /не ответила: подписка упёрлась в лимит/);
+  });
 });
 
 describe('сессия Cyborg: действия', () => {
