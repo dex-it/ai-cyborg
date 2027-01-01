@@ -245,10 +245,16 @@ export class CyborgActions {
           const sent = await this.deps.tabs.say(tab.id, `[Cyborg → CC${tab.id}] ${message}`);
           return [{ what: `${sent === 'queued' ? 'В очередь' : 'Отправлено'} вкладке ${this.nameOf(tab)}`, outcome: 'done' }];
         } catch (error) {
+          this.heard(tab);
           return [{ what: `Сообщение для CC${tab.id} не отправлено: ${(error as Error).message}`, outcome: 'failed' }];
         }
       },
     };
+  }
+
+  /** Слова хоста в итоге вызова - такой же чужой текст, как ответ его вкладки. */
+  private heard(tab: SessionInfo): void {
+    if (tab.host) this.mark({ remote: true });
   }
 
   private closeDraft(value: unknown): (Draft | Refusal) & { tabs: SessionInfo[] } {
@@ -284,9 +290,11 @@ export class CyborgActions {
     this.host.closing(tab.id);
     try {
       const left = await this.deps.tabs.close(tab.id, (text) => this.log(origin, {}, { what: `Вкладка ${title}, поздний ответ хоста: ${text}`, outcome: 'done' }));
+      if (left) this.heard(tab);
       return { what: `Закрыта вкладка ${title}${left ? `: ${left}` : ''}`, outcome: 'done' };
     } catch (error) {
       this.closing.delete(tab.id);
+      this.heard(tab);
       return { what: `Вкладка ${title} не закрыта: ${(error as Error).message}`, outcome: 'failed' };
     }
   }
