@@ -25,7 +25,7 @@ interface Sent {
 
 /** Bot API в памяти: темы, сообщения и очередь обновлений. */
 export class FakeTelegram {
-  me = { id: 500, is_bot: true, first_name: 'Cyborg', username: 'my_cyborg_bot', has_topics_enabled: false };
+  me = { id: 500, is_bot: true, first_name: 'Cyborg', username: 'my_cyborg_bot', has_topics_enabled: false, allows_users_to_create_topics: false };
   calls: { method: string; params: any }[] = [];
   topics = new Map<number, string>();
   messages = new Map<number, Sent>();
@@ -60,7 +60,7 @@ export class FakeTelegram {
       case 'getMe':
         return { ...this.me };
       case 'setMySettings':
-        this.me.has_topics_enabled = true;
+        Object.assign(this.me, params);
         return true;
       case 'getUpdates':
         return this.poll(params, signal);

@@ -11,6 +11,7 @@ export interface TgUser {
   last_name?: string;
   username?: string;
   has_topics_enabled?: boolean;
+  allows_users_to_create_topics?: boolean;
 }
 
 export interface TgMessage {

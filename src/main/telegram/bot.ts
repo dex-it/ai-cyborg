@@ -29,7 +29,7 @@ export const nameOf = (user: TgUser): string => [user.first_name, user.last_name
 /** Включает темы личного чата; без них у вкладок нет своих веток. */
 export async function ensureTopics(api: TelegramPort): Promise<TgUser> {
   const me = await api.call<TgUser>('getMe');
-  if (me.has_topics_enabled) return me;
+  if (me.has_topics_enabled && !me.allows_users_to_create_topics) return me;
   // Пока темы заводит и человек, клиент Telegram открывает новую на каждое сообщение вне темы.
   await api.call('setMySettings', { has_topics_enabled: true, allows_users_to_create_topics: false }).catch((error) => {
     if (!(error instanceof TelegramError) || error.transient || error.code === 401) throw error;

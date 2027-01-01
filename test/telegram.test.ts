@@ -65,6 +65,16 @@ describe('подключение бота (FR-23001, NFR-23002)', () => {
     assert.ok(!JSON.stringify(service.view()).includes(TOKEN));
   });
 
+  it('темы включены заранее и человек может их создавать: бот запрещает, иначе общая тема закрыта для письма', async (t) => {
+    const { service, tg } = telegramRig(t);
+    Object.assign(tg.me, { has_topics_enabled: true, allows_users_to_create_topics: true });
+    service.start();
+    await service.setToken(TOKEN);
+    await settle();
+    assert.equal(tg.me.allows_users_to_create_topics, false);
+    assert.equal(stateText(service.view().state), 'ждёт привязки');
+  });
+
   it('неверный токен назван и не сохранён', async (t) => {
     const { service, tg, userData } = telegramRig(t);
     service.start();
