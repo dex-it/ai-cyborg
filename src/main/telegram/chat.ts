@@ -1,7 +1,7 @@
 import { TelegramError, type TelegramPort, type TgMessage } from './api.ts';
 import { keyboard, type Key } from './buttons.ts';
 import type { Sender } from './sender.ts';
-import { escapeHtml, MAX_PARTS, splitText, toHtml } from './text.ts';
+import { escapeHtml, MAX_PARTS, MESSAGE_MAX, splitText, toHtml } from './text.ts';
 
 export interface PostOptions {
   rows?: Key[][];
@@ -14,6 +14,8 @@ export interface Body {
   note?: string;
   markdown?: string;
   plain?: string;
+  /** Урезанным не отправлять: отказ вместо обрезки. */
+  exact?: boolean;
 }
 
 const html = (body: Body): string => [body.note ? `<b>${escapeHtml(body.note)}</b>` : '', body.markdown ? toHtml(body.markdown) : '', body.plain ? escapeHtml(body.plain) : ''].filter(Boolean).join('\n\n');
@@ -82,7 +84,9 @@ export class Chat {
       return await this.api.call<T>(method, { ...params, text: html(body), parse_mode: 'HTML' });
     } catch (error) {
       if (!isBadRequest(error, /parse entities|too long|entity/i)) throw error;
-      return this.api.call<T>(method, { ...params, text: plain(body).slice(0, 4096) });
+      const text = plain(body);
+      if (body.exact && text.length > MESSAGE_MAX) throw error;
+      return this.api.call<T>(method, { ...params, text: text.slice(0, MESSAGE_MAX) });
     }
   }
 
@@ -100,14 +104,14 @@ export class Chat {
   }
 
   /** Текст целиком: сообщениями подряд либо файлом. Отклоняется, если хоть одна часть не дошла. */
-  async full(thread: number | undefined, text: string, fileName: string): Promise<void> {
+  async full(thread: number | undefined, text: string, fileName: string, valid?: () => boolean): Promise<void> {
     const parts = splitText(text);
     if (parts.length > MAX_PARTS) {
-      if (!(await this.sender.send(() => this.api.sendFile(this.id, thread, fileName, text)))) throw new Error('файл не отправлен');
+      if (!(await this.sender.send(() => this.api.sendFile(this.id, thread, fileName, text), { valid }))) throw new Error('файл не отправлен');
       return;
     }
     for (const part of parts) {
-      const sent = await this.sender.send(() => this.post(thread, { markdown: part }));
+      const sent = await this.sender.send(() => this.post(thread, { markdown: part, exact: true }), { valid });
       if (sent === undefined) throw new Error('текст не отправлен');
     }
   }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it, type TestContext } from 'node:test';
 import { essenceOf, visible } from '../src/main/telegram/ask-text';
 import type { Ask } from '../src/main/asks';
+import { TelegramError } from '../src/main/telegram/api';
 import { bound, settle, type Rig } from './telegram-rig';
 
 const COLOR = { question: 'Какой цвет?', header: 'Цвет', multiSelect: false, options: [{ label: 'Красный', description: 'тёплый' }, { label: 'Синий', description: 'холодный' }] };
@@ -228,6 +229,43 @@ describe('разрешение (FR-23008)', () => {
     assert.deepEqual(rig.tg.labels(), ['Показать полностью', 'Отклонить']);
   });
 
+  it('много мелких правок: показано не всё, и «Разрешить» нет', async (t) => {
+    const rig = await asking(t);
+    const edits = [...Array.from({ length: 400 }, (_, i) => ({ old_string: `a${i}`, new_string: 'b' })), { old_string: 'x', new_string: 'опасное' }];
+    rig.hook(1, { tool_name: 'MultiEdit', tool_input: { file_path: '/a', edits } });
+    await settle();
+    assert.deepEqual(rig.tg.labels(), ['Показать полностью', 'Отклонить']);
+    assert.ok(rig.tg.all().length < 4096);
+  });
+
+  it('разметка не принята, а простой текст длиннее предела: урезанным запрос не показан', async (t) => {
+    const rig = await asking(t);
+    rig.hook(1, bash('ы'.repeat(20_000)));
+    await settle();
+    rig.tg.intercept = (method, params) => {
+      if (method === 'sendMessage' && params.parse_mode) throw new TelegramError(400, "Bad Request: can't parse entities");
+    };
+    await pressed(rig, 'Показать полностью');
+    assert.ok([...rig.tg.messages.values()].every((m) => m.text.length <= 4096));
+  });
+
+  it('«Только причина» включили, пока сообщение ждало связи: содержимое не уходит', async (t) => {
+    const rig = await asking(t);
+    let down = true;
+    rig.tg.intercept = (method) => {
+      if (down && method === 'sendMessage') throw new TelegramError(0, 'нет связи');
+    };
+    const hook = rig.hook(1, bash('секретная команда'));
+    await settle();
+    rig.service.setSettings({ content: 'reason', when: 'always' });
+    down = false;
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    await settle();
+    assert.equal(hook.done, true);
+    assert.doesNotMatch(rig.tg.all(), /секретная/);
+    assert.match(rig.tg.all(), /ответь в окне Cyborg/);
+  });
+
   it('два запроса сразу - два сообщения, решение уходит своему', async (t) => {
     const rig = await asking(t);
     const a = rig.hook(1, bash('первая'));
@@ -291,6 +329,13 @@ describe('суть запроса', () => {
     const { text } = essenceOf(of('Bash', { command: 'echo a\n```\nrm -rf /\u202e\u200b' }));
     assert.match(text, /````sh\necho a\n```\nrm -rf \/\\u\{202e\}\\u\{200b\}\n````/);
     assert.equal(visible('a\tb\nc 👍'), 'a\tb\nc 👍');
+  });
+
+  it('длинный ряд обратных апострофов не раздувает ограду', () => {
+    const { text, cut } = essenceOf(of('Bash', { command: `echo ${'`'.repeat(1400)}` }), 1500);
+    assert.ok(text.length < 200);
+    assert.match(text, /echo \\u\{60\}×1400/);
+    assert.equal(cut, false);
   });
 
   it('обрезка отмечена, даже если не вошёл только каталог', () => {

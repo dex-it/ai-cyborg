@@ -31,6 +31,12 @@ describe('разбиение (FR-23009)', () => {
     assert.ok(splitText('😀'.repeat(100), 51).every((p) => !/\uFFFD/.test(Buffer.from(p).toString())));
   });
 
+  it('ограда длиннее сообщения: деление конечно, текст не потерян', () => {
+    const parts = splitText(`${'`'.repeat(5000)}\n${'я'.repeat(9000)}`);
+    assert.ok(parts.every((p) => p.length <= 4096));
+    assert.equal(parts.join('').match(/я/g)?.length, 9000);
+  });
+
   it('конец ответа: целиком, если короткий; внутри блока кода разметка восстановлена', () => {
     assert.deepEqual(tailOf('коротко'), { text: 'коротко', cut: false });
     const tail = tailOf(`текст\n\n\`\`\`\n${'код\n'.repeat(300)}\`\`\``, 100);

@@ -196,7 +196,7 @@ export class Notices {
       'Показать полностью',
       async ({ thread }) => {
         if (this.settings().content === 'reason') return 'Содержимое ответов выключено в окне «Telegram»';
-        await this.chat.full(thread, text, name);
+        await this.chat.full(thread, text, name, () => this.settings().content !== 'reason');
       },
       true,
       FULL_PREFIX,

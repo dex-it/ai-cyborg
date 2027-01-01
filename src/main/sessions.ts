@@ -84,6 +84,10 @@ interface Session {
   outboxTimer?: NodeJS.Timeout;
   lastEventAt: number;
   interruptTimer?: NodeJS.Timeout;
+  /** Конец журнала перед нажатием, которое могло прервать ход. */
+  interruptFrom?: number;
+  /** Фоновые агенты: прерывание хода их не останавливает. */
+  detached: Set<string>;
   delivering?: boolean;
   /** Сообщение вставлено, а Enter ждёт конца вызова инструмента, начатого между вставкой и Enter. */
   submitPending?: boolean;
@@ -210,6 +214,16 @@ function noteCall(inFlight: Map<string, string>, event: SessionEvent): void {
     const owner = name === 'SubagentStop' ? agent : '';
     for (const [id, of] of inFlight) if (all || of === owner) inFlight.delete(id);
   }
+}
+
+function noteDetached(detached: Set<string>, event: SessionEvent): void {
+  const name = event.hook_event_name;
+  if (name === 'PreToolUse' && event.tool_name === 'Workflow') detached.add('workflow');
+  else if (name === 'PostToolUse' && (event.tool_name === 'Agent' || event.tool_name === 'Task')) {
+    const result = event.tool_response as { agentId?: unknown; status?: unknown } | null | undefined;
+    if (typeof result?.agentId === 'string' && result.status !== 'completed') detached.add(result.agentId);
+  } else if (name === 'SubagentStop' && event.agent_id) detached.delete(event.agent_id);
+  else if (name === 'Stop' && !event.background_tasks?.length) detached.clear();
 }
 
 function infoOf({ id, project, dirs, cwd, state, reason, lastAnswer, outbox, submitPending, remote, parent, exitCode, context, declared }: Session): SessionInfo {
@@ -341,6 +355,7 @@ export class SessionManager {
       outbox: [],
       draft: new DraftTracker(),
       inFlight: new Map(),
+      detached: new Set(),
       context: {},
       lastEventAt: Date.now(),
       ...(parent !== undefined ? { parent } : {}),
@@ -693,9 +708,12 @@ export class SessionManager {
   private watchInterrupt(session: Session): void {
     clearTimeout(session.interruptTimer);
     if (session.remote || (session.state !== 'working' && session.state !== 'asking')) return;
+    const from = (session.interruptFrom ??= fileSize(session.transcript));
     const check = (left: number): void => {
       session.interruptTimer = setTimeout(() => {
-        if (interruptedInJournal(session.transcript)) this.interrupted(session);
+        const found = interruptedInJournal(session.transcript, from);
+        if (found || left <= 1) session.interruptFrom = undefined;
+        if (found) this.interrupted(session);
         else if (left > 1) check(left - 1);
       }, this.interruptPollMs);
       session.interruptTimer.unref?.();
@@ -706,8 +724,10 @@ export class SessionManager {
   private interrupted(session: Session): void {
     this.readEvents(session);
     if (session.state !== 'working' && session.state !== 'asking') return;
-    for (const [id, agent] of session.inFlight) if (agent === '') session.inFlight.delete(id);
-    Object.assign(session, { state: 'waiting', reason: undefined, background: false });
+    for (const [id, agent] of session.inFlight) if (!session.detached.has(agent) && !(agent && session.detached.has('workflow'))) session.inFlight.delete(id);
+    // Запрос фонового агента остаётся в терминале и после прерывания хода.
+    if (session.state === 'asking' && session.inFlight.size) return;
+    Object.assign(session, { state: session.inFlight.size ? 'working' : 'waiting', reason: undefined, background: session.inFlight.size > 0 });
     this.emit('session:activity', { id: session.id, event: 'Interrupted' });
     this.scheduleOutbox(session);
   }
@@ -803,6 +823,7 @@ export class SessionManager {
       outbox: [],
       draft: new DraftTracker(),
       inFlight: new Map(),
+      detached: new Set(),
       context: {},
       lastEventAt: Date.now(),
     });
@@ -952,6 +973,8 @@ export class SessionManager {
       this.onChild?.(event.session_id);
     }
     noteCall(session.inFlight, event);
+    noteDetached(session.detached, event);
+    if (event.hook_event_name === 'UserPromptSubmit') session.interruptFrom = undefined;
     track(session, event);
     this.onEvent?.(session.id, event);
     if (session.state === 'asking') this.askQueued(session, `сессия ждёт человека: ${(session.reason ?? '').toLowerCase()}`);

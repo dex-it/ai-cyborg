@@ -1157,21 +1157,60 @@ test('SessionManager: ход прерван в терминале - сессия
   manager.write(id, '\x1b');
   await advance(5000);
   assert.equal(manager.info(id)?.state, 'working', 'прежнее прерывание не в счёт');
+  note({ isSidechain: false, type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+  manager.write(id, '\x1b');
+  await advance(5000);
+  assert.equal(manager.info(id)?.state, 'working', 'прерывание до нажатия не в счёт');
+  manager.write(id, '\x1b');
   note({ isSidechain: false, type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } });
   note({ type: 'last-prompt', lastPrompt: 'x' });
-  manager.write(id, '\x1b');
   await advance(1000);
   assert.equal(manager.info(id)?.state, 'waiting');
   await advance(SUBMIT_DELAY_MS + 50);
-  assert.deepEqual(writes.slice(2), ['\x1b[200~дальше\x1b[201~', '\r']);
+  assert.deepEqual(writes.filter((w) => w !== '\x1b'), ['\x1b[200~дальше\x1b[201~', '\r']);
   await push({ hook_event_name: 'UserPromptSubmit', prompt: 'дальше' });
   assert.deepEqual(kinds(message), ['queued', 'sent']);
   await push({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't2' });
   await push({ hook_event_name: 'Notification', notification_type: 'permission_prompt' });
-  note({ isSidechain: false, type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } });
   manager.write(id, '3');
+  note({ isSidechain: false, type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } });
   await advance(1000);
   assert.equal(manager.info(id)?.state, 'waiting', 'отказ в диалоге');
+});
+
+test('SessionManager: ход прерван, а фоновый агент ждёт разрешения - сессия спрашивает, очередь стоит', async (t) => {
+  const { manager, id, writes, push, advance } = talkingManager(t, 0);
+  const journal = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-j-')), 'j.jsonl');
+  t.after(() => fs.rmSync(path.dirname(journal), { recursive: true, force: true }));
+  const interrupt = async (): Promise<void> => {
+    manager.write(id, '\x1b');
+    fs.appendFileSync(journal, JSON.stringify({ isSidechain: false, type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } }) + '\n');
+    await advance(1000);
+  };
+  await push({ hook_event_name: 'UserPromptSubmit', transcript_path: journal });
+  await push({ hook_event_name: 'PostToolUse', tool_name: 'Agent', tool_use_id: 'a1', tool_response: { status: 'async_launched', agentId: 'bg' } });
+  await push({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', agent_id: 'bg' });
+  await push({ hook_event_name: 'Notification', notification_type: 'permission_prompt' });
+  manager.sayHuman(id, 'дальше', human());
+  await interrupt();
+  assert.equal(manager.info(id)?.state, 'asking');
+  await push({ hook_event_name: 'UserPromptSubmit' });
+  await interrupt();
+  assert.equal(manager.info(id)?.state, 'working', 'фоновый агент работает');
+  assert.deepEqual(writes.filter((w) => w !== '\x1b'), []);
+});
+
+test('SessionManager: прерывание снимает и вызов обычного субагента', async (t) => {
+  const { manager, id, push, advance } = talkingManager(t, 0);
+  const journal = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-j-')), 'j.jsonl');
+  t.after(() => fs.rmSync(path.dirname(journal), { recursive: true, force: true }));
+  await push({ hook_event_name: 'UserPromptSubmit', transcript_path: journal });
+  await push({ hook_event_name: 'PostToolUse', tool_name: 'Agent', tool_use_id: 'a1', tool_response: { status: 'completed', agentId: 'done' } });
+  await push({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 't1', agent_id: 'fg' });
+  manager.write(id, '\x1b');
+  fs.appendFileSync(journal, JSON.stringify({ isSidechain: false, type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } }) + '\n');
+  await advance(1000);
+  assert.equal(manager.info(id)?.state, 'waiting');
 });
 
 test('SessionManager.sayHuman: из очереди уходит после вызова инструмента и подтверждается', async (t) => {

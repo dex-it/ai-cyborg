@@ -90,6 +90,11 @@ function sectionsOf({ tool, input, cwd }: Ask): Section[] {
   return out;
 }
 
+const FENCE_RUN_MAX = 40;
+
+// Ограда растёт вместе с рядом обратных апострофов и заняла бы всё сообщение.
+const unfence = (text: string): string => text.replace(new RegExp(`\`{${FENCE_RUN_MAX},}`, 'g'), (run) => `\\u{60}×${run.length}`);
+
 function fenced({ title, lang, text }: Section): string {
   const marks = '`'.repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1)));
   return `${title}:\n${marks}${lang}\n${text}\n${marks}`;
@@ -99,13 +104,16 @@ function fenced({ title, lang, text }: Section): string {
 export function essenceOf(ask: Ask, max = Infinity): { text: string; cut: boolean } {
   let room = max;
   let cut = false;
-  const shown: Section[] = [];
-  for (const section of sectionsOf(ask).map((s) => ({ ...s, text: visible(s.text) }))) {
-    if (section.text.length > room) cut = true;
-    if (room > 0) shown.push({ ...section, text: clip(section.text, room) });
-    room -= section.text.length;
+  const shown: string[] = [];
+  for (const section of sectionsOf(ask).map((s) => ({ ...s, text: unfence(visible(s.text)) }))) {
+    const space = room - fenced({ ...section, text: '' }).length - 1;
+    if (section.text.length > space) cut = true;
+    if (space <= 0) break;
+    const block = fenced({ ...section, text: clip(section.text, space) });
+    shown.push(block);
+    room -= block.length + 1;
   }
-  return { text: shown.map(fenced).join('\n'), cut };
+  return { text: shown.join('\n'), cut };
 }
 
 /** Имя инструмента для заголовка: сервер MCP назван в сути. */

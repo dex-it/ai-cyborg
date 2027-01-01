@@ -97,7 +97,7 @@ export class Asks implements AskListener {
           open.body = this.bodyOf(open);
           return this.topics.post(open.info, open.body, { rows });
         },
-        { valid: () => !open.end && !this.notices.muted },
+        { valid: () => !open.end && !this.notices.muted && !this.isHidden() },
       )
       .catch(() => undefined);
     if (!posted) return void (open.end || this.stopped || this.notices.muted || this.toWindow(open));
@@ -126,6 +126,7 @@ export class Asks implements AskListener {
     const essence = essenceOf(open.ask, ESSENCE_MAX);
     return {
       note: `Просит разрешение${who}: ${toolName(open.ask.tool)}`,
+      exact: true,
       markdown: essence.cut ? `${essence.text}\n**Показано не всё: «Разрешить» появится после показа целиком**` : essence.text,
     };
   }
@@ -144,7 +145,7 @@ export class Asks implements AskListener {
     if (this.isHidden()) return HIDDEN;
     open.showing = true;
     try {
-      await this.chat.full(thread, essenceOf(open.ask).text, `CC${open.ask.session}.md`);
+      await this.chat.full(thread, essenceOf(open.ask).text, `CC${open.ask.session}.md`, () => !this.isHidden());
     } catch {
       return 'Целиком не показать: реши в окне Cyborg';
     } finally {

@@ -1,6 +1,7 @@
 export const MESSAGE_MAX = 4096;
 export const TAIL_MAX = 600;
 export const MAX_PARTS = 5;
+const FENCE_MAX = 200;
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
@@ -113,11 +114,13 @@ function hardCut(line: string, limit: number): string[] {
 function splitBlock(block: Block, limit: number): string[] {
   const whole = block.lines.join('\n');
   if (whole.length <= limit) return [whole];
-  const marks = block.fence ? (FENCE.exec(block.fence) as RegExpExecArray)[1] : '';
-  const wrap = (body: string): string => (block.fence ? `${block.fence}\n${body}\n${marks}` : body);
+  // Ограда длиннее части не оставила бы места тексту: такой блок идёт обычными строками.
+  const fence = block.fence && block.fence.length <= FENCE_MAX ? block.fence : undefined;
+  const marks = fence ? (FENCE.exec(fence) as RegExpExecArray)[1] : '';
+  const wrap = (body: string): string => (fence ? `${fence}\n${body}\n${marks}` : body);
   const room = limit - (wrap('').length);
-  const closed = block.fence !== undefined && isClosing(block.lines[block.lines.length - 1], marks);
-  const body = block.fence ? block.lines.slice(1, closed ? -1 : undefined) : block.lines;
+  const closed = fence !== undefined && isClosing(block.lines[block.lines.length - 1], marks);
+  const body = fence ? block.lines.slice(1, closed ? -1 : undefined) : block.lines;
   const parts: string[] = [];
   let part = '';
   for (const line of body.flatMap((l) => hardCut(l, room))) {

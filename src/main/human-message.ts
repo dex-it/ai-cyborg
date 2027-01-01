@@ -78,8 +78,8 @@ export function queuedInJournal(file: string | undefined, from: number, text: st
 }
 
 /** Ход прерван в терминале (Esc, отказ): события хука об этом нет, последняя запись разговора в журнале - есть. */
-export function interruptedInJournal(file: string | undefined): boolean {
-  for (const line of linesFrom(file, fileSize(file) - TAIL_MAX).reverse()) {
+export function interruptedInJournal(file: string | undefined, from = 0): boolean {
+  for (const line of linesFrom(file, Math.max(from, fileSize(file) - TAIL_MAX)).reverse()) {
     if (!/"type":"(?:user|assistant)"/.test(line)) continue;
     try {
       const entry = JSON.parse(line) as { type?: string; isSidechain?: boolean; message?: { content?: unknown } };
