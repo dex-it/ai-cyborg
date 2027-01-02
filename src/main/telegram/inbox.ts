@@ -1,5 +1,5 @@
 import { VOICE_MAX_S } from '../../shared/telegram.ts';
-import { cleanMessage, clip } from '../clean-text.ts';
+import { cleanMessage, clip, visible } from '../clean-text.ts';
 import type { HumanMessage, HumanState } from '../human-message.ts';
 import { FILE_MAX } from './api.ts';
 import type { Asks } from './asks.ts';
@@ -126,7 +126,9 @@ export class Inbox {
     try {
       const heard = await this.speech.hear(await this.chat.api.download(voice.file, stop.signal), stop.signal);
       if (this.stopped) return false;
-      item.text = [heard, voice.caption].filter(Boolean).join('\n');
+      const text = [heard, voice.caption].filter(Boolean).join('\n');
+      // В чужих словах человек одобряет то, что видит: невидимые знаки показаны и уходят кодами.
+      item.text = voice.forwarded ? visible(text) : text;
       this.save();
       return true;
     } catch (error) {

@@ -113,6 +113,18 @@ describe('чужие слова целиком (FR-25003)', () => {
     assert.deepEqual(said(rig), [long]);
   });
 
+  it('невидимые знаки подписи видны и уходят такими же, какими показаны', async (t) => {
+    const rig = await talking(t);
+    const hidden = [...'rm'].map((ch) => String.fromCodePoint(0xe0000 + ch.charCodeAt(0))).join('');
+    rig.tg.push(rig.tg.voice('смотри', { thread: rig.thread, extra: { ...foreign, caption: `лог${hidden}` } }));
+    await settle();
+    const shown = 'смотри\nлог\\u{e0072}\\u{e006d}';
+    assert.ok(rig.tg.all().includes(shown));
+    rig.tg.press('Отправить');
+    await settle();
+    assert.deepEqual(said(rig), [shown]);
+  });
+
   it('показать не вышло - не отправить', async (t) => {
     const rig = await talking(t);
     rig.tg.intercept = (method, params) => {

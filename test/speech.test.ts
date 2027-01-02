@@ -8,6 +8,7 @@ import { describe, it, type TestContext } from 'node:test';
 import { fakeEngine } from '../scripts/lib/fake-engine.mjs';
 import { ENGINE, MODEL, SILENCE, type Asset } from '../src/main/speech/catalog';
 import { Speech, type SpeechDeps, type VoiceJob } from '../src/main/speech/speech';
+import { opusSeconds } from '../src/renderer/opus';
 import { recognize } from '../src/renderer/voice-engine';
 import { speechText } from '../src/shared/telegram';
 import { until } from './helpers';
@@ -206,5 +207,43 @@ describe('движок в окне распознавания (FR-25001)', () =>
   it('незагруженная модель и падение движка - ошибка, а не пустой текст', async () => {
     await assert.rejects(recognize(parts({ words: [], broken: true })));
     await assert.rejects(recognize(parts({ words: [], samples: 16_000 }, 100)), WebAssembly.RuntimeError);
+  });
+});
+
+describe('длина записи до разбора (FR-25004)', () => {
+  const text = (value: string): number[] => [...Buffer.from(value)];
+  const HEAD = [...text('OpusHead'), 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const page = (packets: number[][], { first = false, serial = 7 } = {}): number[] => {
+    const lacing = packets.flatMap((p) => [...Array<number>(Math.floor(p.length / 255)).fill(255), p.length % 255]);
+    return [...text('OggS'), 0, first ? 2 : 0, ...Array<number>(8).fill(0), serial, 0, 0, 0, ...Array<number>(8).fill(0), lacing.length, ...lacing, ...packets.flat()];
+  };
+  const record = (...pages: number[][]): Uint8Array => Uint8Array.from([...page([HEAD], { first: true }), ...page([text('OpusTags')]), ...pages.flat()]);
+
+  it('настоящая запись и запись, сжатая до байта на пакет', () => {
+    const real = opusSeconds(fs.readFileSync('fixtures/voice.oga')) ?? 0;
+    assert.ok(real > 0.5 && real < 60, String(real));
+    const minute = page(Array<number[]>(200).fill([3 << 3]));
+    assert.equal(opusSeconds(record(...Array<number[]>(50).fill(minute))), 600);
+  });
+
+  it('длины кадров и число кадров в пакете', () => {
+    const seconds = (...packet: number[]): number | null => opusSeconds(record(page([packet])));
+    assert.equal(seconds(0), 0.01);
+    assert.equal(seconds((13 << 3) | 1, 0), 0.04);
+    assert.equal(seconds(16 << 3), 0.0025);
+    assert.equal(seconds((31 << 3) | 3, 6), 0.12);
+    assert.equal(seconds(...[1 << 3, ...Array<number>(600).fill(0)]), 0.02);
+  });
+
+  it('другой формат, вторая дорожка, многоканальная и обрезанная - не читаются', () => {
+    const one = page([[8]]);
+    assert.equal(opusSeconds(Uint8Array.from(text('ID3 не Ogg, а mp3 с длинным заголовком'))), null);
+    assert.equal(opusSeconds(new Uint8Array()), null);
+    assert.equal(opusSeconds(record()), null);
+    assert.equal(opusSeconds(record(one, page([HEAD], { first: true, serial: 8 }))), null);
+    assert.equal(opusSeconds(record(page([[8]], { serial: 8 }))), null);
+    assert.equal(opusSeconds(record(page([[]]))), null);
+    assert.equal(opusSeconds(record(one).slice(0, -1)), null);
+    assert.equal(opusSeconds(Uint8Array.from([...page([text('OpusHead').concat(1, 32)], { first: true }), ...one, ...one])), null);
   });
 });
