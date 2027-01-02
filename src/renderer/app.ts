@@ -39,6 +39,7 @@ import { PassportUi } from './passport-dialog';
 import { EnvDialog } from './env-dialog';
 import { TelegramDialog } from './telegram-dialog';
 import { staleTitle, type EnvView } from '../shared/env-vars';
+import type { CyborgTab } from '../shared/cyborg';
 import type { TelegramView } from '../shared/telegram';
 import { SearchDialog, type SearchMode } from './search-dialog';
 import { TrackerPanel } from './panel';
@@ -2005,6 +2006,20 @@ api.on<void>('menu:hosts', () => void openHosts());
 const envDialog = new EnvDialog(api, () => project);
 api.on<EnvView>('env:changed', (view) => envDialog.update(view));
 api.on<void>('menu:env', () => void envDialog.open());
+const cyborgTab = byId<HTMLButtonElement>('cyborg-tab');
+function showCyborgTab(tab: CyborgTab | null): void {
+  cyborgTab.hidden = !tab;
+  if (!tab) return;
+  cyborgTab.dataset.level = tab.level;
+  cyborgTab.title = `Сессия Cyborg ${tab.state}`;
+  cyborgTab.setAttribute('aria-label', cyborgTab.title);
+  const cards = cyborgTab.querySelector('.cards') as HTMLElement;
+  cards.hidden = !tab.cards;
+  cards.textContent = String(tab.cards);
+}
+cyborgTab.addEventListener('click', () => api.openCyborg());
+api.on<CyborgTab | null>('cyborg-tab:changed', showCyborgTab);
+void api.cyborgTab().then(showCyborgTab);
 const telegramDialog = new TelegramDialog(api);
 api.on<TelegramView>('telegram:changed', (view) => telegramDialog.update(view));
 api.on<void>('menu:telegram', () => void telegramDialog.open());

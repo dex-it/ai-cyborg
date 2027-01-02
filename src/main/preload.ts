@@ -16,6 +16,7 @@ import type { MrDetailsResult, MrFilter, MrListResult, MrRef, SessionStart } fro
 import type { ProjectsProblem, ProjectsState } from './projects';
 import type { PassportView } from '../shared/passport';
 import type { EnvView } from '../shared/env-vars';
+import type { CyborgTab } from '../shared/cyborg';
 import type { SpeechAction, TelegramSettings, TelegramView } from '../shared/telegram';
 import type { SideAnswer } from '../shared/side-question';
 import type { TaskDetailsResult } from './task-details';
@@ -48,6 +49,8 @@ const api = {
   saveProjects: (state: ProjectsState): Promise<void> => ipcRenderer.invoke('projects:save', state),
   passportView: (projectId: string): Promise<PassportView> => ipcRenderer.invoke('passport:view', projectId),
   passportAct: (projectId: string, action: unknown): Promise<PassportView> => ipcRenderer.invoke('passport:act', projectId, action),
+  cyborgTab: (): Promise<CyborgTab | null> => ipcRenderer.invoke('cyborg-tab:view'),
+  openCyborg: (): void => ipcRenderer.send('cyborg-tab:open'),
   telegramView: (): Promise<TelegramView> => ipcRenderer.invoke('telegram:view'),
   telegramSetToken: (token: string): Promise<TelegramView> => ipcRenderer.invoke('telegram:set-token', token),
   telegramClearToken: (): Promise<TelegramView> => ipcRenderer.invoke('telegram:clear-token'),

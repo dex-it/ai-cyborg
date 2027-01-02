@@ -73,6 +73,7 @@ import { closeListeners, listenVoice } from './speech/listen';
 import { Speech } from './speech/speech';
 import { CYBORG_ID, checkSet, cyborgSettings } from './cyborg-session/launch';
 import { CyborgService } from './cyborg-session/service';
+import { cyborgTab } from '../shared/cyborg';
 import { CyborgWindow, registerCyborgChannels } from './cyborg-session/window';
 import { createTaskHandlers, TaskDetailsService } from './task-details';
 import {
@@ -543,13 +544,18 @@ const cyborg: CyborgService = new CyborgService({
   topic: () => telegram.general(),
   away: userAway,
   focused: () => (win && !win.isDestroyed() && win.isFocused() ? activeTab : null),
-  watched: () => cyborgWindow.focused,
-  notify: (title, body) => menuState.notifications && showNotification(CYBORG_NOTICE, title, body, () => cyborgWindow.open()),
-  onView: (view) => cyborgWindow.send('cyborg:view', view),
+  watched: () => cyborgWindow.focused,  notify: (title, body) => menuState.notifications && showNotification(CYBORG_NOTICE, title, body, () => cyborgWindow.open()),
+  onView: (view) => {
+    cyborgWindow.send('cyborg:view', view);
+    sendToWindow('cyborg-tab:changed', cyborgTab(view));
+  },
   onData: (output) => cyborgWindow.send('cyborg:data', output),
 });
 cyborgProcess.onEvent = (_id, event) => cyborg.hook(event);
 registerCyborgChannels(ipcMain, cyborgWindow, cyborg);
+// Главному окну - только состояние и открытие: управление остаётся у окна сессии.
+ipcMain.handle('cyborg-tab:view', () => cyborgTab(cyborg.view()));
+ipcMain.on('cyborg-tab:open', () => cyborgWindow.open());
 let activeTab: number | null = null;
 ipcMain.on('session:active', (_event, id: unknown) => {
   activeTab = typeof id === 'number' ? id : null;

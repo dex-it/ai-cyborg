@@ -1361,11 +1361,21 @@ async function telegram() {
   await waitFor('ввод в окне дошёл до сессии', async () => /слово из окна/.test(await text0(own.ev, '.xterm-rows')));
   await own.ev('setTimeout(() => window.close(), 50); 1');
   await waitFor('окно закрыто', async () => !(await ownPage()));
-  await clickMenu(mainEv, 'Сессия Cyborg…');
+  const strip = (js) => ev(`document.querySelector("#cyborg-tab")${js}`);
+  await strip('.click()');
   const again = await cdp((await waitFor('окно открыто снова', ownPage)).webSocketDebuggerUrl);
   await waitFor('разговор на месте', async () => /слово из окна/.test(await text0(again.ev, '.xterm-rows')));
   assert.match(await text0(again.ev, '#cyborg-state'), /ждёт сообщения|работает/, 'закрытие окна остановило сессию');
-  log('Сессия Cyborg: закрытие окна её не останавливает, разговор на месте');
+  log('Сессия Cyborg: закрытие окна её не останавливает, вкладка полосы открывает его снова, разговор на месте');
+
+  assert.equal(await again.ev('document.querySelector("#cyborg-hint").offsetParent'), null, 'экран активации виден у включённой');
+  await again.ev('document.querySelector("#cyborg-enabled").click()');
+  await waitFor('вкладка показывает, что сессия выключена', () => strip('.dataset.level === "off"'));
+  await waitFor('экран активации', () => again.ev('!!document.querySelector("#cyborg-start").offsetParent'));
+  await again.ev('document.querySelector("#cyborg-start").click()');
+  await waitFor('сессия включена и ждёт', () => strip('.dataset.level === "ready"'));
+  await waitFor('экран активации убран', () => again.ev('!document.querySelector("#cyborg-start").offsetParent'));
+  log('Сессия Cyborg: вкладка полосы показывает состояние, выключенная включается с экрана активации');
   await terminate(started.proc, started.stderr);
   rmSync(speech, { recursive: true, force: true });
   for (const file of readdirSync(data, { recursive: true, withFileTypes: true })) {

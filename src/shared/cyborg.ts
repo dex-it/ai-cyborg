@@ -55,5 +55,26 @@ const PHASES: Record<CyborgPhase, string> = {
 
 export const phaseText = ({ phase, detail }: Pick<CyborgView, 'phase' | 'detail'>): string => `${PHASES[phase]}${detail ? `: ${detail}` : ''}`;
 
+/** Вкладка «Cyborg» полосы сессий: состояние и число карточек, содержания разговора в ней нет. */
+export interface CyborgTab {
+  level: 'off' | 'rest' | 'ready' | 'busy' | 'attention' | 'bad';
+  state: string;
+  cards: number;
+}
+
+/** null - воркспейс не открыт, вкладки нет. */
+export function cyborgTab(view: CyborgView): CyborgTab | null {
+  if (!view.workspace) return null;
+  const { phase, detail, cards } = view;
+  const level: CyborgTab['level'] =
+    phase === 'off' ? 'off'
+    : phase === 'stopped' ? 'bad'
+    : cards.length || phase === 'asking' || (phase === 'starting' && detail) ? 'attention'
+    : phase === 'idle' ? 'rest'
+    : phase === 'waiting' ? 'ready'
+    : 'busy';
+  return { level, state: [phaseText(view), cards.length ? `ждут подтверждения: ${cards.length}` : ''].filter(Boolean).join('; '), cards: cards.length };
+}
+
 export const actionText = (action: CyborgAction): string =>
   [action.what, action.origin, action.reason ? `причина: ${action.reason}` : ''].filter(Boolean).join(' - ');
