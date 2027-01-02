@@ -10,6 +10,7 @@ import type { Dispatcher } from '../src/main/telegram/general';
 import type { WorkspacePort } from '../src/main/telegram/handover';
 import type { BotPorts } from '../src/main/telegram/ports';
 import { TelegramService } from '../src/main/telegram/service';
+import type { SpeechView } from '../src/shared/telegram';
 import { until } from './helpers';
 
 export const OWNER = { id: 7001, is_bot: false, first_name: 'Аня', username: 'anya' };
@@ -47,6 +48,10 @@ export class FakeTelegram {
         this.intercept('sendDocument', { message_thread_id: thread });
         this.files.push({ thread, name, content });
         return { message_id: this.nextId++ } as TgMessage;
+      },
+      download: async (file) => {
+        this.intercept('getFile', { file_id: file });
+        return new TextEncoder().encode(file);
       },
       now: () => this.clock(),
     };
@@ -128,6 +133,13 @@ export class FakeTelegram {
     };
   }
 
+  /** Голосовое; file - имя файла, по нему подставное распознавание отдаёт текст. */
+  voice(file: string, { duration = 9, extra = {}, ...options }: { duration?: number; extra?: Partial<TgMessage> } & Parameters<FakeTelegram['message']>[1] = {}): Omit<TgUpdate, 'update_id'> {
+    const update = this.message(undefined, options);
+    Object.assign(update.message as TgMessage, { voice: { file_id: file, duration }, ...extra });
+    return update;
+  }
+
   press(label: string, from = OWNER): void {
     const found = [...this.messages.values()].reverse().find((m) => m.rows.flat().some((k) => k.text === label));
     const key = found?.rows.flat().find((k) => k.text === label);
@@ -181,6 +193,32 @@ export class FakeSessions {
   recallHuman = (): boolean => this.recalled;
 }
 
+/** Распознавание под управлением теста: без hold текст - имя файла. */
+export class FakeSpeech {
+  trouble: string | null = null;
+  hold = false;
+  started: string[] = [];
+  aborted = 0;
+  private waiting: { resolve(text: string): void; reject(error: Error): void }[] = [];
+  problem = (): string | null => this.trouble;
+  view = (): SpeechView => ({ state: this.trouble ? 'absent' : 'ready', bytes: 0 });
+  hear = (audio: Uint8Array, signal: AbortSignal): Promise<string> => {
+    const name = new TextDecoder().decode(audio);
+    this.started.push(name);
+    if (!this.hold) return Promise.resolve(name);
+    return new Promise((resolve, reject) => {
+      this.waiting.push({ resolve, reject });
+      signal.addEventListener('abort', () => (this.aborted++, reject(new Error('отменено'))), { once: true });
+    });
+  };
+  heard(text: string): void {
+    this.waiting.shift()?.resolve(text);
+  }
+  failed(reason: string): void {
+    this.waiting.shift()?.reject(new Error(reason));
+  }
+}
+
 export const crypt = (available = true) => ({
   available: () => available,
   encrypt: (text: string) => Buffer.from(Buffer.from(text).map((b) => b ^ 0x5a)),
@@ -191,6 +229,7 @@ export interface Rig {
   tg: FakeTelegram;
   sessions: FakeSessions;
   service: TelegramService;
+  speech: FakeSpeech;
   asks: AskDesk;
   /** Ожидающий хук: отдаёт запрос, принимает решение; abort - диалог закрыт в терминале. */
   hook(id: number, body: object): FakeHook;
@@ -222,8 +261,10 @@ export function telegramRig(t: TestContext, options: { available?: boolean; away
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cyborg-tg-'));
   const tg = new FakeTelegram();
   const sessions = new FakeSessions();
+  const speech = new FakeSpeech();
   const ports = {
     sessions,
+    speech,
     projectName: () => 'ai-cyborg',
     remoteSid: (id: number) => (sessions.info(id)?.host ? `sid${id}` : null),
     awayNow: options.away === undefined ? true : options.away,
@@ -256,6 +297,7 @@ export function telegramRig(t: TestContext, options: { available?: boolean; away
       workspaces,
       onChange: () => void changes++,
       dispatcher: options.dispatcher,
+      speech,
       api: () => tg.port(),
       pid,
     });
@@ -272,6 +314,7 @@ export function telegramRig(t: TestContext, options: { available?: boolean; away
   const rig: Rig = {
     tg,
     sessions,
+    speech,
     userData,
     ports: Object.assign(ports, { asks: first }),
     asks: first,

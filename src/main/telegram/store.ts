@@ -97,12 +97,24 @@ export interface Topic {
   shown?: string;
 }
 
+export interface Voice {
+  /** Идентификатор файла в Telegram. */
+  file: string;
+  seconds: number;
+  size?: number;
+  caption?: string;
+  /** Переслано: сказать мог не привязанный человек. */
+  forwarded?: boolean;
+}
+
 /** Текст человека, принятый от Telegram и ещё не получивший исхода. */
 export interface InboxItem {
   message: number;
   thread?: number;
   date: number;
+  /** У голосового пуст, пока оно не распознано. */
   text: string;
+  voice?: Voice;
   /** Исход известен, но человеку ещё не сказан. */
   outcome?: string;
 }
@@ -126,7 +138,8 @@ export interface TelegramData {
 const emptyData = (botId: number): TelegramData => ({ botId, chat: 0, offset: 0, topics: [], inbox: [], dropped: { day: '', count: 0 }, foreign: [], asks: [] });
 
 const isTopic = (v: unknown): v is Topic => isObject(v) && isId(v.thread) && typeof v.key === 'string' && typeof v.title === 'string';
-const isInbox = (v: unknown): v is InboxItem => isObject(v) && isId(v.message) && typeof v.text === 'string' && typeof v.date === 'number';
+const isVoice = (v: unknown): v is Voice => isObject(v) && typeof v.file === 'string' && typeof v.seconds === 'number';
+const isInbox = (v: unknown): v is InboxItem => isObject(v) && isId(v.message) && typeof v.text === 'string' && typeof v.date === 'number' && (v.voice === undefined || isVoice(v.voice));
 
 /** Состояние ведёт только экземпляр, который держит бота. */
 export class TelegramDataStore {

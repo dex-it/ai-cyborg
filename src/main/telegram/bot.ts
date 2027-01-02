@@ -8,7 +8,7 @@ import type { Dispatcher } from './general.ts';
 import type { Arrival, Seats } from './handover.ts';
 import { Room } from './room.ts';
 import { backoffMs, Sender } from './sender.ts';
-import type { InboxItem, Owner, TelegramConfigStore, TelegramData, TelegramDataStore } from './store.ts';
+import type { InboxItem, Owner, TelegramConfigStore, TelegramData, TelegramDataStore, Voice } from './store.ts';
 
 const POLL_S = 50;
 const POLL_TIMEOUT_MS = (POLL_S + 15) * 1000;
@@ -256,9 +256,16 @@ export class Bot {
 
   private incoming(message: TgMessage): InboxItem | (() => void) | null {
     const thread = message.is_topic_message ? message.message_thread_id : undefined;
-    if (typeof message.text === 'string') return { message: message.message_id, ...(thread !== undefined ? { thread } : {}), date: message.date, text: message.text.slice(0, TEXT_MAX) };
+    const item = { message: message.message_id, ...(thread !== undefined ? { thread } : {}), date: message.date };
+    if (typeof message.text === 'string') return { ...item, text: message.text.slice(0, TEXT_MAX) };
+    if (typeof message.voice?.file_id === 'string') return { ...item, text: '', voice: this.voice(message, message.voice) };
     if (isService(message)) return null;
     return () => this.room?.nonText(thread, message.message_id);
+  }
+
+  private voice({ caption, from, forward_origin: origin }: TgMessage, { file_id: file, duration, file_size: size }: NonNullable<TgMessage['voice']>): Voice {
+    const own = origin?.type === 'user' && origin.sender_user?.id === from?.id;
+    return { file, seconds: Number(duration) || 0, ...(size ? { size } : {}), ...(caption ? { caption } : {}), ...(origin && !own ? { forwarded: true } : {}) };
   }
 
   private bind(from: TgUser, message: TgMessage): void {

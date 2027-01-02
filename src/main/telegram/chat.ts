@@ -57,6 +57,9 @@ export class StatusLine {
 
 /** Чат привязанного человека. post и edit обращаются к Telegram сразу, остальное идёт очередью отправки. */
 export class Chat {
+  /** Кнопки, которые сейчас видны под сообщением. */
+  private readonly shown = new Map<number, Key[]>();
+
   constructor(
     readonly api: TelegramPort,
     readonly sender: Sender,
@@ -72,13 +75,21 @@ export class Chat {
       ...(options.replyTo ? { reply_parameters: { message_id: options.replyTo, allow_sending_without_reply: true } } : {}),
       ...(options.silent ? { disable_notification: true } : {}),
     };
-    return (await this.formatted<TgMessage>('sendMessage', params, body)).message_id;
+    const { message_id: message } = await this.formatted<TgMessage>('sendMessage', params, body);
+    this.show(message, options.rows ?? []);
+    return message;
+  }
+
+  private show(message: number, rows: Key[][]): void {
+    if (rows.length) this.shown.set(message, rows.flat());
+    else this.shown.delete(message);
   }
 
   async edit(message: number, body: Body, rows: Key[][] = []): Promise<void> {
     await this.formatted('editMessageText', { chat_id: this.id, message_id: message, link_preview_options: { is_disabled: true }, reply_markup: keyboard(rows) }, body).catch((error) => {
       if (!isBadRequest(error, /not modified|not found|can't be edited/i)) throw error;
     });
+    this.show(message, rows);
   }
 
   // Ошибка разметки не должна терять сообщение.
@@ -98,8 +109,14 @@ export class Chat {
     return this.sender.send(() => this.post(thread, typeof body === 'function' ? body() : body, options), { valid: options.valid }).catch(() => undefined);
   }
 
-  dropButtons(message: number): void {
-    void this.sender.send(() => this.api.call('editMessageReplyMarkup', { chat_id: this.id, message_id: message, reply_markup: keyboard([]) })).catch(() => undefined);
+  /** isLive - кнопка ещё действует: нажатие на прежнюю, дошедшее с опозданием, новых не снимает. */
+  dropButtons(message: number, isLive: (data: string) => boolean = () => false): void {
+    const drop = async (): Promise<void> => {
+      if (this.shown.get(message)?.some(({ data }) => data && isLive(data))) return;
+      await this.api.call('editMessageReplyMarkup', { chat_id: this.id, message_id: message, reply_markup: keyboard([]) });
+      this.shown.delete(message);
+    };
+    void this.sender.send(drop).catch(() => undefined);
   }
 
   answer(callback: string, text?: string): void {

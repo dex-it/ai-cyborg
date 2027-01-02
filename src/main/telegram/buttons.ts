@@ -33,6 +33,10 @@ export class Buttons {
     return new ButtonGroup(this.entries);
   }
 
+  isLive(data: string): boolean {
+    return this.entries.has(data);
+  }
+
   /** null - кнопка неактуальна. Действие одноразовой группы снимает её до исполнения: двойное нажатие не повторит его. */
   take(data: string): Action | null {
     const entry = this.entries.get(data);

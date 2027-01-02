@@ -17,7 +17,7 @@ import type { ProjectsProblem, ProjectsState } from './projects';
 import type { PassportView } from '../shared/passport';
 import type { EnvView } from '../shared/env-vars';
 import type { CyborgTab } from '../shared/cyborg';
-import type { TelegramSettings, TelegramView } from '../shared/telegram';
+import type { SpeechAction, TelegramSettings, TelegramView } from '../shared/telegram';
 import type { SideAnswer } from '../shared/side-question';
 import type { TaskDetailsResult } from './task-details';
 import type { ClaudeTokenStatus } from './remote/claude-token';
@@ -57,6 +57,7 @@ const api = {
   telegramEnable: (on: boolean): Promise<TelegramView> => ipcRenderer.invoke('telegram:enable', on),
   telegramSettings: (settings: TelegramSettings): Promise<TelegramView> => ipcRenderer.invoke('telegram:settings', settings),
   telegramUnbind: (): Promise<TelegramView> => ipcRenderer.invoke('telegram:unbind'),
+  telegramSpeech: (action: SpeechAction): Promise<TelegramView> => ipcRenderer.invoke('telegram:speech', action),
   telegramNewCode: (): Promise<TelegramView> => ipcRenderer.invoke('telegram:new-code'),
   envView: (): Promise<EnvView> => ipcRenderer.invoke('env:view'),
   envSave: (defs: unknown): Promise<EnvView> => ipcRenderer.invoke('env:save', defs),

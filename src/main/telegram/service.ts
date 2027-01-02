@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { TELEGRAM_DEFAULTS, type TelegramState, type TelegramView } from '../../shared/telegram.ts';
+import { TELEGRAM_DEFAULTS, type SpeechView, type TelegramState, type TelegramView } from '../../shared/telegram.ts';
 import type { TokenCrypt } from '../remote/claude-token.ts';
 import { TelegramApi, TelegramError, type Fetch, type TelegramPort, type TgUser } from './api.ts';
 import { BindingCode } from './binding.ts';
@@ -32,6 +32,7 @@ export interface ServiceDeps {
   workspaces: WorkspacePort;
   onChange(): void;
   dispatcher?: Dispatcher;
+  speech: { view(): SpeechView };
   /** Подстановка для тестов. */
   api?: (token: string) => TelegramPort;
   pid?: number;
@@ -52,6 +53,7 @@ export class TelegramService {
   /** Воркспейс, которому этот отдал бота и ещё не знает, взял ли тот. */
   private leaving: string | null = null;
   private opening: string | null = null;
+  private silent = false;
   private timers: NodeJS.Timeout[] = [];
   private closed = false;
 
@@ -138,7 +140,7 @@ export class TelegramService {
       dispatcher: this.deps.dispatcher,
       seats: this.seats(workspace),
       arrival,
-      onChange: () => this.deps.onChange(),
+      onChange: () => this.botChanged(),
       onRevoked: () => {
         this.revokedRev = rev;
         // Не из обработчика самого бота: он ещё разбирает ответ.
@@ -146,6 +148,7 @@ export class TelegramService {
       },
     });
     this.running = { bot: running, rev, workspace: workspace.file };
+    this.silent = false;
     running.start();
     this.deps.dispatcher?.topicBack();
   }
@@ -235,7 +238,16 @@ export class TelegramService {
   /** Общая тема для сессии Cyborg; null - бот сейчас не пишет. */
   general(): GeneralTopic | null {
     const state = this.state().kind;
-    return state === 'working' || state === 'offline' ? (this.running?.bot.room?.general ?? null) : null;
+    // 409 касается только опроса: отправка работает и тогда.
+    return state === 'working' || state === 'offline' || state === 'busy-program' ? (this.running?.bot.room?.general ?? null) : null;
+  }
+
+  private botChanged(): void {
+    const silent = !this.general();
+    if (silent) this.running?.bot.room?.general.typing(false);
+    else if (this.silent) this.deps.dispatcher?.topicBack();
+    this.silent = silent;
+    this.deps.onChange();
   }
 
   view(): TelegramView {
@@ -252,6 +264,7 @@ export class TelegramService {
       droppedToday: this.running?.bot.droppedToday ?? 0,
       idleKnown: this.deps.ports.away() !== null,
       configProblem: problem,
+      speech: this.deps.speech.view(),
     };
   }
 

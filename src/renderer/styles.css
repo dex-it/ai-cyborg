@@ -2198,6 +2198,15 @@ label.disabled .hint {
   user-select: text;
 }
 
+.telegram-speech {
+  margin: 16px 0;
+}
+
+.telegram-speech h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
 .telegram-settings {
   display: grid;
   grid-template-columns: 1fr 1fr;
