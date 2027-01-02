@@ -859,6 +859,31 @@ async function main() {
   await waitFor('сброс размера шрифта на 13', async () => (await fontSize()) === '13');
   log('размер шрифта: колесо и сброс клавишей своей системы');
 
+  // FR-10015: JetBrains Mono вложен в приложение; шрифт дерева и консоли выбирается в окне и возвращается к умолчанию.
+  const familyOf = (selector) => ev(`getComputedStyle(document.querySelector(${JSON.stringify(selector)})).fontFamily`);
+  const pickFont = (area, family) =>
+    ev(`(() => { const s = document.querySelector("#fonts-${area}"); s.value = ${JSON.stringify(family)}; s.dispatchEvent(new Event("change")); return s.value; })()`);
+  const faces = await ev(`Promise.all(["", "bold ", "italic ", "italic bold "].map((s) => document.fonts.load(s + '13px "JetBrains Mono"')))
+    .then((found) => found.flat().map((f) => [f.weight, f.style, f.status].join(" ")))`);
+  assert.deepEqual(faces, ['400 normal loaded', '700 normal loaded', '400 italic loaded', '700 italic loaded'], 'вложенный JetBrains Mono не загружен');
+  const treeFont = await familyOf('#tree');
+  assert.equal(await clickMenu(mainEv, 'Шрифты…', 'Вид'), true, '«Шрифты…» недоступно');
+  await waitFor('список шрифтов системы', async () => (await ev('document.querySelectorAll("#fonts-tree optgroup").length')) === 2);
+  const consoleFont = await ev('[...document.querySelectorAll("#fonts-terminal optgroup option")].map((o) => o.value).find((v) => v !== "JetBrains Mono")');
+  assert.ok(consoleFont, 'в системе нет второго моноширинного шрифта');
+  assert.equal(await pickFont('terminal', consoleFont), consoleFont);
+  assert.equal(await pickFont('tree', 'JetBrains Mono'), 'JetBrains Mono');
+  await waitFor('шрифт консоли сменился', async () => (await familyOf('.xterm-rows')).replaceAll('"', '').startsWith(consoleFont));
+  assert.match(await familyOf('#tree'), /^"JetBrains Mono"/);
+  assert.equal(await familyOf('#history'), treeFont, 'шрифт дерева достался списку сессий');
+  assert.equal(await ev('localStorage.getItem("cyborg.font.terminal")'), consoleFont);
+  await ev('document.querySelector("#fonts-reset").click()');
+  await waitFor('шрифт консоли по умолчанию', async () => /^"?JetBrains Mono/.test(await familyOf('.xterm-rows')));
+  assert.equal(await familyOf('#tree'), treeFont);
+  await ev('document.querySelector("#fonts-dialog button[value=close]").click()');
+  await waitFor('окно шрифтов закрыто', async () => (await ev('document.querySelector("#fonts-dialog").open')) === false);
+  log('шрифты: вложенный JetBrains Mono, выбор для консоли и дерева, возврат к умолчанию');
+
   // Окружение: значение выражения из хранилища секретов видно новой сессии, прежние вкладки помечены устаревшими.
   mkdirSync(join(base, 'pass', 'smoke'), { recursive: true });
   writeFileSync(join(base, 'pass', 'smoke', 'token'), 'smoke-secret\n');
@@ -1338,6 +1363,20 @@ async function telegram() {
   assert.deepEqual(await own.ev('[document.querySelector("#cyborg-enabled").checked, document.querySelector("#cyborg-model").value].join()'), 'true,opus');
   await waitFor('вывод в терминале окна', async () => (await text0(own.ev, '.xterm-rows')).trim());
   assert.equal(await own.ev('typeof window.cyborg?.createSession'), 'undefined', 'каналы главного окна видны окну сессии Cyborg');
+  // FR-10015: шрифт консоли, выбранный в главном окне, действует и здесь - сразу и после открытия окна заново.
+  const ownFont = async (page) => (await page.ev('getComputedStyle(document.querySelector(".xterm-rows")).fontFamily')).replaceAll('"', '');
+  assert.match(await ownFont(own), /^JetBrains Mono/);
+  await clickMenu(mainEv, 'Шрифты…', 'Вид');
+  await waitFor('список шрифтов системы', async () => (await ev('document.querySelectorAll("#fonts-tree optgroup").length')) === 2);
+  const picked = await ev(`(() => {
+    const select = document.querySelector("#fonts-terminal");
+    select.value = [...select.querySelectorAll("optgroup option")].map((o) => o.value).find((v) => v !== "JetBrains Mono");
+    select.dispatchEvent(new Event("change"));
+    document.querySelector("#fonts-dialog button[value=close]").click();
+    return select.value;
+  })()`);
+  assert.ok(picked, 'в системе нет второго моноширинного шрифта');
+  await waitFor('шрифт окна сессии Cyborg сменился', async () => (await ownFont(own)).startsWith(picked));
   const tabs = () => ev('document.querySelectorAll("#session-list > .session").length');
   const before = await tabs();
   const call = (tool, args) => mainEv(`globalThis.__tg.say(${JSON.stringify(`cyborg ${tool} ${JSON.stringify(args)}`)})`);
@@ -1365,8 +1404,9 @@ async function telegram() {
   await strip('.click()');
   const again = await cdp((await waitFor('окно открыто снова', ownPage)).webSocketDebuggerUrl);
   await waitFor('разговор на месте', async () => /слово из окна/.test(await text0(again.ev, '.xterm-rows')));
+  await waitFor('шрифт у открытого заново окна', async () => (await ownFont(again)).startsWith(picked));
   assert.match(await text0(again.ev, '#cyborg-state'), /ждёт сообщения|работает/, 'закрытие окна остановило сессию');
-  log('Сессия Cyborg: закрытие окна её не останавливает, вкладка полосы открывает его снова, разговор на месте');
+  log('Сессия Cyborg: закрытие окна её не останавливает, вкладка полосы открывает его снова, разговор и шрифт консоли на месте');
 
   assert.equal(await again.ev('document.querySelector("#cyborg-hint").offsetParent'), null, 'экран активации виден у включённой');
   await again.ev('document.querySelector("#cyborg-enabled").click()');

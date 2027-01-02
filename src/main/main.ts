@@ -556,6 +556,7 @@ registerCyborgChannels(ipcMain, cyborgWindow, cyborg);
 // Главному окну - только состояние и открытие: управление остаётся у окна сессии.
 ipcMain.handle('cyborg-tab:view', () => cyborgTab(cyborg.view()));
 ipcMain.on('cyborg-tab:open', () => cyborgWindow.open());
+ipcMain.on('console:font', (_event, family: unknown) => cyborgWindow.setFont(family));
 let activeTab: number | null = null;
 ipcMain.on('session:active', (_event, id: unknown) => {
   activeTab = typeof id === 'number' ? id : null;
@@ -1202,6 +1203,7 @@ function rebuildMenu(): void {
     editClaudeMd: () => win?.webContents.send('menu:claude-md'),
     hosts: () => win?.webContents.send('menu:hosts'),
     telegram: () => win?.webContents.send('menu:telegram'),
+    fonts: () => win?.webContents.send('menu:fonts'),
     cyborg: () => cyborgWindow.open(),
     search: (mode) => win?.webContents.send('menu:search', mode),
     extensions: (tab) => win?.webContents.send('menu:extensions', tab),

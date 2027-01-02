@@ -8,7 +8,7 @@ export interface CyborgOutput {
 
 export interface CyborgWindowApi {
   platform: string;
-  open(): Promise<{ output: CyborgOutput; view: CyborgView }>;
+  open(): Promise<{ output: CyborgOutput; view: CyborgView; font: string }>;
   enable(on: boolean): Promise<void>;
   setModel(model: CyborgModel): Promise<void>;
   restart(): Promise<void>;
@@ -18,4 +18,5 @@ export interface CyborgWindowApi {
   resize(cols: number, rows: number): void;
   onData(listener: (output: CyborgOutput) => void): void;
   onView(listener: (view: CyborgView) => void): void;
+  onFont(listener: (family: string) => void): void;
 }

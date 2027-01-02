@@ -1,5 +1,6 @@
 import { BrowserWindow, type IpcMain, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
+import { parseFamily } from '../../shared/font-family.ts';
 import type { CyborgService } from './service.ts';
 
 export interface WindowDeps {
@@ -13,6 +14,8 @@ export interface WindowDeps {
 /** Окно «Сессия Cyborg»: изолировано так же, как главное, и каналов главного окна не имеет. */
 export class CyborgWindow {
   private win: BrowserWindow | null = null;
+  /** Шрифт консоли из главного окна: хранилища у окон разные. */
+  font = '';
 
   constructor(private readonly deps: WindowDeps) {}
 
@@ -58,7 +61,12 @@ export class CyborgWindow {
     return !!this.win && event.sender === this.win.webContents && event.senderFrame === this.win.webContents.mainFrame;
   }
 
-  send(channel: 'cyborg:data' | 'cyborg:view', payload: unknown): void {
+  setFont(family: unknown): void {
+    this.font = parseFamily(family);
+    this.send('cyborg:font', this.font);
+  }
+
+  send(channel: 'cyborg:data' | 'cyborg:view' | 'cyborg:font', payload: unknown): void {
     if (this.win && !this.win.isDestroyed()) this.win.webContents.send(channel, payload);
   }
 
@@ -78,7 +86,7 @@ export function registerCyborgChannels(ipc: IpcMain, window: CyborgWindow, servi
       if (!window.owns(event)) throw new Error('Канал есть только у окна «Сессия Cyborg»');
       return run(...args);
     });
-  handle('cyborg:open', () => ({ output: service.opened(), view: service.view() }));
+  handle('cyborg:open', () => ({ output: service.opened(), view: service.view(), font: window.font }));
   handle('cyborg:enable', (on) => service.setEnabled(on === true));
   handle('cyborg:model', (model) => service.setModel(model));
   handle('cyborg:restart', () => service.restart());

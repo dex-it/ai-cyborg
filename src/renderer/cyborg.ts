@@ -4,6 +4,7 @@ import { CYBORG_MODELS, phaseText, type CyborgAction, type CyborgCard, type Cybo
 import type { CyborgOutput, CyborgWindowApi } from '../shared/cyborg-window';
 import { byId, el } from './dom';
 import { ipcErrorText } from './ipc-error';
+import { bundledFontReady, terminalStack } from './fonts';
 import { osc52Allowed, osc52Text } from './osc52';
 import { isClipboardKey, isMac } from './platform';
 import { onThemeChange, terminalTheme } from './theme';
@@ -21,7 +22,7 @@ const MODEL_NAMES: Record<CyborgModel, string> = { sonnet: 'Sonnet', opus: 'Opus
 model.append(...CYBORG_MODELS.map((name) => new Option(MODEL_NAMES[name], name)));
 
 const term = new Terminal({
-  fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, 'DejaVu Sans Mono', 'Ubuntu Mono', monospace",
+  fontFamily: 'monospace',
   fontSize: 13,
   scrollback: 10000,
   minimumContrastRatio: 4.5,
@@ -167,9 +168,20 @@ api.onView((view) => {
   viewed = true;
   render(view);
 });
-align();
+function setFont(family: string): void {
+  term.options.fontFamily = terminalStack(family);
+  align();
+}
+let fontSent = false;
 void run(async () => {
-  const { output, view } = await api.open();
+  await bundledFontReady();
+  setFont('');
+  api.onFont((family) => {
+    fontSent = true;
+    setFont(family);
+  });
+  const { output, view, font } = await api.open();
+  if (!fontSent) setFont(font);
   term.write(output.data);
   for (const late of early ?? []) if (late.end > output.end) term.write(late.data);
   early = null;
