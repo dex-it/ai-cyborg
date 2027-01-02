@@ -11,8 +11,41 @@ import { settle } from './telegram-rig';
 const OPEN = { project: 'Платежи', repo: '/repo/api', task: 'Почини сборку', reason: 'просьба' };
 
 describe('сессия Cyborg: запуск', () => {
-  it('по умолчанию выключена: окно её не запускает, инструментов и ответа нет', async (t) => {
+  it('по умолчанию включена на Opus, процесса до обращения человека нет', async (t) => {
     const rig = cyborgRig(t);
+    const { enabled, model, phase } = rig.service.view();
+    assert.deepEqual([enabled, model, phase], [true, 'opus', 'idle']);
+    await settle();
+    assert.equal(rig.process.launched.length, 0);
+    void rig.ask('привет');
+    await settle();
+    const { args } = rig.process.launched[0];
+    assert.equal(args[args.indexOf('--model') + 1], 'opus');
+  });
+
+  it('прежний выбор человека сильнее умолчания', (t) => {
+    const rig = cyborgRig(t);
+    rig.service.setModel('haiku');
+    rig.service.setEnabled(false);
+    rig.service.reload();
+    const { enabled, model } = rig.service.view();
+    assert.deepEqual([enabled, model], [false, 'haiku']);
+  });
+
+  it('каталог процесса один на все воркспейсы: о доверии к нему спросят один раз', async (t) => {
+    const rig = cyborgRig(t);
+    await rig.boot();
+    rig.env.workspace = '/w/other.cyws';
+    rig.service.reload();
+    await rig.boot();
+    const [first, second] = rig.process.launched;
+    assert.equal(first.cwd, second.cwd);
+    assert.deepEqual(fs.readdirSync(first.cwd), []);
+  });
+
+  it('выключенная: окно её не запускает, инструментов и ответа нет', async (t) => {
+    const rig = cyborgRig(t);
+    rig.service.setEnabled(false);
     rig.service.opened();
     await settle();
     assert.equal(rig.service.view().phase, 'off');
@@ -36,7 +69,7 @@ describe('сессия Cyborg: запуск', () => {
   it('набор отличается - не запускается, причина человеку, сообщение не принимается', async (t) => {
     const rig = cyborgRig(t);
     rig.env.problem = 'в наборе лишние инструменты: Bash';
-    rig.service.setEnabled(true);
+    rig.service.opened();
     await settle();
     assert.equal(rig.process.launched.length, 0);
     assert.equal(rig.service.view().phase, 'stopped');
@@ -96,14 +129,14 @@ describe('сессия Cyborg: запуск', () => {
     const rig = cyborgRig(t);
     await rig.boot('sid-1');
     await rig.ask('первое');
-    rig.service.setModel('opus');
+    rig.service.setModel('haiku');
     const second = rig.ask('второе');
     await settle();
     assert.equal(rig.process.launched.length, 1);
     await rig.answer('готово');
     assert.equal(rig.process.launched.length, 2);
     assert.deepEqual(rig.process.launched[1].args.slice(-2), ['--resume', 'sid-1']);
-    assert.equal(rig.process.launched[1].args[rig.process.launched[1].args.indexOf('--model') + 1], 'opus');
+    assert.equal(rig.process.launched[1].args[rig.process.launched[1].args.indexOf('--model') + 1], 'haiku');
     rig.hook('SessionStart', { session_id: 'sid-1' });
     await settle();
     assert.equal(rig.process.said.at(-1)?.text, 'второе');
@@ -140,7 +173,8 @@ describe('сессия Cyborg: запуск', () => {
     await rig.call('open_tab', OPEN);
     rig.env.workspace = '/w/other.cyws';
     rig.service.reload();
-    assert.deepEqual([rig.service.view().enabled, rig.service.view().actions.length], [false, 0]);
+    assert.deepEqual([rig.service.view().enabled, rig.service.view().actions.length], [true, 0]);
+    rig.service.setEnabled(false);
     rig.env.workspace = '/w/main.cyws';
     rig.service.reload();
     assert.deepEqual([rig.service.view().enabled, rig.service.view().actions.length], [true, 1]);
@@ -149,7 +183,7 @@ describe('сессия Cyborg: запуск', () => {
   it('испорченные настройки читаются как выключенная', (t) => {
     const rig = cyborgRig(t);
     const store = new CyborgStore(rig.deps.root, '/w/x.cyws');
-    store.update({ sid: '../../etc' });
+    store.update({ sid: '../../etc', enabled: 'yes' as never });
     assert.equal(new CyborgStore(rig.deps.root, '/w/x.cyws').state.sid, null);
     assert.equal(new CyborgStore(rig.deps.root, '/w/x.cyws').state.enabled, false);
   });
@@ -247,6 +281,22 @@ describe('сессия Cyborg: события вкладок', () => {
     };
     return { rig, pass, self, begin };
   };
+
+  it('пока человек к ней не обращался, событие вкладки процесс не запускает', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const rig = cyborgRig(t);
+    rig.tab(1);
+    rig.service.tabEvent('session:waiting', { id: 1 });
+    t.mock.timers.tick(120_000);
+    await settle();
+    assert.equal(rig.process.launched.length, 0);
+    await rig.boot();
+    rig.service.reload();
+    rig.service.tabEvent('session:waiting', { id: 1 });
+    t.mock.timers.tick(120_000);
+    await settle();
+    assert.equal(rig.process.launched.length, 2);
+  });
 
   it('события собираются в один ход: только номера и состояния', async (t) => {
     const { rig, pass, self } = await ready(t);
@@ -613,7 +663,7 @@ describe('сессия Cyborg: действия', () => {
     rig.hook('SessionStart', { session_id: 'sid-1' });
     assert.match(await rig.call('open_tab', OPEN), /Ждёт подтверждения/);
     const root = rig.deps.root;
-    const state = JSON.parse(fs.readFileSync(path.join(root, fs.readdirSync(root).find((f) => !f.includes('.'))!, 'state.json'), 'utf8'));
+    const state = JSON.parse(fs.readFileSync(path.join(root, fs.readdirSync(root).find((f) => /^[0-9a-f]{12}$/.test(f))!, 'state.json'), 'utf8'));
     assert.deepEqual(state.since, { streak: 6, remote: true, closed: false });
     rig.type('открывай');
     await rig.call('open_tab', OPEN);
@@ -789,7 +839,7 @@ describe('сессия Cyborg: жизнь процесса', () => {
   const halted = async (t: TestContext) => {
     const rig = cyborgRig(t);
     rig.env.problem = 'claude не ответил за 30 с';
-    rig.service.setEnabled(true);
+    rig.service.opened();
     await settle();
     rig.env.problem = null;
     return rig;
@@ -797,6 +847,7 @@ describe('сессия Cyborg: жизнь процесса', () => {
 
   it('два включения подряд - один процесс', async (t) => {
     const rig = cyborgRig(t);
+    rig.service.setEnabled(false);
     rig.service.setEnabled(true);
     rig.service.setEnabled(true);
     rig.service.opened();
@@ -822,7 +873,7 @@ describe('сессия Cyborg: жизнь процесса', () => {
     rig.tab(1);
     await rig.boot();
     rig.hook('PreToolUse', { tool_name: 'Bash' });
-    rig.service.setModel('opus');
+    rig.service.setModel('haiku');
     await settle();
     rig.hook('SessionStart', { session_id: 's' });
     rig.service.tabEvent('session:waiting', { id: 1 });
@@ -834,8 +885,9 @@ describe('сессия Cyborg: жизнь процесса', () => {
 
   it('выключенной смена модели фазы не меняет', (t) => {
     const rig = cyborgRig(t);
-    rig.service.setModel('opus');
-    assert.deepEqual([rig.service.view().phase, rig.service.view().model], ['off', 'opus']);
+    rig.service.setEnabled(false);
+    rig.service.setModel('haiku');
+    assert.deepEqual([rig.service.view().phase, rig.service.view().model], ['off', 'haiku']);
   });
 
   it('события гаснущего процесса разговора не возвращают и хода не начинают', async (t) => {
@@ -857,7 +909,7 @@ describe('сессия Cyborg: жизнь процесса', () => {
     const rig = cyborgRig(t);
     await rig.boot();
     await rig.ask('раз');
-    rig.service.setModel('opus');
+    rig.service.setModel('haiku');
     rig.process.state = null;
     rig.service.processEvent('session:exit', { id: 0, exitCode: 1 });
     await rig.ask('два');

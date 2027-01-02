@@ -25,7 +25,7 @@ export interface CyborgState {
   since: Unattended;
 }
 
-const EMPTY: CyborgState = { enabled: false, model: 'sonnet', sid: null, since: ATTENDED };
+export const DEFAULTS: CyborgState = { enabled: true, model: 'opus', sid: null, since: ATTENDED };
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 export const isModel = (v: unknown): v is CyborgModel => CYBORG_MODELS.includes(v as CyborgModel);
@@ -53,19 +53,19 @@ function parseAction(v: unknown): CyborgAction | null {
 /** Настройки, разговор и журнал действий сессии Cyborg одного воркспейса. */
 export class CyborgStore {
   readonly dir: string;
-  /** Рабочий каталог процесса: постоянный, иначе Claude Code каждый раз спрашивал бы о доверии. */
+  /** Один на все воркспейсы: о доверии к нему Claude Code спросит один раз. */
   readonly cwd: string;
   state: CyborgState;
   readonly actions: CyborgAction[];
 
   constructor(root: string, workspace: string) {
     this.dir = path.join(root, createHash('sha256').update(workspace).digest('hex').slice(0, 12));
-    this.cwd = path.join(this.dir, 'work');
-    fs.mkdirSync(this.cwd, { recursive: true, mode: 0o700 });
+    this.cwd = path.join(root, 'work');
+    for (const dir of [this.dir, this.cwd]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const state = readJson(path.join(this.dir, 'state.json'));
     this.state = isObject(state)
-      ? { enabled: state.enabled === true, model: isModel(state.model) ? state.model : EMPTY.model, sid: typeof state.sid === 'string' && /^[\w-]{1,100}$/.test(state.sid) ? state.sid : null, since: parseSince(state.since, state.sid) }
-      : { ...EMPTY };
+      ? { enabled: state.enabled === true, model: isModel(state.model) ? state.model : DEFAULTS.model, sid: typeof state.sid === 'string' && /^[\w-]{1,100}$/.test(state.sid) ? state.sid : null, since: parseSince(state.since, state.sid) }
+      : { ...DEFAULTS };
     const actions = readJson(path.join(this.dir, 'actions.json'));
     this.actions = Array.isArray(actions) ? actions.map(parseAction).filter((a) => a !== null).slice(-ACTIONS_MAX) : [];
   }

@@ -1318,9 +1318,8 @@ async function telegram() {
 
   await clickMenu(mainEv, 'Сессия Cyborg…');
   const own = await cdp((await waitFor('окно «Сессия Cyborg»', async () => (await started.pages()).find((p) => /cyborg\.html$/.test(p.url)))).webSocketDebuggerUrl);
-  await waitFor('сессия Cyborg выключена', async () => /выключена/.test(await text0(own.ev, '#cyborg-state')));
-  await own.ev('document.querySelector("#cyborg-enabled").click()');
   await waitFor('сессия Cyborg ждёт', async () => /ждёт сообщения/.test(await text0(own.ev, '#cyborg-state')));
+  assert.deepEqual(await own.ev('[document.querySelector("#cyborg-enabled").checked, document.querySelector("#cyborg-model").value].join()'), 'true,opus');
   await waitFor('вывод в терминале окна', async () => (await text0(own.ev, '.xterm-rows')).trim());
   assert.equal(await own.ev('typeof window.cyborg?.createSession'), 'undefined', 'каналы главного окна видны окну сессии Cyborg');
   const tabs = () => ev('document.querySelectorAll("#session-list > .session").length');
