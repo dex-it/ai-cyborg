@@ -9,13 +9,15 @@ export const ACTIONS_MAX = 200;
 /** Накопленное без сообщения человека: переживает перезапуск вместе с разговором. */
 export interface Unattended {
   streak: number;
-  /** В разговоре есть чужой текст: удалённой вкладки, MR или задачи. */
+  /** В разговоре есть текст удалённой вкладки. */
   remote: boolean;
+  /** В разговоре есть тексты MR или задач. */
+  foreign: boolean;
   /** Одна вкладка уже закрыта без карточки. */
   closed: boolean;
 }
 
-export const ATTENDED: Unattended = { streak: 0, remote: false, closed: false };
+export const ATTENDED: Unattended = { streak: 0, remote: false, foreign: false, closed: false };
 
 export interface CyborgState {
   enabled: boolean;
@@ -42,8 +44,8 @@ function readJson(file: string): unknown {
 
 // Накопленное не прочиталось, а разговор продолжается: что в нём было, неизвестно.
 function parseSince(v: unknown, sid: unknown): Unattended {
-  if (!isObject(v)) return sid ? { ...ATTENDED, remote: true, closed: true } : ATTENDED;
-  return { streak: Number.isInteger(v.streak) ? Math.max(0, v.streak as number) : 0, remote: v.remote !== false, closed: v.closed !== false };
+  if (!isObject(v)) return sid ? { ...ATTENDED, remote: true, foreign: true, closed: true } : ATTENDED;
+  return { streak: Number.isInteger(v.streak) ? Math.max(0, v.streak as number) : 0, remote: v.remote !== false, foreign: v.foreign !== undefined && v.foreign !== false, closed: v.closed !== false };
 }
 
 function parseAction(v: unknown): CyborgAction | null {

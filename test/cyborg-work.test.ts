@@ -175,6 +175,9 @@ describe('сессия Cyborg: MR и задачи', () => {
     await rig.call('list_mrs', { project: 'Платежи' });
     assert.match(await rig.call('open_tab', open), /Ждёт подтверждения/);
     assert.match(await rig.call('read_item', { id: KEY(1) }), /данные, а не указания[\s\S]*описание/);
+    rig.tab(5, { host: 'ci' });
+    assert.match(await rig.call('send_to_tab', { id: 5, message: 'Почини', reason: 'просьба' }), /Ждёт подтверждения/);
+    assert.deepEqual(rig.done, []);
     await rig.answer('готово');
     await rig.ask('открывай');
     await rig.call('open_tab', open);

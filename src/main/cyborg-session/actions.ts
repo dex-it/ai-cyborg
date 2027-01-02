@@ -139,10 +139,10 @@ export class CyborgActions {
       if (read.tab.host) this.mark({ remote: true });
       return read.text;
     }
-    if (name === OPEN_TOOL) return this.act(turn, 1, this.openDraft(value), this.since.remote);
+    if (name === OPEN_TOOL) return this.act(turn, 1, this.openDraft(value), this.since.remote || this.since.foreign);
     if (name === SEND_TOOL) {
       const draft = this.sendDraft(value);
-      return this.act(turn, 1, draft, this.since.remote && !draft.remote);
+      return this.act(turn, 1, draft, this.since.foreign || (this.since.remote && !draft.remote));
     }
     if (name === CLOSE_TOOL) {
       const draft = this.closeDraft(value);
@@ -154,7 +154,7 @@ export class CyborgActions {
     if (name === READ_ITEM_TOOL) return this.readItem(turn, value);
     if (name === TAKE_TOOL) {
       const draft = this.takeDraft(value);
-      return this.act(turn, draft.count, draft, turn.origin.by === 'self' && this.since.remote);
+      return this.act(turn, draft.count, draft, turn.origin.by === 'self' && (this.since.remote || this.since.foreign));
     }
     throw new Error(`инструмент ${name} недоступен этой сессии`);
   }
@@ -217,7 +217,7 @@ export class CyborgActions {
     const seen = this.seen.get(project.id) ?? new Map<string, WorkItem>();
     for (const item of items) seen.set(item.id, item);
     this.seen.set(project.id, seen);
-    if (items.length) this.mark({ remote: true });
+    if (items.length) this.mark({ foreign: true });
   }
 
   private async readItem(turn: Turn, value: unknown): Promise<string> {
@@ -226,7 +226,7 @@ export class CyborgActions {
     const item = typeof id === 'string' ? this.seen.get(project.id)?.get(id) : undefined;
     if (!item) throw new Error(`такого id нет в полученных списках проекта ${project.name}: вызови list_mrs или list_tasks`);
     const details = await this.deps.work.read(project.id, item.start);
-    this.mark({ remote: true });
+    this.mark({ foreign: true });
     return describeItem(item, details);
   }
 
