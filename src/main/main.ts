@@ -14,7 +14,7 @@ import { ActionStore } from './action-store';
 import { actionTerminalPort } from './action-terminal';
 import { SessionRefs, type ValueCtx, type ValuePorts } from './action-values';
 import { bindJobsTeardown, confirmEnd } from './quit-confirm';
-import { registerActionChannels, sessionRowRoots, startSession } from './action-ipc';
+import { noteStartRefs, registerActionChannels, sessionRowRoots, startSession } from './action-ipc';
 import { CommandStore } from './command-store';
 import { ClaudeMdStore } from './claude-md';
 import { PromptStore } from './prompt-store';
@@ -73,6 +73,7 @@ import { CYBORG_ID, checkSet, cyborgSettings } from './cyborg-session/launch';
 import { CyborgService } from './cyborg-session/service';
 import { cyborgTab } from '../shared/cyborg';
 import { CyborgWindow, registerCyborgChannels } from './cyborg-session/window';
+import { WorkSource } from './cyborg-session/work-source';
 import { createTaskHandlers, TaskDetailsService } from './task-details';
 import {
   createCliRunner,
@@ -537,12 +538,31 @@ const cyborg: CyborgService = new CyborgService({
       return '';
     },
   },
-  projects: () => projects.load().projects.map(({ id, name, repos }) => ({ id, name, repos })),
+  work: new WorkSource({
+    ready: envReady,
+    run: runCli,
+    mrs: new MrsService(trackers, runCli),
+    trackers,
+    jira,
+    hasJira: (id) => projects.load().projects.some((p) => p.id === id && p.jira?.enabled),
+    prompts: () => prompts.load(),
+    open: (project, repo, prompt, start) => handoffs.request({ project }, repo, prompt, undefined, {}, start),
+    tabs: () => sessions.all().flatMap(({ id, state }) => (state === 'exited' ? [] : [{ id, ...sessionRefs.get(id) }])),
+  }),
+  projects: () =>
+    projects.load().projects.map(({ id, name, repos, description, trackers: on, jira: issues }) => ({
+      id,
+      name,
+      repos,
+      description,
+      trackers: [on.github && 'GitHub', on.gitlab && 'GitLab', issues?.enabled && 'Jira'].filter((t) => typeof t === 'string'),
+    })),
   workspace: () => (current.file ? { file: current.file, name: workspaceDisplayName(current.file) } : null),
   topic: () => telegram.general(),
   away: userAway,
   focused: () => (win && !win.isDestroyed() && win.isFocused() ? activeTab : null),
-  watched: () => cyborgWindow.focused,  notify: (title, body) => menuState.notifications && showNotification(CYBORG_NOTICE, title, body, () => cyborgWindow.open()),
+  watched: () => cyborgWindow.focused,
+  notify: (title, body) => menuState.notifications && showNotification(CYBORG_NOTICE, title, body, () => cyborgWindow.open()),
   onView: (view) => {
     cyborgWindow.send('cyborg:view', view);
     sendToWindow('cyborg-tab:changed', cyborgTab(view));
@@ -791,6 +811,7 @@ ipcMain.handle('session:create', async (_event, projectId: unknown, cwd: unknown
     try {
       await prelaunchGate.ready(project);
       const id = sessions.create(project, cwd as string, addDirs as string[], handoff.prompt, undefined, handoff.from, handoff.choice);
+      noteStartRefs(sessionRefs, id, handoff.start);
       handoff.resolve(id);
       return id;
     } catch (error) {

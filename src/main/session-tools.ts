@@ -4,7 +4,10 @@ import type { McpBackend, McpTool } from './mcp.ts';
 import { branchNameProblem } from './branch-name.ts';
 import { cleanMessage } from './clean-text.ts';
 import { EFFORTS, MODELS, readModelChoice, type ModelChoice } from './claude-args.ts';
+import type { JiraIssue } from './jira.ts';
+import type { Mr } from './mrs.ts';
 import type { SayResult, SessionInfo } from './sessions.ts';
+import type { Task } from './trackers.ts';
 
 export const OPEN_SESSION_TOOL = 'open_session';
 export const LIST_SESSIONS_TOOL = 'list_sessions';
@@ -605,6 +608,8 @@ export function describePeers(peers: SessionInfo[], caller: number, detail: List
   );
 }
 
+export type HandoffStart = { mr: Mr } | { task: Task } | { jira: JiraIssue };
+
 export interface HandoffRequest {
   hid: string;
   /** Нет у сессии Cyborg: вкладка открывается без открывшей, проект назван в project. */
@@ -613,6 +618,8 @@ export interface HandoffRequest {
   repo: string;
   /** Есть у spawn_agent: интерфейс открывает удалённую вкладку. */
   host?: string;
+  /** MR или задача, с которой начата вкладка: интерфейс показывает её в заголовке. */
+  start?: HandoffStart;
 }
 
 export interface RemoteHandoff {
@@ -642,18 +649,18 @@ export class Handoffs {
   ) {}
 
   /** Номер новой сессии, когда интерфейс её создал. */
-  request(opener: number | { project: string }, repo: string, prompt: string, remote?: RemoteHandoff, choice: ModelChoice = {}): Promise<number> {
+  request(opener: number | { project: string }, repo: string, prompt: string, remote?: RemoteHandoff, choice: ModelChoice = {}, start?: HandoffStart): Promise<number> {
     const hid = randomUUID();
     const who = typeof opener === 'number' ? { from: opener } : { project: opener.project };
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => this.fail(hid, `интерфейс Cyborg не открыл вкладку за ${this.timeoutMs / 1000} с`), this.timeoutMs);
-      this.pending.set(hid, { hid, ...who, repo, prompt, choice, remote, resolve, reject, timer });
-      if (!this.send({ hid, ...who, repo, ...(remote ? { host: remote.host } : {}) })) this.fail(hid, 'окно Cyborg закрыто');
+      this.pending.set(hid, { hid, ...who, repo, prompt, choice, remote, start, resolve, reject, timer });
+      if (!this.send({ hid, ...who, repo, ...(remote ? { host: remote.host } : {}), ...(start ? { start } : {}) })) this.fail(hid, 'окно Cyborg закрыто');
     });
   }
 
   /** Передача для session:create: ключ одноразовый, каталог - тот, что выбрала модель. */
-  take(hid: unknown, cwd: unknown): Pick<Pending, 'prompt' | 'choice' | 'remote' | 'from' | 'resolve' | 'reject'> | null {
+  take(hid: unknown, cwd: unknown): Pick<Pending, 'prompt' | 'choice' | 'remote' | 'start' | 'from' | 'resolve' | 'reject'> | null {
     const entry = typeof hid === 'string' ? this.pending.get(hid) : undefined;
     if (!entry || entry.repo !== cwd) return null;
     this.pending.delete(entry.hid);

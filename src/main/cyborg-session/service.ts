@@ -127,6 +127,7 @@ export class CyborgService implements McpBackend {
       model: this.store?.state.model ?? DEFAULTS.model,
       phase: this.phase,
       ...(this.detail ? { detail: this.detail } : {}),
+      ...(this.actions.project ? { project: this.actions.project.name } : {}),
       actions: this.store?.actions ?? [],
       cards: this.actions.views,
     };

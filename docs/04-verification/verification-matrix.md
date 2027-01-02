@@ -9,7 +9,7 @@ date: 2026-10-26
 Уровень выводится из текста: `автотест` - названы файлы `*.test.ts`; `smoke` - назван `scripts/smoke.mjs`; `ручная` - замер у владельца
 (`npm run measure`); `осмотр и демонстрация` - ничего из перечисленного. Уровни складываются: `автотест + smoke`.
 
-Требований: 309; с автотестом - 238, из них со smoke - 52; только smoke - 11; ручная - 2; только осмотр и демонстрация - 58.
+Требований: 312; с автотестом - 241, из них со smoke - 54; только smoke - 11; ручная - 2; только осмотр и демонстрация - 58.
 
 | Требование | Название | Фича | Уровень | Файлы |
 |---|---|---|---|---|
@@ -322,3 +322,6 @@ date: 2026-10-26
 | FR-24009 | Сессия Cyborg запускается по нужде и продолжает разговор | 24-cyborg-session | автотест | `test/cyborg-service.test.ts` |
 | FR-24010 | Обычные сессии прав сессии Cyborg не получают | 24-cyborg-session | автотест | `test/cyborg-service.test.ts`, `test/session-tools.test.ts`, `test/cyborg-launch.test.ts` |
 | FR-24011 | Сессия Cyborg ждёт названную человеком вкладку | 24-cyborg-session | автотест | `test/cyborg-service.test.ts` |
+| FR-24012 | Сессия Cyborg помнит проект, с которым работает человек | 24-cyborg-session | автотест + smoke | `test/cyborg-work.test.ts`, `scripts/smoke.mjs` |
+| FR-24013 | Сессия Cyborg показывает MR и задачи проекта, не меняя их | 24-cyborg-session | автотест | `test/cyborg-work.test.ts` |
+| FR-24014 | Сессия Cyborg берёт названные человеком MR и задачи в работу | 24-cyborg-session | автотест + smoke | `test/cyborg-work.test.ts`, `scripts/smoke.mjs` |
