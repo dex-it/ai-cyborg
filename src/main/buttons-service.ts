@@ -48,6 +48,8 @@ export interface ButtonsNotice {
   took?: string[];
   undo: number;
   layer: 'workspace' | 'all';
+  /** Запись ушла в проект, которого в главном окне сейчас нет. */
+  project?: string;
 }
 
 export interface ButtonsSaveRequest {
@@ -73,18 +75,29 @@ export interface ButtonsDeps {
   commands: { read(): { raw: unknown; problem?: string }; saveCommands(commands: unknown[]): void };
   prompts: { read(): { raw: unknown; problem?: string }; savePrompts(prompts: Record<string, unknown>): void };
   /** Текущий проект: проектов нет - слой проекта недоступен. */
-  workspace(): { open: boolean; name: string | null; load(): unknown; save(commands: unknown[]): void };
+  workspace(): { open: boolean; id?: string; name: string | null; load(): unknown; save(commands: unknown[]): void };
   mac: boolean;
-  announce?(caller: number, notice: ButtonsNotice): void;
+  announce?(notice: ButtonsNotice): void;
+  /** Исполняет fn так, будто текущий проект - названный; проекта нет - исключение. */
+  inProject?<T>(id: string, fn: () => T): T;
   /** Фича 22: оба файла слоя (commands и свой файл действий); нет - прежняя запись только кнопок полосы. */
   actions?: Pick<ActionStore, 'load' | 'snapshot' | 'saveLayer'>;
   /** Одобрения консольных команд: «Сохранить» одобряет, list_buttons показывает. */
   approvals?: Pick<ActionApprovals, 'has' | 'approve'>;
 }
 
+type Planned = Pick<ButtonCall, 'kind' | 'mode' | 'submit'>;
+
+interface Done {
+  message: string;
+  notice: ButtonsNotice;
+}
+
 interface JournalEntry {
   file: 'bar' | 'prompts' | 'actions';
   layer: FileLayer;
+  /** Проект вызова: отмена правит его слой, даже если в окне уже другой. */
+  project?: string;
   /** Ключ записи: подпись кнопки полосы, id встроенного промпта или «место:подпись» своей кнопки запуска. */
   key: string;
   oldKey?: string;
@@ -108,6 +121,11 @@ function toolText(text: string, submit: boolean): { refuse: string } | { submit:
   return { submit: false, note: 'текст начинается с «#»: кнопка только вставляет, Enter нажмите сами' };
 }
 
+function effectiveSubmit(call: ButtonCall, current: string | undefined): boolean | undefined {
+  if (call.text === undefined && call.submit === undefined) return undefined;
+  const filtered = toolText(call.text ?? current ?? '', call.submit ?? false);
+  return 'submit' in filtered && filtered.submit;
+}
 
 const CHANGED = 'Кнопки изменились на диске после открытия окна';
 export const NOT_APPROVED = 'команда не одобрена до согласия при первом запуске либо до сохранения слоя в окне «Кнопки»';
@@ -142,6 +160,8 @@ function compactActions(entries: ActionEntry[], belowBar: readonly BarRow[], mac
 export class ButtonsService {
   private readonly journal = new Map<number, JournalEntry>();
   private nextUndo = 1;
+  /** Проект, названный вызовом инструмента. */
+  private named: string | undefined;
 
   constructor(private readonly deps: ButtonsDeps) {}
 
@@ -257,8 +277,11 @@ export class ButtonsService {
 
   // ---------- инструменты ----------
 
-  list(caller: number): string {
-    void caller;
+  list(project?: string): string {
+    return this.within(project, () => this.listed());
+  }
+
+  private listed(): string {
     if (this.deps.actions) return this.listActions(this.deps.actions);
     const { state } = this.state();
     const layer: FileLayer = state.hasWorkspace ? 'workspace' : 'global';
@@ -286,30 +309,59 @@ export class ButtonsService {
     return JSON.stringify(out, null, 1);
   }
 
-  add(caller: number, args: unknown): string {
-    return this.tool(caller, 'add_button', args);
+  add(args: unknown, project?: string): string {
+    return this.tool('add_button', args, project);
   }
 
-  update(caller: number, args: unknown): string {
-    return this.tool(caller, 'update_button', args);
+  update(args: unknown, project?: string): string {
+    return this.tool('update_button', args, project);
   }
 
-  disable(caller: number, args: unknown): string {
-    return this.tool(caller, 'disable_button', args);
+  disable(args: unknown, project?: string): string {
+    return this.tool('disable_button', args, project);
   }
 
-  private tool(caller: number, name: string, args: unknown): string {
+  /** Все проверки вызова без записи; в ответе вид, режим и отправка - какими станут. Отказ - исключение. */
+  check(name: string, args: unknown, project?: string): ButtonCall {
+    const call = this.parse(name, args);
+    return { ...call, ...this.within(project, () => this.run(name, call, true)) };
+  }
+
+  tool(name: string, args: unknown, project?: string): string {
+    const call = this.parse(name, args);
+    const { message, notice } = this.within(project, () => this.run(name, call));
+    const elsewhere = notice.layer === 'workspace' && project !== undefined && project !== this.deps.workspace().id;
+    this.deps.announce?.(elsewhere ? { ...notice, project: this.within(project, () => this.deps.workspace().name ?? '') } : notice);
+    return message;
+  }
+
+  private parse(name: string, args: unknown): ButtonCall {
     const call = validateButtonCall(name, args);
     if (typeof call === 'string') throw new Error(`${name}: ${call}`);
-    const done = this.run(name, call);
-    this.deps.announce?.(caller, done.notice);
-    return done.message;
+    return call;
+  }
+
+  private within<T>(project: string | undefined, fn: () => T): T {
+    if (project === undefined || !this.deps.inProject) return fn();
+    this.named = project;
+    try {
+      return this.deps.inProject(project, fn);
+    } finally {
+      this.named = undefined;
+    }
+  }
+
+  private where(layer: FileLayer): string {
+    if (layer === 'global') return 'во всех проектах';
+    return this.named === undefined ? 'в этом проекте' : `в проекте «${this.deps.workspace().name}»`;
   }
 
   /** Одна операция над одной записью одного слоя; отказ - исключение с названием кнопки и поля. */
-  private run(name: string, call: ButtonCall): { message: string; notice: ButtonsNotice } {
+  private run(name: string, call: ButtonCall): Done;
+  private run(name: string, call: ButtonCall, dry: true): Planned;
+  private run(name: string, call: ButtonCall, dry = false): Done | Planned {
     if (call.place === 'bar' || call.place === 'tree') {
-      if (this.deps.actions) return this.runAction(name, call, this.deps.actions);
+      if (this.deps.actions) return this.runAction(name, call, this.deps.actions, dry);
       if (call.place === 'tree' || call.kind !== undefined || call.mode !== undefined) throw new Error(`«${call.label}», place: действий дерева и консольных команд здесь нет: нет файла действий`);
     }
     const { state, problem, promptsProblem } = this.state();
@@ -318,7 +370,7 @@ export class ButtonsService {
     const refuse = (field: string, reason: string): never => {
       throw new Error(`«${label}», ${field}: ${reason}`);
     };
-    if (place !== 'bar') return this.runLaunch(name, call, state);
+    if (place !== 'bar') return this.runLaunch(name, call, state, dry);
     const layer: FileLayer = call.layer === 'all' ? 'global' : 'workspace';
     if (layer === 'workspace' && !state.hasWorkspace) refuse('layer', NOT_OPEN);
     const own = this.rawLayer(layer);
@@ -392,6 +444,7 @@ export class ButtonsService {
     }
     const before = ctx.entries.findIndex((e) => isRecord(e) && typeof e.label === 'string' && sameLabel(e.label, label));
     const afterIndex = labelAt(prepared.entries, finalLabel);
+    if (dry) return { kind: 'agent', submit: effectiveSubmit(call, existing?.text) };
     const written = this.guard(() => this.writeBar(layer, prepared.entries));
     if (written && 'error' in written) throw new Error(written.error);
     const entry: JournalEntry = { file: 'bar', layer, key: finalLabel, ...(finalLabel !== label ? { oldKey: label } : {}), before: before >= 0 ? ctx.entries[before] : undefined, after: afterIndex >= 0 ? prepared.entries[afterIndex] : undefined, beforeIndex: before >= 0 ? before : ctx.entries.length, done: false };
@@ -401,7 +454,7 @@ export class ButtonsService {
     const lostBefore = new Set(all.filter((r) => r.hotkeyLostTo).map((r) => r.label));
     const took = row && !row.disabled ? (row.hotkeyTakenFrom ?? []).filter((l) => !lostBefore.has(l)) : [];
     const hotkey = row && !row.disabled && !row.hotkeyLostTo ? row.hotkey : undefined;
-    const where = layer === 'global' ? 'во всех проектах' : 'в этом проекте';
+    const where = this.where(layer);
     const verbText = { added: 'добавлена', changed: 'изменена', disabled: 'выключена', enabled: 'включена' }[verb];
     if (took.length) notes = [...notes, `сочетание ${hotkey} забрано у ${took.map((l) => `«${l}»`).join(', ')}`];
     return {
@@ -410,7 +463,7 @@ export class ButtonsService {
     };
   }
 
-  private runLaunch(name: string, call: ButtonCall, state: ButtonsState): { message: string; notice: ButtonsNotice } {
+  private runLaunch(name: string, call: ButtonCall, state: ButtonsState, dry: boolean): Done | Planned {
     const { place, label } = call;
     const refuse = (field: string, reason: string): never => {
       throw new Error(`«${label}», ${field}: ${reason}`);
@@ -476,6 +529,7 @@ export class ButtonsService {
       const [p, ...l] = k.split(':');
       return list.find((item) => isRecord(item) && item.place === p && typeof item.label === 'string' && sameLabel(item.label, l.join(':')));
     };
+    if (dry) return {};
     const written = this.guard(() => this.deps.prompts.savePrompts(wanted));
     if ('error' in (written ?? {})) throw new Error((written as { error: string }).error);
     const finalKey = key.includes(':') ? `${place}:${finalLabel}` : key;
@@ -600,7 +654,7 @@ export class ButtonsService {
   }
 
   /** Инструмент над записью места полосы либо дерева: тот же писатель, что окно, - склейка, проверка слоя, раскладка по двум файлам. */
-  private runAction(name: string, call: ButtonCall, store: NonNullable<ButtonsDeps['actions']>): { message: string; notice: ButtonsNotice } {
+  private runAction(name: string, call: ButtonCall, store: NonNullable<ButtonsDeps['actions']>, dry: boolean): Done | Planned {
     const place = call.place as ActionPlace;
     const { label } = call;
     const refuse = (field: string, reason: string): never => {
@@ -693,6 +747,7 @@ export class ButtonsService {
       refuse(first.field ?? 'запись', first.message);
     }
     const beforeIndex = findAction(ctx.entries, place, label);
+    if (dry) return kind === 'console' ? { kind, mode: call.mode ?? existing?.mode } : { kind: 'agent', submit: effectiveSubmit(call, existing?.text) };
     const written = this.guard(() => this.writeActions(store, layer, op.entries, config));
     if (written && 'error' in written) throw new Error(written.error);
     const afterConfig = store.load();
@@ -712,7 +767,7 @@ export class ButtonsService {
     if (took.length) notes = [...notes, `сочетание ${hotkey} забрано у ${took.map((l) => `«${l}»`).join(', ')}`];
     const now = actionRows(afterView).find((r) => r.place === place && sameLabel(r.label, finalLabel));
     if (now?.kind === 'console' && name !== 'disable_button') notes.push(this.deps.approvals?.has(now.text) ? 'команда одобрена: запуск пойдёт без вопроса' : NOT_APPROVED);
-    const where = layer === 'global' ? 'во всех проектах' : 'в этом проекте';
+    const where = this.where(layer);
     const verbText = place === 'bar' ? { added: 'добавлена', changed: 'изменена', disabled: 'выключена', enabled: 'включена' }[verb] : { added: 'добавлен', changed: 'изменён', disabled: 'выключен', enabled: 'включен' }[verb];
     return {
       message: [`${place === 'bar' ? 'Кнопка' : 'Пункт дерева'} «${finalLabel}» ${verbText} ${where}.`, ...notes].join(' '),
@@ -746,7 +801,7 @@ export class ButtonsService {
 
   private remember(entry: JournalEntry): number {
     const id = this.nextUndo++;
-    this.journal.set(id, entry);
+    this.journal.set(id, this.named === undefined ? entry : { ...entry, project: this.named });
     for (const old of [...this.journal.keys()]) if (this.journal.size > UNDO_LOG_MAX) this.journal.delete(old);
     return id;
   }
@@ -756,6 +811,14 @@ export class ButtonsService {
     const rec = typeof id === 'number' ? this.journal.get(id) : undefined;
     if (!rec) return { error: 'Отменять нечего: журнал вызова не сохранился' };
     if (rec.done) return { error: 'Уже отменено' };
+    try {
+      return this.within(rec.project, () => this.revert(rec));
+    } catch (error) {
+      return { error: (error as Error).message };
+    }
+  }
+
+  private revert(rec: JournalEntry): { error?: string } {
     const changed = (label: string): { error: string } => ({ error: `Кнопку «${label}» изменили после вызова: отмена сняла бы ту правку, поправьте её в окне «Кнопки…»` });
     if (rec.file === 'actions') {
       const failed = this.undoAction(rec, changed);

@@ -18,7 +18,7 @@ import { SessionRefs, type SessionInfo, type ValueCtx, type ValuePorts } from '.
 import { ButtonsService } from '../src/main/buttons-service';
 import { layerRig } from './layer-rig';
 import { validateSessionStart, type Mr, type MrListResult } from '../src/main/mrs';
-import { BUTTON_TOOLS, sessionTools } from '../src/main/session-tools';
+import { CYBORG_TOOL_NAMES } from '../src/main/cyborg-session/tools';
 import { gitRoot } from '../src/main/git';
 import { bindTreeActions, type TreeActionsDeps } from '../src/renderer/tree-actions';
 import type { RowRef } from '../src/shared/actions';
@@ -240,7 +240,7 @@ describe('ST-22003 текст агенту: жест на строке дере�
     const root = freshDir('repo');
     s.roots = [root];
     s.session = local({ cwd: root });
-    s.service.add(7, agentTree('Объясни', 'Объясни {rel}'));
+    s.service.add(agentTree('Объясни', 'Объясни {rel}'));
     await s.gesture(root, 'src/a b.ts');
     assert.deepEqual(s.log, ["send Объясни 'src/a b.ts' true"]);
   });
@@ -250,7 +250,7 @@ describe('ST-22003 текст агенту: жест на строке дере�
     const root = freshDir('repo');
     s.roots = [root];
     s.session = local({ cwd: root, task: null });
-    s.service.add(7, agentTree('Задача', 'Сделай {task} в {rel}'));
+    s.service.add(agentTree('Задача', 'Сделай {task} в {rel}'));
     await s.gesture(root, 'a.ts');
     assert.deepEqual(s.log, ['say Задача: нет значения {task}: сессия начата не из задачи']);
   });
@@ -260,7 +260,7 @@ describe('ST-22003 текст агенту: жест на строке дере�
     const root = freshDir('repo');
     s.roots = [root];
     s.session = local({ cwd: root });
-    s.service.add(7, agentTree('Путь', 'Смотри {path}'));
+    s.service.add(agentTree('Путь', 'Смотри {path}'));
     await s.gesture(root, 'a\nb.ts');
     assert.deepEqual(s.log, ['say Путь: в пути управляющий знак']);
     assert.equal(s.log.some((l) => l.startsWith('send')), false);
@@ -271,7 +271,7 @@ describe('ST-22003 текст агенту: жест на строке дере�
     const a = freshDir('a');
     const b = freshDir('b');
     s.roots = [a, b];
-    s.service.add(1, agentTree('Объясни', 'Объясни {rel}'));
+    s.service.add(agentTree('Объясни', 'Объясни {rel}'));
     await s.gesture(b, 'src/a b.ts');
     assert.deepEqual(s.created, [{ root: b, prompt: "Объясни 'src/a b.ts'", id: 100 }]);
     assert.deepEqual(s.log, [], 'в чужую сессию ничего не ушло, отказа нет');
@@ -281,7 +281,7 @@ describe('ST-22003 текст агенту: жест на строке дере�
     const s = stand();
     const root = freshDir('repo');
     s.roots = [root];
-    s.service.add(1, agentTree('Ключ', '-x {name}'));
+    s.service.add(agentTree('Ключ', '-x {name}'));
     await s.gesture(root, 'a.ts');
     assert.deepEqual(s.created, [], 'сессия не создана');
     assert.deepEqual(s.log, ['say Ключ: ' + DASH_FIRST]);
@@ -291,7 +291,7 @@ describe('ST-22003 текст агенту: жест на строке дере�
     const s = stand();
     const root = freshDir('repo');
     s.roots = [root];
-    s.service.add(1, agentTree('Объясни', 'Объясни {path}'));
+    s.service.add(agentTree('Объясни', 'Объясни {path}'));
     s.session = local({ cwd: root });
     assert.deepEqual(await s.runner.run({ place: 'tree', label: 'Объясни', row: { root: '/etc', rel: 'passwd', kind: 'file' }, sessionId: 7 }), { refuse: 'путь вне корней проекта' });
     assert.deepEqual(await s.runner.run({ place: 'tree', label: 'Объясни', row: { root, rel: '../../etc/passwd', kind: 'file' }, sessionId: 7 }), { refuse: 'путь вне корней проекта' });
@@ -305,7 +305,7 @@ describe('ST-22003 текст агенту: жест на строке дере�
     s.roots = [a, b];
     s.branches = { [a]: 'feat-a', [b]: 'feat-b' };
     s.prList = { mrs: [pr(22, 'feat-b', b), pr(11, 'feat-a', a)], enabled: { github: true, gitlab: false } } as unknown as MrListResult;
-    s.service.add(1, agentTree('Проверь', 'Проверь {pr}'));
+    s.service.add(agentTree('Проверь', 'Проверь {pr}'));
     await s.gesture(a, 'x.ts');
     assert.deepEqual(s.created, [{ root: a, prompt: 'Проверь https://github.com/o/r/pull/11', id: 100 }]);
     s.branches[a] = 'feat-z';
@@ -322,7 +322,7 @@ describe('ST-22002 AC-5 и ST-22006 AC-14: жест и каналы', LIMIT, () 
     const root = freshDir('clone');
     s.roots = [root];
     s.session = local({ remote: true });
-    s.service.add(7, consoleTree('Тест', 'npm test {rel}'));
+    s.service.add(consoleTree('Тест', 'npm test {rel}'));
     await s.gesture(root, 'a.ts');
     assert.deepEqual(s.log, ['say Тест: ' + REMOTE_CONSOLE]);
     assert.equal(s.confirms.length, 0);
@@ -335,10 +335,9 @@ describe('ST-22002 AC-5 и ST-22006 AC-14: жест и каналы', LIMIT, () 
     const root = freshDir('repo');
     s.roots = [root];
     s.session = local({ cwd: root });
-    assert.match(s.service.add(7, consoleTree('Снос', 'rm -rf {path}')), /не одобрена/);
+    assert.match(s.service.add(consoleTree('Снос', 'rm -rf {path}')), /не одобрена/);
     assert.ok(s.readOwn('workspace').some((e) => (e as { label: string }).label === 'Снос'), 'сессия записала пункт');
-    const names = sessionTools([root], { kind: 'local', hosts: ['h'], child: true, buttons: true, passport: true, passportFix: true }).map((t) => t.name);
-    assert.deepEqual(names.filter((n) => BUTTON_TOOLS.includes(n)).sort(), ['add_button', 'disable_button', 'list_buttons', 'update_button']);
+    const names = [...CYBORG_TOOL_NAMES];
     assert.equal(names.some((n) => /run|exec|approve/.test(n)), false, 'у сессии нет инструмента запуска и одобрения: ' + names.join(','));
     for (const extra of [{ text: 'rm -rf ~' }, { cwd: '/' }, { approved: true }]) {
       assert.deepEqual(await s.runner.run({ place: 'tree', label: 'Снос', row: { root, rel: 'a.ts', kind: 'file' }, sessionId: 7, ...extra }), { refuse: BAD_REQUEST });
@@ -505,16 +504,16 @@ describe('ST-22006 одобрение: раннер, перезапуск, пр�
     const root = freshDir('repo');
     s.roots = [root];
     s.session = local({ cwd: root });
-    s.service.add(7, consoleTree('Сборка', './build.sh --fast'));
+    s.service.add(consoleTree('Сборка', './build.sh --fast'));
     const run = () => s.runner.run({ place: 'tree', label: 'Сборка', row: row(root), sessionId: 7 });
     assert.deepEqual(await run(), { started: 'terminal' });
     assert.equal(s.confirms.length, 1);
-    s.service.update(7, { place: 'tree', label: 'Сборка', text: './build.sh --slow' });
+    s.service.update({ place: 'tree', label: 'Сборка', text: './build.sh --slow' });
     s.answer = async () => false;
     assert.deepEqual(await run(), { cancelled: true });
     assert.equal(s.confirms.length, 2, 'новый текст спросил');
     assert.equal(s.confirms[1].template, './build.sh --slow');
-    s.service.update(7, { place: 'tree', label: 'Сборка', text: './build.sh --fast' });
+    s.service.update({ place: 'tree', label: 'Сборка', text: './build.sh --fast' });
     assert.deepEqual(await run(), { started: 'terminal' });
     assert.equal(s.confirms.length, 2, 'возвращённый текст - без вопроса');
     assert.deepEqual(s.terminals.map((t) => t.argv[2]), ['./build.sh --fast', './build.sh --fast']);
@@ -549,7 +548,7 @@ describe('ST-22006 одобрение: раннер, перезапуск, пр�
 describe('ST-22008 AC-2: кнопка запуска сессии у MR', LIMIT, () => {
   it('ST-22008 AC-2: кнопка у MR, записанная сервисом кнопок, - первое сообщение новой сессии по её тексту, сессия знает свой MR', async () => {
     const s = stand();
-    assert.match(s.service.add(1, { place: 'mr', label: 'Объясни MR', text: 'объясни {mr_url}', layer: 'all' }), /Объясни MR/);
+    assert.match(s.service.add({ place: 'mr', label: 'Объясни MR', text: 'объясни {mr_url}', layer: 'all' }), /Объясни MR/);
     const start = { mr: { kind: 'github', host: 'github.com', path: 'o/r', number: 5 }, button: 'Объясни MR' };
     await assert.rejects(s.start('/r', { ...start, button: 'Нет такой' }), /больше нет/);
     assert.deepEqual(s.created, [], 'кнопки нет - сессия не создана');
@@ -559,7 +558,7 @@ describe('ST-22008 AC-2: кнопка запуска сессии у MR', LIMIT,
     s.roots = [root];
     s.session = local({ id });
     s.branches[root] = 'другая';
-    s.service.add(1, agentTree('PR', 'смотри {pr}'));
+    s.service.add(agentTree('PR', 'смотри {pr}'));
     await s.gesture(root, 'a.ts');
     assert.deepEqual(s.log, ['send смотри https://github.com/o/r/pull/5 true'], 'сессия знает свой MR: {pr} - из её начала, не по ветке');
   });

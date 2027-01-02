@@ -1,5 +1,6 @@
 import type { CyborgAction, CyborgCard, CyborgView } from '../../shared/cyborg.ts';
 import type { CyborgOutput } from '../../shared/cyborg-window.ts';
+import type { ButtonCall } from '../../shared/buttons.ts';
 import type { HumanMessage } from '../human-message.ts';
 import type { JiraIssue } from '../jira.ts';
 import type { Mr, MrIntent } from '../mrs.ts';
@@ -43,6 +44,14 @@ export interface WorkPort {
   tab(start: HandoffStart): number | null;
 }
 
+/** Кнопки, пункты дерева и кнопки запуска; project - чей слой, отказ - исключение с причиной. */
+export interface ControlsPort {
+  list(project?: string): string;
+  /** Проверка без записи. */
+  check(name: string, args: unknown, project?: string): ButtonCall;
+  apply(name: string, args: unknown, project?: string): string;
+}
+
 /** Свой SessionManager: процесс с номером 0. */
 export interface CyborgProcess {
   launch(id: number, spec: LaunchSpec): void;
@@ -62,6 +71,7 @@ export interface CyborgDeps {
   check(spec: LaunchSpec, signal: AbortSignal): Promise<string | null>;
   tabs: TabsPort;
   work: WorkPort;
+  controls: ControlsPort;
   projects(): CyborgProject[];
   workspace(): { file: string; name: string } | null;
   topic(): CyborgTopic | null;
@@ -86,6 +96,8 @@ export type Origin = { by: 'topic'; replyTo?: number } | { by: 'window' } | { by
 export interface Turn {
   origin: Origin;
   actions: number;
+  /** Каждый запрос хода человек отправил клавишей Enter в окне сессии: только такой ход меняет кнопки и пункты. */
+  typed?: boolean;
   /** Об отказе по пределу в этом ходе человеку уже сказано. */
   refused?: boolean;
 }

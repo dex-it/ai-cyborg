@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { GESTURES } from '../shared/actions';
 import type { McpBackend, McpTool } from './mcp.ts';
 import { branchNameProblem } from './branch-name.ts';
 import { cleanMessage } from './clean-text.ts';
@@ -20,11 +19,6 @@ export const REPORT_DONE_TOOL = 'report_done';
 export const REPORT_PASSPORT_TOOL = 'report_passport';
 export const LIST_PASSPORT_ITEMS_TOOL = 'list_passport_items';
 export const CLOSE_PASSPORT_ITEM_TOOL = 'close_passport_item';
-export const LIST_BUTTONS_TOOL = 'list_buttons';
-export const ADD_BUTTON_TOOL = 'add_button';
-export const UPDATE_BUTTON_TOOL = 'update_button';
-export const DISABLE_BUTTON_TOOL = 'disable_button';
-export const BUTTON_TOOLS = [LIST_BUTTONS_TOOL, ADD_BUTTON_TOOL, UPDATE_BUTTON_TOOL, DISABLE_BUTTON_TOOL];
 
 export type SessionKind = 'local' | 'remote';
 
@@ -34,8 +28,6 @@ export interface ToolContext {
   hosts: string[];
   /** Вызывающую открыла другая сессия: локальной дочерней отдаётся report_done. */
   child?: boolean;
-  /** Кнопки полосы правятся инструментами: у сессии есть порт кнопок. */
-  buttons?: boolean;
   /** Вкладка ведёт пробу паспорта проекта: ей отдаётся report_passport. */
   passport?: boolean;
   /** Вкладка ведёт настройку паспорта проекта: ей отдаются список открытых пунктов и закрытие пункта. */
@@ -58,101 +50,12 @@ export function sessionTools(dirs: string[], context: ToolContext = { kind: 'loc
   const all = localTools(dirs);
   const byName = (...names: string[]): McpTool[] => all.filter((t) => names.includes(t.name));
   const extra = [
-    ...(context.buttons ? buttonTools() : []),
     ...(context.passport ? [reportPassportTool()] : []),
     ...(context.passportFix ? [listPassportItemsTool(), closePassportItemTool(dirs)] : []),
   ];
   if (context.kind === 'remote') return [...byName(LIST_SESSIONS_TOOL, SEND_TO_SESSION_TOOL, SET_TASK_TOOL), reportDoneTool('remote'), ...extra];
   const local = context.child ? [...all, reportDoneTool('local')] : all;
   return context.hosts.length ? [...local, spawnAgentTool(dirs, context.hosts), closeAgentTool(), ...extra] : [...local, ...extra];
-}
-
-const LAYER_SCHEMA = { type: 'string', enum: ['workspace', 'all'], description: 'workspace (по умолчанию) - кнопки этого проекта; all - все проекты: только если человек сам сказал «во все проекты».' };
-const PLACE_SCHEMA = {
-  type: 'string',
-  enum: ['bar', 'tree', 'mr', 'task', 'jira'],
-  description: 'bar (по умолчанию) - кнопка полосы сессии; tree - пункт меню строки дерева файлов (правый клик, жест, сочетание); mr, task, jira - кнопки запуска новой сессии у MR, задачи GitHub/GitLab, задачи Jira (только layer: "all").',
-};
-const ACTIONS_ABOUT =
-  ' Вид действия (только bar и tree): kind agent (по умолчанию) - text уходит репликой в сессию; kind console - text - команда оболочки, идёт в окне терминала (mode: terminal) или в фоне (mode: background), mode обязателен. ' +
-  'Подстановки: в дереве {path}, {rel}, {dir}, {name}, {root}, {branch}, {pr}, {task}; у полосы {branch}, {pr}, {task}. ' +
-  'Пункт дерева показывается у строк по applies (file, dir, root, any) и маске имени mask (шаблоны через запятую, например «*.ts, *.md»). ' +
-  'Запускает действие только человек: инструмента запуска нет. Консольная команда, заведённая или изменённая тобой, не одобрена: перед первым запуском человек подтвердит её текст либо одобрит, сохранив слой в окне «Кнопки».';
-const KIND_SCHEMA = { type: 'string', enum: ['agent', 'console'], description: 'agent - реплика сессии; console - команда оболочки. Встроенные пункты дерева не заводятся.' };
-const MODE_SCHEMA = { type: 'string', enum: ['terminal', 'background'], description: 'Только у console: terminal - в окне терминала, background - в фоне с итогом уведомлением.' };
-const APPLIES_SCHEMA = { type: 'string', enum: ['file', 'dir', 'root', 'any'], description: 'Только tree: у каких строк показывать пункт.' };
-const MASK_SCHEMA = { type: 'string', description: 'Только tree: маска имени строки, шаблоны через запятую; пусто - любое имя.' };
-const GESTURE = 'Только tree: жест мыши по строке. Передавай, только если человек сам назвал жест; сам не выбирай.';
-
-/** Инструменты кнопок: человек просит «добавь кнопку …», и она появляется без окна и правки файлов. */
-function buttonTools(): McpTool[] {
-  const text = 'У kind agent - реплика, которую кнопка отправит сессии, одной строкой; не начинается с «!». Текст с «/» в начале только вставляется без Enter. У kind console - команда оболочки как есть. У кнопок запуска - промпт новой сессии с подстановками места ({mr_url}; {task_url}, {status_command}; {jira_key}).';
-  const hotkey = 'Сочетание клавиш вида «Alt+M» или «F5». Передавай, только если человек сам назвал сочетание; сам не выбирай. Занятое сочетание запись верхнего слоя забирает у нижней.';
-  return [
-    {
-      name: LIST_BUTTONS_TOOL,
-      description: 'Действующий набор кнопок и пунктов этого проекта по местам (bar, tree, mr, task, jira): подпись, вид, текст, режим, сочетание, жест, происхождение, выключена ли, в каком слое изменена; у консольных - одобрена ли. В tree видны и встроенные пункты (kind builtin). Вызови перед add_button, update_button и disable_button, чтобы не завести дубль.',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    },
-    {
-      name: ADD_BUTTON_TOOL,
-      description: 'Добавляет кнопку по просьбе человека: полосы сессии, пункт дерева файлов (в слой проекта) либо кнопку запуска новой сессии у MR, задачи или Jira (только layer: "all"). Подпись, занятая в действующем наборе или встроенным пунктом дерева, - отказ: поменять - update_button. Вызов подтверждает человек; у полосы появится уведомление с «Отменить».' + ACTIONS_ABOUT,
-      inputSchema: {
-        type: 'object',
-        properties: {
-          place: PLACE_SCHEMA,
-          label: { type: 'string', minLength: 1, description: 'Подпись до 40 знаков.' },
-          text: { type: 'string', minLength: 1, description: text },
-          submit: { type: 'boolean', description: 'true - с Enter, по умолчанию только вставить (только полоса).' },
-          hotkey: { type: 'string', description: hotkey },
-          description: { type: 'string', description: 'Подсказка кнопки.' },
-          layer: LAYER_SCHEMA,
-          kind: KIND_SCHEMA,
-          mode: MODE_SCHEMA,
-          applies: APPLIES_SCHEMA,
-          mask: MASK_SCHEMA,
-          gesture: { type: 'string', enum: [...GESTURES], description: GESTURE },
-        },
-        required: ['label', 'text'],
-        additionalProperties: false,
-      },
-    },
-    {
-      name: UPDATE_BUTTON_TOOL,
-      description: 'Меняет названные поля кнопки или пункта дерева: у встроенной и общей записи в проекте - частичной записью, остальные поля берутся снизу. Подпись унаследованной записи не меняется. Вид (kind) меняется только вместе с text. Новый text консольной команды снова не одобрен; смена одного mode одобрение сохраняет. Вызов подтверждает человек.' + ACTIONS_ABOUT,
-      inputSchema: {
-        type: 'object',
-        properties: {
-          place: PLACE_SCHEMA,
-          label: { type: 'string', minLength: 1, description: 'Подпись кнопки.' },
-          layer: LAYER_SCHEMA,
-          text: { type: 'string', description: text + ' Новый text без submit значит «только вставить».' },
-          submit: { type: 'boolean' },
-          hotkey: { type: ['string', 'null'], description: hotkey + ' null снимает сочетание.' },
-          description: { type: 'string' },
-          new_label: { type: 'string', description: 'Новая подпись: только у своей кнопки слоя.' },
-          kind: KIND_SCHEMA,
-          mode: MODE_SCHEMA,
-          applies: APPLIES_SCHEMA,
-          mask: MASK_SCHEMA,
-          gesture: { type: ['string', 'null'], enum: [...GESTURES, null], description: GESTURE + ' null снимает жест.' },
-          reset: { type: 'array', items: { type: 'string', enum: ['text', 'submit', 'hotkey', 'description', 'applies', 'mask', 'gesture'] }, description: 'Поля, которые вернуть к значению снизу (applies, mask, gesture - только tree).' },
-        },
-        required: ['label'],
-        additionalProperties: false,
-      },
-    },
-    {
-      name: DISABLE_BUTTON_TOOL,
-      description: 'Выключает кнопку или пункт дерева в слое (запись пропадает с полосы или из меню и освобождает сочетание и жест) или включает обратно: disabled: false. Встроенные кнопки запуска не выключаются. Вызов подтверждает человек.',
-      inputSchema: {
-        type: 'object',
-        properties: { place: PLACE_SCHEMA, label: { type: 'string', minLength: 1 }, layer: LAYER_SCHEMA, disabled: { type: 'boolean', description: 'true (по умолчанию) - выключить, false - включить.' } },
-        required: ['label'],
-        additionalProperties: false,
-      },
-    },
-  ];
 }
 
 function reportDoneTool(kind: SessionKind): McpTool {
@@ -695,14 +598,6 @@ export interface SessionsPort {
   setTask?(id: number, task: { ref?: string; summary: string }): void;
 }
 
-/** Кнопки: главный процесс проверяет и пишет, отказ - исключение с причиной. */
-export interface ButtonsToolsPort {
-  list(caller: number): string;
-  add(caller: number, args: unknown): string;
-  update(caller: number, args: unknown): string;
-  disable(caller: number, args: unknown): string;
-}
-
 /** Паспорт проекта: проба ли эта вкладка и приём итога пробы; вкладка ли настройки, её список пунктов и закрытие пункта. */
 export interface PassportToolsPort {
   isProbe(id: number): boolean;
@@ -726,14 +621,12 @@ export function createSessionTools(
   close: (id: number) => void,
   closeSelfDelayMs = CLOSE_SELF_DELAY_MS,
   remote?: RemoteToolsPort,
-  buttons?: ButtonsToolsPort,
   passport?: PassportToolsPort,
 ): McpBackend {
   const contextOf = (caller: number): ToolContext => ({
     kind: sessions.kindOf?.(caller) ?? 'local',
     hosts: remote ? (sessions.hostsOf?.(caller) ?? []) : [],
     child: !!sessions.reportLocal && (sessions.parentOf?.(caller) ?? null) !== null,
-    buttons: !!buttons,
     passport: !!passport?.isProbe(caller),
     passportFix: !!passport?.isFix(caller),
   });
@@ -751,10 +644,6 @@ export function createSessionTools(
       if (name === REPORT_PASSPORT_TOOL && passport) return passport.report(caller, value);
       if (name === LIST_PASSPORT_ITEMS_TOOL && passport) return passport.items(caller);
       if (name === CLOSE_PASSPORT_ITEM_TOOL && passport) return passport.close(caller, value);
-      if (buttons && BUTTON_TOOLS.includes(name)) {
-        if (name === LIST_BUTTONS_TOOL) return buttons.list(caller);
-        return name === ADD_BUTTON_TOOL ? buttons.add(caller, value) : name === UPDATE_BUTTON_TOOL ? buttons.update(caller, value) : buttons.disable(caller, value);
-      }
       if (name === LIST_SESSIONS_TOOL) {
         const detail = validateList(value);
         if (detail !== 'brief' && detail !== 'full') throw new Error(detail);

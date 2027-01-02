@@ -323,13 +323,13 @@ describe('ST-22006: одобрение сохранением окна', () => {
     assert.equal(r.confirms.length, 0);
     assert.ok(r.terminals[0].some((a) => a.includes('eslint') && !a.includes('--fix')), r.terminals[0].join(' '));
     // Сессия записывает B: окно согласия.
-    r.service.update(1, { place: 'tree', label: 'Линт', kind: 'console', mode: 'terminal', text: 'eslint --fix {path}' });
+    r.service.update({ place: 'tree', label: 'Линт', kind: 'console', mode: 'terminal', text: 'eslint --fix {path}' });
     assert.deepEqual(await r.run('Линт'), { cancelled: true });
     assert.deepEqual(r.confirms.map((c) => c.template), ['eslint --fix {path}']);
     // C из черновика в наборе нет.
     assert.deepEqual(await r.run('Сборка'), { refuse: MISSING_RECORD });
     assert.equal(r.confirms.length, 1);
-    r.service.add(1, { place: 'tree', label: 'Сборка', kind: 'console', mode: 'terminal', text: 'make {name}' });
+    r.service.add({ place: 'tree', label: 'Сборка', kind: 'console', mode: 'terminal', text: 'make {name}' });
     assert.deepEqual(await r.run('Сборка'), { cancelled: true });
     assert.deepEqual(r.confirms.map((c) => c.template), ['eslint --fix {path}', 'make {name}']);
     assert.equal(r.terminals.length, 1);

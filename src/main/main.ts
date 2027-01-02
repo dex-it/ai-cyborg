@@ -56,7 +56,7 @@ import { resumeSession } from './session-resume';
 import { McpServer, type McpBackend } from './mcp';
 import { AskDesk } from './asks';
 import { isSideId, SideQuestions } from './side-questions';
-import { createSessionTools, Handoffs, type ButtonsToolsPort, type PassportToolsPort, type RemoteToolsPort, type SessionsPort } from './session-tools';
+import { createSessionTools, Handoffs, type PassportToolsPort, type RemoteToolsPort, type SessionsPort } from './session-tools';
 import { collectGitAuth, HOST_AGNOSTIC_TOKEN_ENV } from './remote/auth';
 import { ClaudeTokenStore } from './remote/claude-token';
 import { buildMirror, readMemory } from './remote/claude-config';
@@ -193,13 +193,6 @@ const sessionsPort: SessionsPort = {
   noteClosing: (id, caller) => sessions.noteClosing(id, caller),
   setTask: (id, task) => sessions.setTask(id, task),
 };
-// Служба создаётся ниже, когда готовы хранилища: порт обращается к ней при вызове.
-const buttonsPort: ButtonsToolsPort = {
-  list: (caller) => buttons.list(caller),
-  add: (caller, args) => buttons.add(caller, args),
-  update: (caller, args) => buttons.update(caller, args),
-  disable: (caller, args) => buttons.disable(caller, args),
-};
 const passportPort: PassportToolsPort = {
   isProbe: (id) => passport.isProbe(id),
   report: (caller, args) => passport.report(caller, args),
@@ -210,7 +203,7 @@ const passportPort: PassportToolsPort = {
 const sideQuestions = new SideQuestions();
 const asks = new AskDesk({ flag: sessions.askFlag, sync: (id) => sessions.sync(id), answered: (id) => sessions.answered(id) });
 sessions.onEvent = (id, event) => asks.event(id, event);
-const sessionTools = createSessionTools(sessionsPort, handoffs, closeSession, undefined, remoteTools, buttonsPort, passportPort);
+const sessionTools = createSessionTools(sessionsPort, handoffs, closeSession, undefined, remoteTools, passportPort);
 // Набор инструментов определяет токен вызывающей: сессия Cyborg и обычные чужих не видят.
 const toolsOf = (caller: number): McpBackend => (caller === CYBORG_ID ? cyborg : sessionTools);
 const mcpServer = new McpServer({ tools: (caller) => toolsOf(caller).tools(caller), call: (caller, name, args) => toolsOf(caller).call(caller, name, args) }, app.getVersion(), sideQuestions, asks);
@@ -291,7 +284,7 @@ const prompts = new PromptStore(machineConfig);
 const claudeMd = new ClaudeMdStore(path.join(inheritedClaudePaths().configDir, 'CLAUDE.md'));
 const globalCommands = new CommandStore(machineConfig);
 const runApprovals = new RunApprovals(path.join(userData, 'run-approvals.json'));
-type Projects = Pick<ProjectStore, 'load' | 'save' | 'problem' | 'loadCommands' | 'saveCommands' | 'currentProject' | 'layer' | 'saveLayer'>;
+type Projects = Pick<ProjectStore, 'load' | 'save' | 'problem' | 'loadCommands' | 'saveCommands' | 'currentProject' | 'within' | 'layer' | 'saveLayer'>;
 // Инстанс без воркспейса (отмена окна первого запуска): проектов нет, писать некуда.
 const noWorkspace: Projects = {
   load: () => ({ projects: [], lastProjectId: null }),
@@ -304,6 +297,9 @@ const noWorkspace: Projects = {
     throw new Error('Воркспейс не открыт');
   },
   currentProject: () => null,
+  within: () => {
+    throw new Error('Воркспейс не открыт');
+  },
   layer: () => null,
   saveLayer: () => {
     throw new Error('Воркспейс не открыт');
@@ -551,6 +547,12 @@ const cyborg: CyborgService = new CyborgService({
     open: (project, repo, prompt, start) => handoffs.request({ project }, repo, prompt, undefined, {}, start),
     tabs: () => sessions.all().flatMap(({ id, state }) => (state === 'exited' ? [] : [{ id, ...sessionRefs.get(id) }])),
   }),
+  // Служба создаётся ниже, когда готовы хранилища: порт обращается к ней при вызове.
+  controls: {
+    list: (project) => buttons.list(project),
+    check: (name, args, project) => buttons.check(name, args, project),
+    apply: (name, args, project) => buttons.tool(name, args, project),
+  },
   projects: () =>
     projects.load().projects.map(({ id, name, repos, description, trackers: on, jira: issues }) => ({
       id,
@@ -766,10 +768,11 @@ const buttons = new ButtonsService({
   prompts,
   workspace: () => {
     const project = projects.currentProject();
-    return { open: project !== null, name: project?.name ?? null, load: () => projects.loadCommands(), save: (commands) => projects.saveCommands(commands) };
+    return { open: project !== null, id: project?.id, name: project?.name ?? null, load: () => projects.loadCommands(), save: (commands) => projects.saveCommands(commands) };
   },
   mac: process.platform === 'darwin',
-  announce: (caller, notice) => win?.webContents.send('buttons:changed', caller, notice),
+  announce: (notice) => win?.webContents.send('buttons:changed', notice),
+  inProject: (id, fn) => projects.within(id, fn),
   actions: actionStore,
   approvals: actionApprovals,
 });

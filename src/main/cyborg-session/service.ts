@@ -1,5 +1,6 @@
 import type { CyborgModel, CyborgPhase, CyborgView } from '../../shared/cyborg.ts';
 import type { CyborgOutput } from '../../shared/cyborg-window.ts';
+import { cleanMessage } from '../clean-text.ts';
 import { HUMAN_QUEUE_TTL_MS, sameText, type HumanMessage, type HumanState } from '../human-message.ts';
 import type { McpBackend } from '../mcp.ts';
 import { waitingReason, type SessionEvent } from '../session-state.ts';
@@ -21,7 +22,11 @@ const BUFFER_MAX = 512 * 1024;
 const EVENTS_MARK = '[События вкладок]';
 const ERRAND_MARK = 'По поручению человека:';
 const UNFINISHED = ['starting', 'working', 'asking'];
+const PASTED = /\x1b\[200~[\s\S]*?\x1b\[201~/g;
+const squash = (text: string): string => text.replace(/\s+/g, '');
+const plain = (text: string): string => squash(cleanMessage(text));
 const UNSENT_MAX = 10;
+const STRAYS_MAX = 50;
 const REMINDER = '/sessions и темы вкладок работают';
 export const OFF_TEXT = 'сессия Cyborg выключена';
 export const HIDDEN_TEXT = 'в окне «Telegram» выбрано «Только причина», а ответы сессии Cyborg пересказывают ответы вкладок: пиши ей в окне «Сессия Cyborg»';
@@ -79,7 +84,11 @@ export class CyborgService implements McpBackend {
   private queue: Queued[] = [];
   private handing: Handing | null = null;
   private late: Handing | null = null;
+  /** Тексты Cyborg, приём которых запросом не подтверждён: любой мог остаться в строке ввода. */
+  private strays: string[] = [];
   private turn: Turn | null = null;
+  /** В окне нажат Enter, а запрос ещё не начался. */
+  private entered = false;
   private events = new Map<number, TabEvent>();
   /** Вкладки, которым человек через сессию что-то поручил либо которых велел дождаться, и итога ещё не получил. */
   private errands = new Map<number, Asker>();
@@ -194,6 +203,8 @@ export class CyborgService implements McpBackend {
   }
 
   write(data: unknown): void {
+    // Перевод строки внутри вставки - не Enter.
+    if (typeof data === 'string' && data.replace(PASTED, '').includes('\r')) this.entered = true;
     this.deps.process.write(CYBORG_ID, data);
   }
 
@@ -227,6 +238,8 @@ export class CyborgService implements McpBackend {
     this.endTurn();
     this.handing = null;
     this.late = null;
+    this.strays = [];
+    this.entered = false;
     this.ended = false;
     this.live = false;
     const info = this.deps.process.info(CYBORG_ID);
@@ -324,6 +337,8 @@ export class CyborgService implements McpBackend {
     this.starting = null;
     this.handing = null;
     this.late = null;
+    this.strays = [];
+    this.entered = false;
     this.endTurn();
     if (neverBooted && this.store) {
       this.store.update({ sid: null });
@@ -385,11 +400,17 @@ export class CyborgService implements McpBackend {
   // --- Ход
 
   private submitted(event: SessionEvent): void {
+    const sent = typeof event.prompt === 'string' ? squash(event.prompt) : null;
+    const typed = this.entered && !this.handing && sent !== null && !this.strays.some((text) => sent.includes(text));
     const origin = this.originOf(event.prompt);
+    const pending = [this.handing, this.late].map((handing) => handing && plain(handing.text));
+    this.strays = this.strays.filter((text) => !sent?.includes(text) || pending.includes(text));
     if (origin.by !== 'self') this.actions.newSay();
     // Второй запрос посреди хода источника и предела хода не меняет.
     if (!this.turn && origin.by === 'self') for (const id of origin.done ?? []) this.errands.delete(id);
-    this.turn ??= { origin, actions: 0 };
+    this.turn ??= { origin, actions: 0, typed: true };
+    this.turn.typed = this.turn.typed === true && typed && origin.by === 'window';
+    if (origin.by === 'window') this.entered = false;
     this.changed();
   }
 
@@ -533,6 +554,7 @@ export class CyborgService implements McpBackend {
 
   private hand(handing: Handing): void {
     this.handing = handing;
+    this.strays = [...this.strays, plain(handing.text)].slice(-STRAYS_MAX);
     this.deps.process.sayHuman(CYBORG_ID, handing.text, {
       force: handing.message?.force,
       onState: (state) => this.handed(handing, state),
@@ -650,6 +672,7 @@ export class CyborgService implements McpBackend {
     const turn = this.turn ?? { origin: { by: 'self', tabs: [] }, actions: 0 };
     // Вызов, опоздавший к концу прерванного хода, нового не начинает: очередь ждала бы его вечно.
     if (this.deps.process.info(CYBORG_ID)?.state === 'working') this.turn = turn;
+    if (this.handing) turn.typed = false;
     return this.actions.call(turn, name, value);
   }
 }

@@ -359,7 +359,7 @@ describe('инструменты настройки паспорта', () => {
       items: async (caller) => (calls.push(`items ${caller}`), 'список'),
       close: async (caller, args) => (calls.push(`close ${caller} ${JSON.stringify(args)}`), 'закрыто'),
     };
-    const backend = createSessionTools({ dirsOf: () => DIRS, peers: () => [peer(1, 'working'), peer(2, 'working')], say: async () => 'sent' }, { request: async () => 1 }, () => {}, 10, undefined, undefined, port);
+    const backend = createSessionTools({ dirsOf: () => DIRS, peers: () => [peer(1, 'working'), peer(2, 'working')], say: async () => 'sent' }, { request: async () => 1 }, () => {}, 10, undefined, port);
     assert.ok(backend.tools(2).some((t) => t.name === 'close_passport_item'));
     assert.ok(!backend.tools(1).some((t) => t.name === 'close_passport_item'));
     assert.equal(await backend.call(2, 'list_passport_items', {}), 'список');

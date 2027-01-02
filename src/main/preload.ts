@@ -102,7 +102,7 @@ const api = {
   /** Ссылки сессии на задачу и MR для {task} и {pr}: сессии, чьё начало главный процесс не видел. */
   applyButtons: (request: unknown): Promise<{ error?: string }> => ipcRenderer.invoke('buttons:apply', request),
   undoButtons: (id: number): Promise<{ error?: string }> => ipcRenderer.invoke('buttons:undo', id),
-  onButtonsChanged: (listener: (caller: number, notice: ButtonsNotice) => void): void => void ipcRenderer.on('buttons:changed', (_event, caller: number, notice: ButtonsNotice) => listener(caller, notice)),
+  onButtonsChanged: (listener: (notice: ButtonsNotice) => void): void => void ipcRenderer.on('buttons:changed', (_event, notice: ButtonsNotice) => listener(notice)),
   loadClaudeMd: (): Promise<{ text: string; problem?: string }> => ipcRenderer.invoke('claude-md:load'),
   saveClaudeMd: (text: string, base: string): Promise<{ error?: string }> => ipcRenderer.invoke('claude-md:save', text, base),
   /** Путь из вывода сессии - в приложении системы по умолчанию; о неудаче сообщает главный процесс. */

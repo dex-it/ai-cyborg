@@ -2,6 +2,7 @@ import { cleanMessage } from '../clean-text.ts';
 import type { McpTool } from '../mcp.ts';
 import { MAX_TEXT_BYTES } from '../session-tools.ts';
 import type { SessionInfo } from '../sessions.ts';
+import { BUTTON_TOOLS, buttonTools } from './button-tools.ts';
 
 export const OVERVIEW_TOOL = 'overview';
 export const READ_TOOL = 'read_answer';
@@ -14,7 +15,7 @@ export const MRS_TOOL = 'list_mrs';
 export const TASKS_TOOL = 'list_tasks';
 export const READ_ITEM_TOOL = 'read_item';
 export const TAKE_TOOL = 'take_to_work';
-export const CYBORG_TOOL_NAMES: readonly string[] = [OVERVIEW_TOOL, READ_TOOL, OPEN_TOOL, SEND_TOOL, CLOSE_TOOL, WAIT_TOOL, PROJECT_TOOL, MRS_TOOL, TASKS_TOOL, READ_ITEM_TOOL, TAKE_TOOL];
+export const CYBORG_TOOL_NAMES: readonly string[] = [OVERVIEW_TOOL, READ_TOOL, OPEN_TOOL, SEND_TOOL, CLOSE_TOOL, WAIT_TOOL, PROJECT_TOOL, MRS_TOOL, TASKS_TOOL, READ_ITEM_TOOL, TAKE_TOOL, ...BUTTON_TOOLS];
 
 export const ANSWER_MAX = 20_000;
 const TAIL = 1500;
@@ -146,6 +147,7 @@ export const CYBORG_TOOLS: McpTool[] = [
       additionalProperties: false,
     },
   },
+  ...buttonTools(PROJECT, REASON),
 ];
 
 export const args = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {});

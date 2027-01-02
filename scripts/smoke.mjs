@@ -130,12 +130,21 @@ async function main() {
     const box = await ev('(() => { const e = [...document.querySelectorAll(".xterm-screen")].find((x) => x.offsetParent); if (!e) return null; const r = e.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()');
     if (!box) return visible;
     const wheel = (deltaY) => send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: box.x, y: box.y, deltaX: 0, deltaY });
-    await wheel(-100000);
-    await sleep(150);
-    const top = await shown();
-    await wheel(100000);
-    await sleep(150);
-    return `${top}\n${visible}`;
+    // Одно событие колеса Chromium ограничивает несколькими строками, как бы велик ни был deltaY.
+    const roll = async (deltaY) => {
+      const pages = [await shown()];
+      for (let step = 0; step < 40; step++) {
+        await wheel(deltaY);
+        await sleep(150);
+        const page = await shown();
+        if (page === pages.at(-1)) break;
+        pages.push(page);
+      }
+      return pages;
+    };
+    const pages = await roll(-100000);
+    await roll(100000);
+    return [...pages.reverse(), visible].join('\n');
   };
   const tabs = () => ev('document.querySelectorAll("#session-list > *").length');
   const fontSize = () => ev('localStorage.getItem("cyborg.fontSize")');
@@ -638,34 +647,15 @@ async function main() {
   await barButton('Спроси');
   await waitFor('предложенные убраны', async () => !(await barButtons()).some((label) => label.startsWith('✦')));
 
-  // Кнопку добавляет сессия: уведомление, «новая», «Изменить…», «Отменить» с возвратом сочетания.
-  const mcpCall = async (name, args) => {
-    const files = readFileSync(fakeArgsLog, 'utf8').split('\n').map((l) => /--mcp-config (\S+)/.exec(l)?.[1]).filter((f) => f && existsSync(f));
-    const { mcpServers: { cyborg } } = JSON.parse(readFileSync(files.at(-1), 'utf8'));
-    const reply = await fetch(cyborg.url, { method: 'POST', headers: { ...cyborg.headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
-    return (await reply.json()).result;
-  };
-  const refusedCall = await mcpCall('add_button', { label: 'Оболочка', text: '!rm -rf' });
-  assert.equal(refusedCall.isError, true, 'реплика с «!» принята инструментом');
-  assert.ok(!wsCommands().some((b) => b.label === 'Оболочка'), 'отказ инструмента изменил файл');
-  const made = await mcpCall('add_button', { label: 'Из сессии', text: 'привет из сессии', submit: true });
-  assert.ok(!made.isError, 'add_button отказал: ' + JSON.stringify(made));
-  await waitFor('кнопка от сессии на полосе', async () => (await barButtons()).includes('Из сессии'));
-  await waitFor('уведомление у полосы', async () => /«Из сессии»/.test(await text('.workspace-pane.active .command-announce')));
-  assert.equal(await ev('Boolean([...document.querySelectorAll(".workspace-pane.active .command-button")].find((b) => b.firstChild.textContent === "Из сессии").classList.contains("fresh"))'), true, 'нет пометки «новая»');
-  const announceButton = (label) => ev(`[...document.querySelectorAll(".workspace-pane.active .command-announce button")].find((b) => b.textContent === ${JSON.stringify(label)}).click()`);
-  await announceButton('Изменить…');
-  await waitFor('«Изменить…» в уведомлении открыл окно', winOpen);
-  await ev('document.querySelector("#buttons-cancel").click()');
-  await waitFor('окно закрыто', async () => !(await winOpen()));
-  const took = await mcpCall('add_button', { label: 'Забрала', text: 'x', hotkey: 'F2' });
-  assert.match(took.content[0].text, /Сделай PR/, 'ответ не назвал, у кого забрано сочетание');
-  await waitFor('уведомление о забранном сочетании', async () => /Сделай PR/.test(await text('.workspace-pane.active .command-announce')));
-  assert.doesNotMatch(await barTitle('Сделай PR'), /F2/);
-  await announceButton('Отменить');
-  await waitFor('отмена убрала кнопку', async () => !(await barButtons()).includes('Забрала'));
-  assert.ok(!wsCommands().some((b) => b.label === 'Забрала'), 'отмена не вернула файл');
-  await waitFor('сочетание вернулось', async () => /F2/.test(await barTitle('Сделай PR')));
+  // Кнопки правит только сессия Cyborg: рабочей, даже знающей имя инструмента, - отказ.
+  const mcpFiles = readFileSync(fakeArgsLog, 'utf8').split('\n').map((l) => /--mcp-config (\S+)/.exec(l)?.[1]).filter((f) => f && existsSync(f));
+  const { mcpServers: { cyborg: workMcp } } = JSON.parse(readFileSync(mcpFiles.at(-1), 'utf8'));
+  const mcp = async (method, params) => (await (await fetch(workMcp.url, { method: 'POST', headers: { ...workMcp.headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json());
+  const workTools = (await mcp('tools/list', {})).result.tools.map((t) => t.name);
+  assert.ok(workTools.includes('send_to_session') && !workTools.some((n) => /button/.test(n)), 'набор рабочей сессии: ' + workTools.join());
+  const denied = await mcp('tools/call', { name: 'add_button', arguments: { label: 'Из сессии', text: 'привет' } });
+  assert.ok(denied.error || denied.result.isError, 'рабочая сессия добавила кнопку');
+  assert.ok(!wsCommands().some((b) => b.label === 'Из сессии'), 'отказ инструмента изменил файл');
 
   // Файл слоя правят снаружи при открытом окне: нижний слой подхватывается без переоткрытия, негодная запись остаётся открытой в форме при правке подписи.
   const wsBefore = readFileSync(projectFile, 'utf8');
@@ -686,7 +676,7 @@ async function main() {
   writeFileSync(projectFile, wsBefore);
   writeFileSync(configFile, globalBefore);
   await ev('window.dispatchEvent(new Event("focus"))');
-  log('кнопки: выключение из меню полосы и окна, замена с сочетанием, захват и возврат сочетания, ✦ в кнопку, кнопка от сессии с уведомлением и отменой, внешняя правка при открытом окне');
+  log('кнопки: выключение из меню полосы и окна, замена с сочетанием, захват и возврат сочетания, ✦ в кнопку, отказ инструментов рабочей сессии, внешняя правка при открытом окне');
 
   // FR-12009: промпты кнопок запуска сессий - в окне «Кнопки», правка доходит до первого сообщения следующей сессии.
   const startedWith = async (key) => {
@@ -1267,6 +1257,7 @@ async function telegram() {
     { id: 't2', name: 'Code', description: '', repos: [tracked], trackers: { github: true, gitlab: false } },
   ];
   writeFileSync(join(data, 'projects.json'), JSON.stringify({ projects, lastProjectId: 't1' }));
+  writeFileSync(join(data, 'commands.json'), JSON.stringify([{ label: 'Сделай PR', text: 'сделай PR', hotkey: 'F2' }]));
   // Распознавание «установлено»: файлы нужного размера, движок отвечает готовым текстом и падает, если Opus не стал звуком.
   const speech = join(data, 'speech');
   mkdirSync(speech);
@@ -1414,6 +1405,42 @@ async function telegram() {
   const ownPage = async () => (await started.pages()).find((p) => /cyborg\.html$/.test(p.url));
   await own.ev('window.cyborgWindow.write("слово из окна\\r"); 1');
   await waitFor('ввод в окне дошёл до сессии', async () => /слово из окна/.test(await text0(own.ev, '.xterm-rows')));
+
+  // Кнопки: из Telegram - отказ, из окна - карточка, запись и уведомление с отменой у полосы видимой вкладки.
+  const ownText = async () => (await text0(own.ev, '.xterm-rows')).replace(/\s+/g, '');
+  await call('add_button', { label: 'Чужая', text: 'x', project: 'Tele', reason: 'просьба' });
+  await waitFor('отказ ходу из Telegram', async () => /человекначалсамвокне/.test(await ownText()));
+  const cards = () => own.ev('[...document.querySelectorAll(".cyborg-card")].map((c) => c.innerText)');
+  assert.deepEqual(await cards(), [], 'ход из Telegram показал карточку кнопки');
+  await ev('document.querySelector("#new-session").click()');
+  const pane = (selector) => `.workspace-pane.active ${selector}`;
+  const bar = () => ev(`[...document.querySelectorAll(${JSON.stringify(pane('.command-button'))})].map((b) => b.firstChild.textContent)`);
+  await waitFor('полоса вкладки', async () => (await bar()).includes('Сделай PR'));
+  const ask = async (tool, args, yes) => {
+    await waitFor('сессия Cyborg свободна', async () => /ждёт сообщения/.test(await text0(own.ev, '#cyborg-state')));
+    await own.ev(`window.cyborgWindow.write(${JSON.stringify(`cyborg ${tool} ${JSON.stringify(args)}\r`)}); 1`);
+    const [card] = await waitFor('карточка кнопки', async () => ((await cards()).length === 1 ? cards() : null));
+    await own.ev(`[...document.querySelectorAll(".cyborg-card button")].find((b) => b.textContent === ${JSON.stringify(yes)}).click()`);
+    return card;
+  };
+  const card = await ask('add_button', { label: 'Забрала', text: 'привет из окна', hotkey: 'F2', project: 'Tele', reason: 'просьба' }, 'Добавить');
+  assert.match(card, /Добавить кнопку полосы «Забрала» в проекте Tele\?[^]*F2[^]*привет из окна/);
+  await waitFor('кнопка на полосе', async () => (await bar()).includes('Забрала'));
+  const announce = () => text0(ev, pane('.command-announce'));
+  await waitFor('уведомление о забранном сочетании', async () => /Сессия Cyborg добавила кнопку «Забрала»[^]*Сделай PR/.test(await announce()));
+  assert.equal(await ev(`[...document.querySelectorAll(${JSON.stringify(pane('.command-button'))})].find((b) => b.firstChild.textContent === "Забрала").classList.contains("fresh")`), true, 'нет пометки «новая»');
+  const announceButton = (label) => ev(`[...document.querySelectorAll(${JSON.stringify(pane('.command-announce button'))})].find((b) => b.textContent === ${JSON.stringify(label)}).click()`);
+  await announceButton('Изменить…');
+  await waitFor('«Изменить…» открыл окно «Кнопки»', () => ev('document.querySelector("#buttons-dialog").open'));
+  await ev('document.querySelector("#buttons-cancel").click()');
+  await announceButton('Отменить');
+  await waitFor('отмена убрала кнопку', async () => !(await bar()).includes('Забрала'));
+  await ask('add_button', { label: 'Соседняя', text: 'x', project: 'Code', reason: 'просьба' }, 'Добавить');
+  await waitFor('уведомление о другом проекте', async () => /«Соседняя» в проекте «Code»/.test(await announce()));
+  assert.ok(!(await bar()).includes('Соседняя'), 'кнопка чужого проекта попала на полосу');
+  assert.deepEqual(readJson(join(tracked, '.cyborg', 'project.json')).commands.map((c) => c.label), ['Соседняя']);
+  log('Сессия Cyborg: кнопки из Telegram не правит, из окна - по карточке, в названный проект, с отменой у полосы');
+
   await own.ev('setTimeout(() => window.close(), 50); 1');
   await waitFor('окно закрыто', async () => !(await ownPage()));
   const strip = (js) => ev(`document.querySelector("#cyborg-tab")${js}`);

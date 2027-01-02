@@ -11,7 +11,7 @@ export interface Unattended {
   streak: number;
   /** В разговоре есть текст удалённой вкладки. */
   remote: boolean;
-  /** В разговоре есть тексты MR или задач. */
+  /** В разговоре есть тексты MR, задач или кнопок проекта. */
   foreign: boolean;
   /** Одна вкладка уже закрыта без карточки. */
   closed: boolean;

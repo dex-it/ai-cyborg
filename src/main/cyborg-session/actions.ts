@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { actionText, type CyborgAction, type CyborgCard, type CyborgOutcome } from '../../shared/cyborg.ts';
+import { gestureLabel, type Applies } from '../../shared/actions.ts';
+import type { ButtonCall } from '../../shared/buttons.ts';
 import { clip, visible } from '../clean-text.ts';
 import type { SessionInfo } from '../sessions.ts';
+import { ADD_BUTTON_TOOL, BUTTON_TOOLS, DISABLE_BUTTON_TOOL, LIST_BUTTONS_TOOL } from './button-tools.ts';
 import type { CyborgDeps, Origin, Turn } from './ports.ts';
 import { ATTENDED, type CyborgStore, type Unattended } from './store.ts';
 import { args, CLOSE_TOOL, describe, MRS_TOOL, OPEN_TOOL, OVERVIEW_TOOL, PROJECT_TOOL, readAnswer, READ_ITEM_TOOL, READ_TOOL, reasonOf, SEND_TOOL, TAKE_TOOL, TASKS_TOOL, TURN_MAX, validateClose, validateOpen, validateSendTo, validateWait, WAIT_TOOL, type CyborgProject } from './tools.ts';
@@ -68,6 +71,33 @@ const textOf = (value: unknown, key: string): string | undefined => {
   const text = (value as Record<string, unknown> | null)?.[key];
   return typeof text === 'string' && text ? clip(text, REFUSED_TEXT_MAX) : undefined;
 };
+
+const WINDOW_ONLY = 'кнопки, пункты дерева и их команды доступны только в ходе, который человек начал сам в окне «Сессия Cyborg»: сообщение из Telegram и событие вкладок этого права не дают. Скажи человеку написать просьбу там; вызов в этом ходе не повторяй';
+const PLACE_WORDS: Record<ButtonCall['place'], string> = { bar: 'кнопку полосы', tree: 'пункт дерева', mr: 'кнопку запуска у MR', task: 'кнопку запуска у задачи', jira: 'кнопку запуска у задачи Jira' };
+const APPLIES_WORDS: Record<Applies, string> = { file: 'у файлов', dir: 'у каталогов', root: 'у корней', any: 'у любой строки' };
+const FIELD_WORDS: Record<NonNullable<ButtonCall['reset']>[number], string> = { text: 'текст', submit: 'отправка', hotkey: 'сочетание', description: 'подсказка', applies: 'применимость', mask: 'маска', gesture: 'жест' };
+
+/** Что именно меняет вызов, по строке на поле: человек решает по карточке. */
+function controlLines(call: ButtonCall, mac: boolean): string[] {
+  const kind =
+    call.kind === 'console'
+      ? `Команда оболочки, ${call.mode === 'background' ? 'в фоне' : 'в окне терминала'}`
+      : call.submit !== undefined
+        ? `Текст сессии, ${call.submit ? 'отправляется сразу' : 'только вставляется в строку ввода'}`
+        : call.text !== undefined
+          ? 'Промпт новой сессии'
+          : '';
+  return [
+    call.newLabel !== undefined ? `Новая подпись: «${call.newLabel}»` : '',
+    kind,
+    call.hotkey !== undefined ? (call.hotkey === null ? 'Сочетание снимается' : `Сочетание: ${call.hotkey}`) : '',
+    call.gesture !== undefined ? (call.gesture === null ? 'Жест снимается' : `Жест: ${gestureLabel(call.gesture, mac)}`) : '',
+    call.applies !== undefined ? `Показывается ${APPLIES_WORDS[call.applies]}` : '',
+    call.mask !== undefined ? `Маска имени: ${call.mask || 'любое имя'}` : '',
+    call.description !== undefined ? `Подсказка: ${call.description}` : '',
+    call.reset?.length ? `Вернуть к исходному: ${call.reset.map((field) => FIELD_WORDS[field]).join(', ')}` : '',
+  ].filter(Boolean);
+}
 
 export interface ActionHost {
   store(): CyborgStore | null;
@@ -156,7 +186,42 @@ export class CyborgActions {
       const draft = this.takeDraft(value);
       return this.act(turn, draft.count, draft, turn.origin.by === 'self' && (this.since.remote || this.since.foreign));
     }
+    if (BUTTON_TOOLS.includes(name)) return this.controls(turn, name, value);
     throw new Error(`инструмент ${name} недоступен этой сессии`);
+  }
+
+  // --- Кнопки, пункты дерева и кнопки запуска
+
+  private async controls(turn: Turn, name: string, value: unknown): Promise<string> {
+    if (!turn.typed) throw new Error(WINDOW_ONLY);
+    // Тексты кнопок проекта приходят из репозитория: они такие же чужие, как описание MR.
+    this.mark({ foreign: true });
+    if (name === LIST_BUTTONS_TOOL) return this.deps.controls.list(this.chosen(turn, value).id);
+    return this.act(turn, 1, this.controlDraft(name, value), true);
+  }
+
+  private controlDraft(name: string, value: unknown): Draft | Refusal {
+    const { project: _project, reason: _reason, ...call } = args(value);
+    const reason = reasonOf(value);
+    const refuse = (problem: string): Refusal => ({ problem, what: 'Кнопки и пункты не изменены', reason, text: textOf(value, 'text') });
+    const project = call.layer === 'all' ? undefined : this.pick(value);
+    if (typeof project === 'string') return refuse(project);
+    let checked: ButtonCall;
+    try {
+      checked = this.deps.controls.check(name, call, project?.id);
+    } catch (error) {
+      return refuse((error as Error).message);
+    }
+    const yes = name === ADD_BUTTON_TOOL ? 'Добавить' : name === DISABLE_BUTTON_TOOL ? (checked.disabled === false ? 'Включить' : 'Выключить') : 'Изменить';
+    return {
+      what: `${yes} ${PLACE_WORDS[checked.place]} «${checked.label}» ${project ? `в проекте ${project.name}` : 'во всех проектах'}`,
+      lines: controlLines(checked, process.platform === 'darwin'),
+      yes,
+      no: 'Отмена',
+      ...(checked.text !== undefined ? { text: checked.text } : {}),
+      reason,
+      run: async () => [{ what: this.deps.controls.apply(name, call, project?.id), outcome: 'done' }],
+    };
   }
 
   // --- Проект, MR и задачи
