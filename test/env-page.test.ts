@@ -249,6 +249,8 @@ describe('раздел «Окружение»: команда перед зап�
     assert.equal(node('env-prelaunch').hidden, false);
     assert.match(node('env-prelaunch-title').textContent, /Шлюз/);
     assert.equal(node('env-prelaunch-command').value, '. ./env');
+    await openWith(null, 'x');
+    assert.equal(node('env-prelaunch-title').textContent, 'Команда перед запуском Claude', 'имя удалённого проекта не остаётся');
   });
 
   it('кнопка direnv видна только у пустого поля, подставляет команду и сохраняет её', async () => {

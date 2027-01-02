@@ -21,7 +21,8 @@ class FakeNode {
   fire(type: string): void { for (const [t, fn] of this.listeners) if (t === type) fn(); }
   append(): void {}
   focus(): void { this.focused++; }
-  showModal(): void { this.open = true; }
+  shown = 0;
+  showModal(): void { this.open = true; this.shown++; }
   close(): void { this.open = false; }
 }
 
@@ -57,6 +58,27 @@ describe('окно «Настройки» (FR-10016)', () => {
     settings.open();
     settings.open('telegram');
     assert.deepEqual(calls, ['+telegram']);
+  });
+
+  it('открытое окно поднимается поверх другого модального, раздел при этом не перезапускается', async () => {
+    const { settings, calls } = await rig();
+    settings.open('telegram');
+    settings.open();
+    node('settings-dialog').fire('close');
+    assert.equal(node('settings-dialog').shown, 2);
+    assert.deepEqual(calls, ['+telegram']);
+  });
+
+  it('раздел, который открывает сам Cyborg, спрашивает согласие, только если человек в другом разделе', async () => {
+    const { settings } = await rig();
+    const asked: string[] = [];
+    Object.assign(globalThis, { confirm: (q: string) => (asked.push(q), false) });
+    assert.equal(settings.mayOpen('hosts', 'мало места'), true);
+    settings.open('hosts');
+    assert.equal(settings.mayOpen('hosts', 'мало места'), true);
+    settings.open('telegram');
+    assert.equal(settings.mayOpen('hosts', 'мало места'), false);
+    assert.deepEqual(asked, ['мало места']);
   });
 
   it('прежний раздел скрывается и при смене раздела, и при закрытии окна', async () => {

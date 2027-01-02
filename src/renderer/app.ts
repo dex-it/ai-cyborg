@@ -1983,8 +1983,8 @@ function showHostWarning(warning = ''): void {
 
 /** Раздел уже открыт - введённый токен и отметки остаются, добавляется только предупреждение. */
 function openHosts(owner: Project, host?: string, warning?: string): void {
-  if (settings.section === 'hosts') return showHostWarning(warning);
-  hostsRequest = { owner, host, warning };
+  if (settings.section !== 'hosts') hostsRequest = { owner, host, warning };
+  else if (warning) showHostWarning(warning);
   settings.open('hosts');
 }
 
@@ -2191,7 +2191,9 @@ hostDiskPurge.addEventListener('click', async () => {
 });
 api.on<{ host: string; free: number; total: number }>('remote:disk-low', ({ host, free }) => {
   const owner = project?.hosts?.includes(host) ? project : (state.projects.find((p) => p.hosts?.includes(host)) ?? null);
-  if (owner?.hosts?.length) openHosts(owner, host, `На ${host} мало места: свободно ${formatBytes(free)}. Удалите ненужные сессии.`);
+  if (!owner?.hosts?.length) return;
+  const warning = `На ${host} мало места: свободно ${formatBytes(free)}. Удалите ненужные сессии.`;
+  if (settings.mayOpen('hosts', `${warning}\n\nПерейти в раздел «Хосты»? Несохранённое в открытом разделе настроек пропадёт.`)) openHosts(owner, host, warning);
 });
 
 // Сессии, пережившие выход Cyborg, возвращаются вкладками: хосты проекта опрашиваются при открытии воркспейса.

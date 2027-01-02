@@ -201,8 +201,8 @@ export class EnvPage {
     this.prelaunchDirenv.hidden = true;
     this.prelaunch.hidden = !project;
     byId('env-prelaunch-none').hidden = !!project;
+    byId('env-prelaunch-title').textContent = `Команда перед запуском Claude${project ? ` · ${project.name}` : ''}`;
     if (!project) return;
-    byId('env-prelaunch-title').textContent = `Команда перед запуском Claude · ${project.name}`;
     try {
       const { command, direnv } = await this.api.prelaunchView(project.id);
       if (visit !== this.visit) return;

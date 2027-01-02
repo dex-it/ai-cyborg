@@ -33,13 +33,18 @@ export class SettingsDialog {
 
   /** Без раздела - «Общие», у открытого окна раздел остаётся прежним. */
   open(section?: SettingsSection): void {
-    if (!this.dialog.open) {
-      this.leave();
-      this.dialog.showModal();
-    }
+    // Открытое окно могло оказаться под другим модальным: повторный показ поднимает его.
+    if (this.dialog.open) this.dialog.close();
+    else this.leave();
+    this.dialog.showModal();
     const target = section ?? this.current ?? 'general';
     this.select(target);
     this.tab(target).focus();
+  }
+
+  /** Раздел открывает Cyborg, а не человек: начатый в другом разделе ввод без согласия не прерывается. */
+  mayOpen(section: SettingsSection, question: string): boolean {
+    return !this.section || this.section === section || confirm(question);
   }
 
   private tab(section: SettingsSection): HTMLElement {
