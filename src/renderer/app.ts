@@ -58,6 +58,8 @@ import { diskRows, diskSummary, purgeCalls, purgePlan, purgeReport } from './hos
 import { formatBytes, type HostDisk } from '../shared/host-disk';
 import type { RemoteInfo } from '../main/remote/remote-sessions';
 import { DEFAULT_FONT_SIZE, loadFontSize, saveFontSize, stepFontSize, WheelStepper } from './font-size';
+import { bundledFontReady, FONT_AREAS, loadFamily, panelStack, terminalStack, type FontArea } from './fonts';
+import { FontsDialog } from './fonts-dialog';
 import { WaitNotifier } from './notify';
 import { hasCommandKey, isClipboardKey, isMac, shortcut, type ModifierState } from './platform';
 import { osc52Allowed, osc52Text } from './osc52';
@@ -835,7 +837,7 @@ function openSideQuestion(id: number, fragment: string): void {
 
 function createTerminal(id: number, paste?: RemotePaste): Terminal {
   const term = new Terminal({
-    fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, 'DejaVu Sans Mono', 'Ubuntu Mono', monospace",
+    fontFamily: terminalStack(loadFamily('terminal')),
     fontSize,
     scrollback: 10000,
     // Claude Code сам рисует выделение фоном ANSI blue, не меняя цвет текста - без поправки текст сливается с фоном.
@@ -2245,6 +2247,16 @@ function zoomTree(): void {
 }
 zoomTree();
 
+function applyFont(area: FontArea, family: string): void {
+  if (area !== 'terminal') return document.documentElement.style.setProperty(`--font-${area}`, panelStack(family));
+  api.consoleFont(family);
+  for (const s of sessions) s.term.options.fontFamily = terminalStack(family);
+  if (active) fitSession(active);
+}
+for (const area of FONT_AREAS) applyFont(area, loadFamily(area));
+const fontsDialog = new FontsDialog(applyFont);
+api.on<void>('menu:fonts', () => void fontsDialog.open());
+
 // В capture до xterm: иначе колесо с клавишей команд прокрутит историю терминала.
 const wheelSteps = new WheelStepper();
 window.addEventListener(
@@ -2354,7 +2366,7 @@ const extensionsDialog = new ExtensionsDialog({
 });
 api.on<ExtensionsTab>('menu:extensions', (tab) => extensionsDialog.open(tab));
 
-void Promise.all([api.workspaceInfo(), api.loadProjects()]).then(async ([info, loaded]) => {
+void Promise.all([api.workspaceInfo(), api.loadProjects(), bundledFontReady()]).then(async ([info, loaded]) => {
   workspaceFile = info.file;
   workspaceName = info.name;
   workspaceHome = info.home;

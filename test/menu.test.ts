@@ -25,6 +25,7 @@ const workspaceMenu = (over: Partial<WorkspaceMenu> = {}): WorkspaceMenu => ({
   env() {},
   hosts() {},
   telegram() {},
+  fonts() {},
   cyborg() {},
   search() {},
   extensions() {},
@@ -83,6 +84,15 @@ describe('appMenuTemplate', () => {
     assert.equal(toggle.type, 'checkbox');
     (toggle.click as (item: { checked: boolean }) => void)({ checked: false });
     assert.deepEqual(set, [false]);
+  });
+
+  it('«Шрифты…» - в «Вид», открывает окно шрифтов', () => {
+    let opened = 0;
+    const view = appMenuTemplate('linux', () => {}, notifications, workspaceMenu({ fonts: () => void opened++ })).find((item) => item.label === 'Вид');
+    const item = submenu(view).find((entry) => entry.label === 'Шрифты…');
+    assert.ok(item, 'нет пункта «Шрифты…»');
+    (item.click as () => void)();
+    assert.equal(opened, 1);
   });
 
   for (const platform of ['darwin', 'linux', 'win32'] as const) {

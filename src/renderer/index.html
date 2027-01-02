@@ -137,6 +137,33 @@
       </form>
     </dialog>
 
+    <dialog id="fonts-dialog" aria-labelledby="fonts-dialog-title">
+      <form method="dialog">
+        <h2 id="fonts-dialog-title">Шрифты</h2>
+        <div id="fonts-error" class="dialog-error" role="alert" hidden></div>
+        <label class="field">
+          <span>Консоль Claude Code</span>
+          <select id="fonts-terminal"></select>
+          <code id="fonts-terminal-sample" class="font-sample">if (a !== b) return "Привет"; // 0O 1lI ├──</code>
+        </label>
+        <label class="field">
+          <span>Дерево файлов</span>
+          <select id="fonts-tree"></select>
+          <code id="fonts-tree-sample" class="font-sample">src/renderer/app.ts, Отчёт 2026.md</code>
+        </label>
+        <label class="field">
+          <span>Сессии: список слева и вкладки сверху</span>
+          <select id="fonts-sessions"></select>
+          <code id="fonts-sessions-sample" class="font-sample">Выбор шрифта в консоли</code>
+        </label>
+        <footer>
+          <button type="button" id="fonts-reset">По умолчанию</button>
+          <span class="spacer"></span>
+          <button value="close" class="primary">Готово</button>
+        </footer>
+      </form>
+    </dialog>
+
     <dialog id="telegram-dialog" aria-labelledby="telegram-dialog-title">
       <form method="dialog">
         <h2 id="telegram-dialog-title">Telegram</h2>

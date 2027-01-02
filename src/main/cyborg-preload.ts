@@ -12,6 +12,7 @@ const api: CyborgWindowApi = {
   resize: (cols, rows) => ipcRenderer.send('cyborg:resize', cols, rows),
   onData: (listener) => void ipcRenderer.on('cyborg:data', (_event, output) => listener(output)),
   onView: (listener) => void ipcRenderer.on('cyborg:view', (_event, view) => listener(view)),
+  onFont: (listener) => void ipcRenderer.on('cyborg:font', (_event, family) => listener(family)),
 };
 
 contextBridge.exposeInMainWorld('cyborgWindow', api);
