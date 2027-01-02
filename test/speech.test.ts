@@ -245,6 +245,13 @@ describe('длина записи до разбора (FR-25004)', () => {
     assert.equal(opusSeconds(record(page([[8]], { flags: 1 }))), null);
   });
 
+  it('лишний бит в странице - не Ogg: декодер прочёл бы такой файл другим форматом', () => {
+    const start = (flags: number): number[] => page([HEAD], { flags });
+    const rest = [...page([text('OpusTags')]), ...page([[8]])];
+    assert.equal(opusSeconds(Uint8Array.from([...start(2), ...rest])), 0.02);
+    assert.equal(opusSeconds(Uint8Array.from([...start(0x0a), ...rest])), null);
+  });
+
   it('другой формат, вторая дорожка, многоканальная и обрезанная - не читаются', () => {
     const one = page([[8]]);
     assert.equal(opusSeconds(Uint8Array.from(text('ID3 не Ogg, а mp3 с длинным заголовком'))), null);

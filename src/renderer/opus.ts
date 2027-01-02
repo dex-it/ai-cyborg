@@ -3,6 +3,7 @@ const PAGE = 27;
 const HEADS = 2;
 const CONTINUED = 1;
 const FIRST = 2;
+const FLAGS = 7;
 const CRC = 22;
 
 const TABLE = Uint32Array.from({ length: 256 }, (_, byte) => {
@@ -34,7 +35,7 @@ export function opusSeconds(data: Uint8Array): number | null {
   let size = 0;
   let open = false;
   for (let at = 0; at < data.length; ) {
-    if (at + PAGE > data.length || view.getUint32(at) !== 0x4f676753 || data[at + 4] !== 0) return null;
+    if (at + PAGE > data.length || view.getUint32(at) !== 0x4f676753 || data[at + 4] !== 0 || data[at + 5] > FLAGS) return null;
     const first = at === 0;
     serial ??= view.getUint32(at + 14);
     if (view.getUint32(at + 14) !== serial || !!(data[at + 5] & FIRST) !== first || !!(data[at + 5] & CONTINUED) !== open) return null;
