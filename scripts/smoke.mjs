@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appVersion } from './app-version.mjs';
+import { fakeEngine, fakeGzip } from './lib/fake-engine.mjs';
 import { cdp, clickMenu, launch as driverLaunch, prepareFixtures, root, sleep, sockets, stop, waitFor } from './lib/driver.mjs';
 
 const version = appVersion(root);
@@ -1232,6 +1233,12 @@ async function telegram() {
   const data = join(base, 'userdata-telegram');
   mkdirSync(data);
   writeFileSync(join(data, 'projects.json'), JSON.stringify({ projects: [{ id: 't1', name: 'Tele', description: '', repos: [repo], trackers: { github: false, gitlab: false } }], lastProjectId: 't1' }));
+  // Распознавание «установлено»: файлы нужного размера, движок отвечает готовым текстом и падает, если Opus не стал звуком.
+  const speech = join(data, 'speech');
+  mkdirSync(speech);
+  writeFileSync(join(speech, 'tinyasr-1aeee83.wasm'), fakeEngine({ words: [{ text: 'голос' }, { text: 'из' }, { text: 'телефона' }], size: 1_082_719, samples: 15_000 }));
+  writeFileSync(join(speech, 'en-ru-uk-92e3cd2.tzf.gz'), fakeGzip(33_400_935));
+  writeFileSync(join(speech, 'silero-vad-92e3cd2.onnx.gz'), fakeGzip(1_936_861));
   const started = await launch(data);
   extraApps.push(started.proc);
   const mainEv = (await cdp(started.inspect)).ev;
@@ -1250,18 +1257,21 @@ async function telegram() {
       if (method === 'createForumTopic') return { message_thread_id: ++tg.thread, name: body.name };
       if (method === 'sendMessage') return tg.sent.push(body), { message_id: 1000 + tg.sent.length };
       if (method === 'editMessageText') return tg.sent.push(body), true;
+      if (method === 'getFile') return { file_path: 'voice/file_1.oga' };
       if (method !== 'getUpdates') return true;
       if (!tg.updates.some((u) => u.update_id >= body.offset) && body.timeout) await new Promise((r) => ((tg.wake = r), setTimeout(r, 2000)));
       return tg.updates.filter((u) => u.update_id >= body.offset);
     };
+    const voice = Buffer.from('${readFileSync(join(root, 'fixtures', 'voice.oga')).toString('base64')}', 'base64');
     net.fetch = async (url, init) => {
+      if (url === 'https://api.telegram.org/file/bot${token}/voice/file_1.oga') return { status: 200, headers: { get: () => null }, arrayBuffer: async () => new Uint8Array(voice).buffer };
       const [, key, method] = /^https:\\/\\/api\\.telegram\\.org\\/bot([^/]+)\\/(\\w+)$/.exec(url);
       const reply = key === '${token}' ? { ok: true, result: await answer(method, JSON.parse(init.body || '{}')) } : { ok: false, error_code: 401, description: 'Unauthorized' };
       return { status: reply.ok ? 200 : 401, headers: { get: () => null }, text: async () => JSON.stringify(reply) };
     };
-    tg.say = (text, thread) => {
+    tg.say = (text, thread, extra = { text }) => {
       const from = { id: 77, is_bot: false, first_name: 'Проба' };
-      tg.updates.push({ update_id: tg.next++, message: { message_id: tg.next, date: Math.floor(Date.now() / 1000), from, chat: { id: 77, type: 'private' }, text, ...(thread ? { message_thread_id: thread, is_topic_message: true } : {}) } });
+      tg.updates.push({ update_id: tg.next++, message: { message_id: tg.next, date: Math.floor(Date.now() / 1000), from, chat: { id: 77, type: 'private' }, ...extra, ...(thread ? { message_thread_id: thread, is_topic_message: true } : {}) } });
       tg.wake?.();
     };
     tg.press = (label) => {
@@ -1287,6 +1297,7 @@ async function telegram() {
   await mainEv(`globalThis.__tg.say(${JSON.stringify(code)})`);
   await waitFor('человек привязан', async () => /Проба, идентификатор 77/.test(await text0(ev, '#telegram-owner')));
   await ev('(() => { const e = document.querySelector("#telegram-when"); e.value = "always"; e.dispatchEvent(new Event("change")); })()');
+  assert.match(await text0(ev, '#telegram-speech-state'), /^Распознавание установлено/);
   log('Telegram: неверный токен назван, верный показывает бота, привязка по коду');
 
   await ev('document.querySelector("#telegram-close").click()');
@@ -1306,6 +1317,11 @@ async function telegram() {
   await mainEv(`globalThis.__tg.say('ответ из телефона', ${notice.message_thread_id})`);
   await waitFor('текст из Telegram в терминале', async () => /ответ из телефона/.test(await terminal()));
   log('Telegram: ожидание сессии пришло в её тему, текст из темы - в сессию');
+  await mainEv(`globalThis.__tg.say('', ${notice.message_thread_id}, { voice: { file_id: 'v1', duration: 1 } })`);
+  await waitFor('голосовое в терминале', async () => /голос из телефона/.test(await terminal()));
+  // Подставной claude приёма не подтверждает: исход любой, но услышанное в нём есть.
+  await waitFor('услышанное в исходе', () => mainEv('globalThis.__tg.sent.some((m) => /(Отправлено|Не подтверждено)[^]*голос из телефона/.test(m.text))'));
+  log('Telegram: голосовое разобрано, распознано и ушло в сессию');
 
   await send('Input.insertText', { text: 'hook npm test' });
   await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
@@ -1351,6 +1367,7 @@ async function telegram() {
   assert.match(await text0(again.ev, '#cyborg-state'), /ждёт сообщения|работает/, 'закрытие окна остановило сессию');
   log('Сессия Cyborg: закрытие окна её не останавливает, разговор на месте');
   await terminate(started.proc, started.stderr);
+  rmSync(speech, { recursive: true, force: true });
   for (const file of readdirSync(data, { recursive: true, withFileTypes: true })) {
     if (file.isFile()) assert.ok(!readFileSync(join(file.parentPath, file.name)).includes(token), `токен открытым текстом в ${file.name}`);
   }

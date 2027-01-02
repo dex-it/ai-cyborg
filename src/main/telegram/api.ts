@@ -1,8 +1,15 @@
+import { setTimeout as pause } from 'node:timers/promises';
+
 export const API_ORIGIN = 'https://api.telegram.org';
 const CALL_TIMEOUT_MS = 30_000;
+const FILE_TIMEOUT_MS = 60_000;
 const MAX_RETRY_AFTER_S = 3600;
 
-export type Fetch = (url: string, init: { method: string; body: FormData | string; headers?: Record<string, string>; signal: AbortSignal }) => Promise<{ status: number; headers: { get(name: string): string | null }; text(): Promise<string> }>;
+/** Больше бот скачать не может. */
+export const FILE_MAX = 20 * 1024 * 1024;
+const FILE_TRIES = 3;
+
+export type Fetch = (url: string, init: { method: string; body?: FormData | string; headers?: Record<string, string>; signal: AbortSignal }) => Promise<{ status: number; headers: { get(name: string): string | null }; text(): Promise<string>; arrayBuffer(): Promise<ArrayBuffer> }>;
 
 export interface TgUser {
   id: number;
@@ -22,6 +29,9 @@ export interface TgMessage {
   from?: TgUser;
   chat: { id: number; type: string };
   text?: string;
+  caption?: string;
+  voice?: { file_id: string; duration: number; file_size?: number };
+  forward_origin?: { type: string; sender_user?: TgUser };
   forum_topic_created?: unknown;
   forum_topic_edited?: unknown;
 }
@@ -58,6 +68,8 @@ export class TelegramError extends Error {
 export interface TelegramPort {
   call<T>(method: string, params?: Record<string, unknown>, options?: { timeoutMs?: number; signal?: AbortSignal }): Promise<T>;
   sendFile(chat: number, thread: number | undefined, name: string, content: string): Promise<TgMessage>;
+  /** Файл, присланный боту. */
+  download(file: string, signal: AbortSignal): Promise<Uint8Array>;
   /** Часы Telegram по заголовку Date: возраст сообщения не зависит от часов машины. */
   now(): number;
 }
@@ -84,6 +96,33 @@ export class TelegramApi implements TelegramPort {
     if (thread !== undefined) form.set('message_thread_id', String(thread));
     form.set('document', new Blob([content], { type: 'text/markdown' }), name);
     return this.request<TgMessage>('sendDocument', form, undefined, {});
+  }
+
+  async download(file: string, signal: AbortSignal): Promise<Uint8Array> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const { file_path: path } = await this.call<{ file_path?: string }>('getFile', { file_id: file }, { signal });
+        if (!path || !/^[\w./-]+$/.test(path) || path.includes('..')) throw new TelegramError(400, 'Telegram не отдал файл');
+        return await this.content(path, signal);
+      } catch (error) {
+        if (signal.aborted || attempt === FILE_TRIES || !(error instanceof TelegramError) || !error.transient) throw error;
+        await pause(error.retryAfterMs || attempt * 1000, undefined, { signal });
+      }
+    }
+  }
+
+  private async content(path: string, signal: AbortSignal): Promise<Uint8Array> {
+    const limit = AbortSignal.timeout(FILE_TIMEOUT_MS);
+    try {
+      const response = await this.fetch(`${API_ORIGIN}/file/bot${this.token}/${path}`, { method: 'GET', signal: AbortSignal.any([signal, limit]) });
+      if (response.status !== 200) throw new TelegramError(response.status, `Telegram не отдал файл (${response.status})`);
+      const data = new Uint8Array(await response.arrayBuffer());
+      if (data.length > FILE_MAX) throw new TelegramError(413, 'файл больше 20 МБ');
+      return data;
+    } catch (error) {
+      if (error instanceof TelegramError) throw error;
+      throw new TelegramError(0, limit.aborted ? 'Telegram не отдал файл вовремя' : `нет связи с Telegram (${this.scrub(networkReason(error))})`);
+    }
   }
 
   private async request<T>(method: string, body: FormData | string, headers: Record<string, string> | undefined, options: { timeoutMs?: number; signal?: AbortSignal }): Promise<T> {

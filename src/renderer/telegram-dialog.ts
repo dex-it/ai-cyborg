@@ -1,4 +1,4 @@
-import { stateText, type TelegramSettings, type TelegramView } from '../shared/telegram';
+import { speechText, stateText, type SpeechAction, type TelegramSettings, type TelegramView } from '../shared/telegram';
 import { byId } from './dom';
 import { ipcErrorText } from './ipc-error';
 
@@ -10,6 +10,7 @@ export interface TelegramApi {
   telegramSettings(settings: TelegramSettings): Promise<TelegramView>;
   telegramUnbind(): Promise<TelegramView>;
   telegramNewCode(): Promise<TelegramView>;
+  telegramSpeech(action: SpeechAction): Promise<TelegramView>;
   openUrl(url: string): Promise<unknown>;
 }
 
@@ -24,6 +25,7 @@ export class TelegramDialog {
   private readonly enabled = byId<HTMLInputElement>('telegram-enabled');
   private readonly content = byId<HTMLSelectElement>('telegram-content');
   private readonly when = byId<HTMLSelectElement>('telegram-when');
+  private readonly speech = byId<HTMLButtonElement>('telegram-speech');
   private expiry: number | undefined;
   private busy = false;
 
@@ -49,6 +51,10 @@ export class TelegramDialog {
     for (const select of [this.content, this.when]) {
       select.addEventListener('change', () => void this.run(() => this.api.telegramSettings({ content: this.content.value, when: this.when.value } as TelegramSettings)));
     }
+    this.speech.addEventListener('click', () => {
+      const action = this.speech.dataset.action as SpeechAction;
+      if (action !== 'remove' || confirm('Удалить распознавание голоса?\n\nГолосовые бот принимать перестанет, пока его не установить снова.')) void this.run(() => this.api.telegramSpeech(action));
+    });
     byId('telegram-close').addEventListener('click', () => this.dialog.close());
     this.dialog.addEventListener('close', () => {
       this.token.value = '';
@@ -122,6 +128,11 @@ export class TelegramDialog {
     this.enabled.checked = view.enabled;
     this.content.value = view.settings.content;
     this.when.value = view.settings.when;
+    byId('telegram-speech-state').textContent = speechText(view.speech);
+    const { state, bytes } = view.speech;
+    this.speech.dataset.action = state === 'ready' ? 'remove' : state === 'loading' ? 'cancel' : 'install';
+    this.speech.textContent = state === 'ready' ? 'Удалить' : state === 'loading' ? 'Отменить' : 'Установить';
+    this.speech.hidden = state === 'absent' && !bytes;
     byId('telegram-idle').hidden = view.idleKnown || view.settings.when !== 'away';
     byId('telegram-dropped').textContent = view.droppedToday ? `Отброшено чужих сообщений за день: ${view.droppedToday}` : '';
   }
