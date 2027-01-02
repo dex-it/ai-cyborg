@@ -244,6 +244,18 @@ describe('допуск (NFR-23001)', () => {
 });
 
 describe('владение ботом (FR-23003)', () => {
+  it('токен и привязка общие: в другом воркспейсе бота только включают', async (t) => {
+    const rig = await bound(t);
+    const other = rig.second(9);
+    other.start();
+    const { bot, owner, code, enabled } = other.view();
+    assert.deepEqual([bot, owner, code, enabled], [rig.service.view().bot, rig.service.view().owner, null, false]);
+    rig.service.close();
+    other.setEnabled(true);
+    await settle();
+    assert.equal(stateText(other.view().state), 'работает');
+  });
+
   it('держит включивший первым, второй называет воркспейс и берёт бота после его закрытия', async (t) => {
     const rig = await bound(t);
     const other = rig.second(9);

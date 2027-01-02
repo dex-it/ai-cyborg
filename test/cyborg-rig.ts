@@ -158,7 +158,7 @@ export function cyborgRig(t: TestContext): CyborgRig {
     tab: (id, extra = {}) => void tabs.set(id, { id, project: 'p', dirs: ['/repo/api'], cwd: '/repo/api', state: 'waiting', queued: 0, ...extra }),
     hook,
     boot: async (sid = 'sid-1') => {
-      service.setEnabled(true);
+      service.opened();
       await settle();
       hook('SessionStart', { session_id: sid });
       await settle();

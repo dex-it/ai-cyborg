@@ -7,7 +7,7 @@ import { withoutSuggestions } from '../suggestions.ts';
 import { CyborgActions, STATE_WORDS } from './actions.ts';
 import { CYBORG_ID, cyborgLaunch, END_TOOL, isOwnTool } from './launch.ts';
 import type { Asker, CyborgDeps, CyborgTopic, Origin, Turn } from './ports.ts';
-import { CyborgStore, isModel } from './store.ts';
+import { CyborgStore, DEFAULTS, isModel } from './store.ts';
 import { CYBORG_TOOLS } from './tools.ts';
 
 export const SELF_PAUSE_MS = 60_000;
@@ -121,7 +121,7 @@ export class CyborgService implements McpBackend {
     return {
       workspace: this.deps.workspace()?.name ?? null,
       enabled: this.enabled,
-      model: this.store?.state.model ?? 'sonnet',
+      model: this.store?.state.model ?? DEFAULTS.model,
       phase: this.phase,
       ...(this.detail ? { detail: this.detail } : {}),
       actions: this.store?.actions ?? [],
@@ -563,6 +563,8 @@ export class CyborgService implements McpBackend {
   /** События обычных вкладок: сюда доходят номер и состояние, текста нет. */
   tabEvent(channel: string, payload: unknown): void {
     if (!this.enabled || this.barred) return;
+    // Пока человек к ней не обращался, вкладки её не запускают: лимит общий.
+    if (this.phase === 'idle' && !this.store?.state.sid && !this.errands.size) return;
     const { id, closed } = payload as { id: number; closed?: boolean };
     if (channel === 'session:activity') {
       // Вкладка снова работает: прежнее событие устарело.

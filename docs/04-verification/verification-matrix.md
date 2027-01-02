@@ -309,7 +309,7 @@ date: 2026-10-26
 | FR-23010 | Общая тема показывает сессии и ведёт разговор с сессией Cyborg | 23-telegram-bot | автотест | `test/telegram-room.test.ts` |
 | FR-23011 | Запоздавшее сообщение и устаревшая кнопка сами не исполняются | 23-telegram-bot | автотест | `test/telegram-room.test.ts`, `test/telegram-asks.test.ts` |
 | FR-23012 | Человек переводит бота в нужный воркспейс из Telegram | 23-telegram-bot | автотест | `test/telegram-workspaces.test.ts`, `test/cyborg-service.test.ts` |
-| FR-24001 | Сессия Cyborg одна на экземпляр, включается в настройках, модель выбирается | 24-cyborg-session | автотест | `test/cyborg-service.test.ts`, `test/cyborg-launch.test.ts` |
+| FR-24001 | Сессия Cyborg одна на экземпляр, включена по умолчанию, модель выбирается | 24-cyborg-session | автотест | `test/cyborg-service.test.ts`, `test/cyborg-launch.test.ts` |
 | NFR-24001 | У сессии Cyborg есть только инструменты управления | 24-cyborg-session | автотест | `test/cyborg-launch.test.ts`, `test/cyborg-service.test.ts` |
 | FR-24002 | Сессия Cyborg видит проекты воркспейса и все вкладки | 24-cyborg-session | автотест | `test/cyborg-service.test.ts` |
 | NFR-24002 | Сессия Cyborg подчиняется только человеку, сама действует в пределах | 24-cyborg-session | автотест | `test/cyborg-service.test.ts` |
