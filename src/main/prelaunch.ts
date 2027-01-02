@@ -32,7 +32,7 @@ export class PrelaunchStore {
       data = null;
     }
     if (typeof data !== 'object' || data === null || Array.isArray(data) || Object.values(data).some((v) => typeof v !== 'string')) {
-      throw new Error(`Файл команд перед запуском Claude повреждён: ${this.file}. Сохраните команду в окне «Окружение» заново`);
+      throw new Error(`Файл команд перед запуском Claude повреждён: ${this.file}. Сохраните команду в «Настройки → Окружение» заново`);
     }
     return data as Record<string, string>;
   }
@@ -98,7 +98,7 @@ export function prelaunchDialog(command: string, place: PrelaunchPlace): { messa
   };
 }
 
-/** Команда выполняется только там, где её подтвердил человек: сохранением в окне «Окружение» либо ответом на вопрос. */
+/** Команда выполняется только там, где её подтвердил человек: сохранением в настройках либо ответом на вопрос. */
 export class PrelaunchGate {
   private readonly answers = new Map<string, 'run' | 'skip'>();
   private readonly asking = new Map<string, Promise<void>>();

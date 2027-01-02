@@ -219,7 +219,7 @@ export class Notices {
     return this.buttons.group().add(
       'Показать полностью',
       async ({ thread }) => {
-        if (this.settings().content === 'reason') return 'Содержимое ответов выключено в окне «Telegram»';
+        if (this.settings().content === 'reason') return 'Содержимое ответов выключено в «Настройки → Telegram»';
         await this.chat.full(thread, text, name, () => this.settings().content !== 'reason');
       },
       true,

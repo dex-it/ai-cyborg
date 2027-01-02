@@ -44,7 +44,7 @@ export interface RemoteDeps {
   gitAuth?: (urls: string[]) => Promise<GitCred[]>;
   /** Токен claude setup-token для входа агента. */
   claudeToken?: () => string | null;
-  /** Управляемое окружение (окно «Окружение»): уходит на хост с запуском и пробуждением; CLAUDE_CODE_OAUTH_TOKEN хост получает отсюда, только когда во «Входе Claude» токена нет. */
+  /** Управляемое окружение (раздел «Окружение» настроек): уходит на хост с запуском и пробуждением; CLAUDE_CODE_OAUTH_TOKEN хост получает отсюда, только когда во «Входе Claude» токена нет. */
   env?: EnvPort;
   /** Настройка Claude оператора для хоста: собирается на каждый запуск, на хост уходит при смене хэша. */
   mirror?: () => Promise<ClaudeMirror | null>;
@@ -542,7 +542,7 @@ export class RemoteSessions implements RemoteToolsPort {
     }
   }
 
-  /** Место на хосте и его сессии для окна «Хосты». */
+  /** Место на хосте и его сессии для раздела «Хосты» настроек. */
   async disk(project: Project, host: string): Promise<HostDisk> {
     if (!(project.hosts ?? []).includes(host)) throw new Error('Хост не из проекта');
     const link = this.link(host);

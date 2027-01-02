@@ -182,7 +182,7 @@ export class Room {
     const others = seats.filter((seat) => !seat.here);
     const hints = [
       silent ? `Открыты ещё и без бота: ${silent}` : '',
-      silent || !others.length ? 'Кнопка перехода появится, когда бот включён в окне нужного воркспейса: Воркспейс → Telegram…' : '',
+      silent || !others.length ? 'Кнопка перехода появится, когда бот включён в окне нужного воркспейса: Настройки → Telegram' : '',
     ].filter(Boolean);
     const plain = [seats.map((seat) => `${seat.here ? '●' : '○'} ${seat.name} - ${seatState(seat, tabs)}`).join('\n'), hints.join('\n')].filter(Boolean).join('\n\n');
     void this.chat.say(thread, { note: 'Воркспейсы', plain }, { rows: [...others.map((seat) => [this.seatKey(seat)]), ...this.cleanup(), this.menu('sessions')] });

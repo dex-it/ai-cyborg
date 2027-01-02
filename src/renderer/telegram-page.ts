@@ -16,9 +16,8 @@ export interface TelegramApi {
 
 const time = (at: number): string => new Date(at).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 
-/** Окно «Telegram»: токен уходит в главный процесс один раз и обратно не возвращается. */
-export class TelegramDialog {
-  private readonly dialog = byId<HTMLDialogElement>('telegram-dialog');
+/** Раздел «Telegram»: токен уходит в главный процесс один раз и обратно не возвращается. */
+export class TelegramPage {
   private readonly error = byId('telegram-error');
   private readonly token = byId<HTMLInputElement>('telegram-token');
   private readonly connect = byId<HTMLButtonElement>('telegram-connect');
@@ -28,6 +27,7 @@ export class TelegramDialog {
   private readonly speech = byId<HTMLButtonElement>('telegram-speech');
   private expiry: number | undefined;
   private busy = false;
+  private shown = false;
 
   constructor(private readonly api: TelegramApi) {
     this.connect.addEventListener('click', () => void this.submitToken());
@@ -55,23 +55,21 @@ export class TelegramDialog {
       const action = this.speech.dataset.action as SpeechAction;
       if (action !== 'remove' || confirm('Удалить распознавание голоса?\n\nГолосовые бот принимать перестанет, пока его не установить снова.')) void this.run(() => this.api.telegramSpeech(action));
     });
-    byId('telegram-close').addEventListener('click', () => this.dialog.close());
-    this.dialog.addEventListener('close', () => {
-      this.token.value = '';
-      clearTimeout(this.expiry);
-    });
   }
 
-  async open(): Promise<void> {
-    if (this.dialog.open) return;
-    this.fail('');
+  async show(): Promise<void> {
+    this.shown = true;
     await this.run(() => this.api.telegramView());
-    this.dialog.showModal();
-    (this.token.disabled ? byId('telegram-close') : this.token).focus();
+  }
+
+  hide(): void {
+    this.shown = false;
+    this.token.value = '';
+    clearTimeout(this.expiry);
   }
 
   update(view: TelegramView): void {
-    if (this.dialog.open && !this.busy) this.render(view);
+    if (this.shown && !this.busy) this.render(view);
   }
 
   private async submitToken(): Promise<void> {
@@ -123,7 +121,7 @@ export class TelegramDialog {
     byId('telegram-code-hint').textContent = code ? `Отправь этот код боту в личном чате. Действует до ${time(code.until)}, один раз.` : 'Кода нет: срок вышел либо попытки кончились.';
     byId('telegram-open-bot').dataset.bot = bot?.username ?? '';
     clearTimeout(this.expiry);
-    if (code) this.expiry = window.setTimeout(() => void this.api.telegramView().then((next) => this.update(next)), Math.max(0, code.until - Date.now()) + 500);
+    if (code && this.shown) this.expiry = window.setTimeout(() => void this.api.telegramView().then((next) => this.update(next)), Math.max(0, code.until - Date.now()) + 500);
 
     this.enabled.checked = view.enabled;
     this.content.value = view.settings.content;

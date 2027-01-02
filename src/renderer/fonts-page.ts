@@ -33,9 +33,8 @@ function group(label: string, families: string[]): HTMLElement {
   return node;
 }
 
-/** Окно «Шрифты»: выбор применяется и запоминается сразу. */
-export class FontsDialog {
-  private readonly dialog = byId<HTMLDialogElement>('fonts-dialog');
+/** Блок «Шрифты» раздела «Общие»: выбор применяется и запоминается сразу. */
+export class FontsPage {
   private readonly error = byId('fonts-error');
 
   constructor(private readonly apply: (area: FontArea, family: string) => void) {
@@ -48,11 +47,9 @@ export class FontsDialog {
     });
   }
 
-  async open(): Promise<void> {
-    if (this.dialog.open) return;
+  async show(): Promise<void> {
     this.error.hidden = true;
     this.render(groupFamilies([], () => false), false);
-    this.dialog.showModal();
     try {
       this.render(await installedFonts(), true);
     } catch {

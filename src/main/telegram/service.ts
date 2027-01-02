@@ -38,7 +38,7 @@ export interface ServiceDeps {
   pid?: number;
 }
 
-/** Бот этого экземпляра Cyborg: окно «Telegram», владение и запуск. */
+/** Бот этого экземпляра Cyborg: раздел «Telegram» настроек, владение и запуск. */
 export class TelegramService {
   private readonly config: TelegramConfigStore;
   private readonly store: TelegramDataStore;

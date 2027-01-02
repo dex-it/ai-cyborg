@@ -36,8 +36,8 @@ import { asMenuItem, bindList, rove } from './list-keys';
 import { bindTabDrag, bindTablist, markTab, selectTab } from './tabs';
 import { ExtensionsDialog, type ExtensionsTab } from './extensions-dialog';
 import { PassportUi } from './passport-dialog';
-import { EnvDialog } from './env-dialog';
-import { TelegramDialog } from './telegram-dialog';
+import { EnvPage } from './env-page';
+import { TelegramPage } from './telegram-page';
 import { staleTitle, type EnvView } from '../shared/env-vars';
 import type { CyborgTab } from '../shared/cyborg';
 import type { TelegramView } from '../shared/telegram';
@@ -59,7 +59,10 @@ import { formatBytes, type HostDisk } from '../shared/host-disk';
 import type { RemoteInfo } from '../main/remote/remote-sessions';
 import { DEFAULT_FONT_SIZE, loadFontSize, saveFontSize, stepFontSize, WheelStepper } from './font-size';
 import { bundledFontReady, FONT_AREAS, loadFamily, panelStack, terminalStack, type FontArea } from './fonts';
-import { FontsDialog } from './fonts-dialog';
+import { FontsPage } from './fonts-page';
+import { CyborgPage } from './cyborg-page';
+import { SettingsDialog } from './settings-dialog';
+import type { SettingsSection } from '../shared/settings';
 import { WaitNotifier } from './notify';
 import { hasCommandKey, isClipboardKey, isMac, shortcut, type ModifierState } from './platform';
 import { osc52Allowed, osc52Text } from './osc52';
@@ -1268,8 +1271,6 @@ api.on<{ id: number; buttons: CommandButton[] }>('session:suggest', ({ id, butto
   if (session) commandBars.suggest(session.command, buttons);
 });
 
-api.on<boolean>('notifications:toggle', (enabled) => notifier.setEnabled(enabled));
-
 api.on<{ id: number; reason: string }>('session:waiting', ({ id, reason }) => {
   const session = findSession(id);
   session?.stripTab.classList.remove('busy');
@@ -1911,8 +1912,11 @@ async function startRemote(owner: Project, host: string, repo: string): Promise<
     await createSessionView(owner, info.dirs[0], undefined, undefined, info);
   } catch (error) {
     const text = `Удалённая сессия на ${host}: ${ipcErrorText(error)}`;
-    if (!text.includes('Хосты…')) alert(text);
-    else if (confirm(`${text}\n\nОткрыть окно «Хосты»?`)) void openHosts('login', owner);
+    if (!text.includes('Настройки → Хосты')) alert(text);
+    else if (confirm(`${text}\n\nОткрыть настройки хостов?`)) {
+      openHosts(owner);
+      claudeTokenValue.focus();
+    }
   } finally {
     markRemoteStart(-1);
   }
@@ -1924,23 +1928,14 @@ startMenuButton.addEventListener('click', (event) => {
   else closeRepoMenu(true);
 });
 
-// ---------- хосты: место и вход Claude ----------
+// ---------- настройки: хосты ----------
 
-const hostsDialog = byId<HTMLDialogElement>('hosts-dialog');
 const claudeTokenValue = byId<HTMLInputElement>('claude-token-value');
 const claudeTokenStatus = byId('claude-token-status');
 const claudeTokenError = byId('claude-token-error');
 const claudeTokenClear = byId<HTMLButtonElement>('claude-token-clear');
-type HostsTab = 'disk' | 'login';
-
-function showHostsTab(tab: HostsTab): void {
-  for (const t of ['disk', 'login'] as const) {
-    const tabButton = byId(`hosts-tab-${t}`);
-    tabButton.classList.toggle('active', t === tab);
-    tabButton.setAttribute('aria-selected', String(t === tab));
-    byId(`hosts-${t}`).hidden = t !== tab;
-  }
-}
+/** Проект, хост и предупреждение, с которыми открывают раздел не из списка: действуют один показ. */
+let hostsRequest: { owner: Project; host?: string; warning?: string } | null = null;
 
 function showClaudeTokenStatus(status: ClaudeTokenStatus): void {
   claudeTokenStatus.textContent = !status.set
@@ -1956,12 +1951,11 @@ function showClaudeTokenError(text: string): void {
   claudeTokenError.hidden = !text;
 }
 
-/** Окно «Хосты»: без вкладки - «Место», если у проекта есть хосты, иначе «Вход Claude». */
-async function openHosts(tab?: HostsTab, owner: Project | null = project, host?: string, warning = ''): Promise<void> {
-  if (hostsDialog.open) return;
-  claudeTokenValue.value = '';
+function showHosts(): void {
+  const { owner, host, warning } = hostsRequest ?? { owner: project };
+  hostsRequest = null;
   showClaudeTokenError('');
-  showClaudeTokenStatus(await api.claudeTokenStatus());
+  void api.claudeTokenStatus().then(showClaudeTokenStatus, (error) => showClaudeTokenError(ipcErrorText(error)));
   const hasHosts = !!owner?.hosts?.length;
   byId('host-disk-none').hidden = hasHosts;
   byId('host-disk-content').hidden = !hasHosts;
@@ -1972,17 +1966,28 @@ async function openHosts(tab?: HostsTab, owner: Project | null = project, host?:
     hostDiskHost.replaceChildren(...owner.hosts.map((h) => new Option(h, h)));
     if (host) hostDiskHost.value = host;
   }
-  hostDiskWarning.textContent = warning;
-  hostDiskWarning.hidden = !warning;
-  showHostsTab(tab ?? (hasHosts ? 'disk' : 'login'));
-  hostsDialog.showModal();
-  byId(`hosts-tab-${tab ?? (hasHosts ? 'disk' : 'login')}`).focus();
+  showHostWarning(warning);
   if (hasHosts) void loadHostDisk();
 }
 
-byId('hosts-tab-disk').addEventListener('click', () => showHostsTab('disk'));
-byId('hosts-tab-login').addEventListener('click', () => showHostsTab('login'));
-byId('hosts-close').addEventListener('click', () => hostsDialog.close());
+function hideHosts(): void {
+  claudeTokenValue.value = '';
+  hostDiskOwner = null;
+}
+
+function showHostWarning(warning = ''): void {
+  hostDiskWarning.textContent = warning;
+  hostDiskWarning.hidden = !warning;
+  if (warning) byId('hosts-disk').scrollIntoView();
+}
+
+/** Раздел уже открыт - введённый токен и отметки остаются, добавляется только предупреждение. */
+function openHosts(owner: Project, host?: string, warning?: string): void {
+  if (settings.section === 'hosts') return showHostWarning(warning);
+  hostsRequest = { owner, host, warning };
+  settings.open('hosts');
+}
+
 byId('claude-token-save').addEventListener('click', async () => {
   try {
     const status = await api.setClaudeToken(claudeTokenValue.value);
@@ -2001,15 +2006,35 @@ claudeTokenClear.addEventListener('click', async () => {
     showClaudeTokenError(ipcErrorText(error));
   }
 });
-api.on<void>('menu:hosts', () => void openHosts());
 
-// ---------- окружение ----------
+// ---------- настройки: окно ----------
 
-const envDialog = new EnvDialog(api, () => project);
-api.on<EnvView>('env:changed', (view) => envDialog.update(view));
-api.on<void>('menu:env', () => void envDialog.open());
+const envPage = new EnvPage(api, () => project);
+const telegramPage = new TelegramPage(api);
+const cyborgPage = new CyborgPage(api);
+const fontsPage = new FontsPage(applyFont);
+const notificationsEnabled = byId<HTMLInputElement>('notifications-enabled');
+notificationsEnabled.addEventListener('change', () => notifier.setEnabled(notificationsEnabled.checked));
+const settings = new SettingsDialog({
+  general: {
+    show: () => {
+      notificationsEnabled.checked = notifier.on;
+      void fontsPage.show();
+    },
+    hide: () => undefined,
+  },
+  env: envPage,
+  cyborg: cyborgPage,
+  telegram: telegramPage,
+  hosts: { show: showHosts, hide: hideHosts },
+});
+api.on<SettingsSection | null>('menu:settings', (section) => settings.open(section ?? undefined));
+api.on<EnvView>('env:changed', (view) => envPage.update(view));
+api.on<TelegramView>('telegram:changed', (view) => telegramPage.update(view));
+
 const cyborgTab = byId<HTMLButtonElement>('cyborg-tab');
 function showCyborgTab(tab: CyborgTab | null): void {
+  cyborgPage.update(tab);
   cyborgTab.hidden = !tab;
   if (!tab) return;
   cyborgTab.dataset.level = tab.level;
@@ -2022,9 +2047,6 @@ function showCyborgTab(tab: CyborgTab | null): void {
 cyborgTab.addEventListener('click', () => api.openCyborg());
 api.on<CyborgTab | null>('cyborg-tab:changed', showCyborgTab);
 void api.cyborgTab().then(showCyborgTab);
-const telegramDialog = new TelegramDialog(api);
-api.on<TelegramView>('telegram:changed', (view) => telegramDialog.update(view));
-api.on<void>('menu:telegram', () => void telegramDialog.open());
 
 /** Вкладка сессии, запущенной с прежним окружением, помечена и предлагает перезапуск: разговор продолжается с новым. */
 async function restartSession(s: Session): Promise<void> {
@@ -2150,14 +2172,15 @@ hostDiskRefresh.addEventListener('click', () => void loadHostDisk());
 hostDiskPurge.addEventListener('click', async () => {
   const owner = hostDiskOwner;
   if (!owner || !hostDisk) return;
+  const { host } = hostDisk;
   const plan = purgePlan(hostDisk, hostDiskChecked);
   if (!plan.sids.length) return;
-  if (!confirm(`Удалить отмеченные сессии (${plan.sids.length}) на ${hostDisk.host} вместе с клонами? Разговор спящей сессии тоже пропадёт.`)) return;
+  if (!confirm(`Удалить отмеченные сессии (${plan.sids.length}) на ${host} вместе с клонами? Разговор спящей сессии тоже пропадёт.`)) return;
   const force = plan.dirty.length > 0 && confirm(`В этих клонах есть незапушенная работа:\n\n${plan.dirty.join('\n')}\n\nУдалить и их? «Отмена» - оставить их на хосте.`);
   hostDiskPurge.disabled = true;
   try {
     const results = [];
-    for (const call of purgeCalls(plan, force)) results.push(...(await api.remotePurge(owner.id, hostDisk.host, call.sids, call.force)));
+    for (const call of purgeCalls(plan, force)) results.push(...(await api.remotePurge(owner.id, host, call.sids, call.force)));
     const report = purgeReport(results);
     await loadHostDisk();
     showHostDiskError(report);
@@ -2168,7 +2191,7 @@ hostDiskPurge.addEventListener('click', async () => {
 });
 api.on<{ host: string; free: number; total: number }>('remote:disk-low', ({ host, free }) => {
   const owner = project?.hosts?.includes(host) ? project : (state.projects.find((p) => p.hosts?.includes(host)) ?? null);
-  if (owner?.hosts?.length) void openHosts('disk', owner, host, `На ${host} мало места: свободно ${formatBytes(free)}. Удалите ненужные сессии.`);
+  if (owner?.hosts?.length) openHosts(owner, host, `На ${host} мало места: свободно ${formatBytes(free)}. Удалите ненужные сессии.`);
 });
 
 // Сессии, пережившие выход Cyborg, возвращаются вкладками: хосты проекта опрашиваются при открытии воркспейса.
@@ -2254,8 +2277,6 @@ function applyFont(area: FontArea, family: string): void {
   if (active) fitSession(active);
 }
 for (const area of FONT_AREAS) applyFont(area, loadFamily(area));
-const fontsDialog = new FontsDialog(applyFont);
-api.on<void>('menu:fonts', () => void fontsDialog.open());
 
 // В capture до xterm: иначе колесо с клавишей команд прокрутит историю терминала.
 const wheelSteps = new WheelStepper();

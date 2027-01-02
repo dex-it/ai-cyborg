@@ -70,7 +70,7 @@ export class Speech {
   problem(): string | null {
     const { state } = this.view();
     if (state === 'ready') return null;
-    return state === 'loading' ? 'распознавание голоса ещё скачивается' : 'распознавание голоса не установлено: в Cyborg Воркспейс → Telegram…, «Голосовые сообщения»';
+    return state === 'loading' ? 'распознавание голоса ещё скачивается' : 'распознавание голоса не установлено: в Cyborg Настройки → Telegram, «Голосовые сообщения»';
   }
 
   async install(): Promise<void> {
