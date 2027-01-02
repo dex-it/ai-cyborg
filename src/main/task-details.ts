@@ -45,20 +45,25 @@ export class TaskDetailsService {
     return this.fetch(stored);
   }
 
-  private async fetch(stored: TaskRef): Promise<TaskDetailsResult> {
-    try {
-      const res =
-        stored.kind === 'github'
-          ? await this.run('gh', ['api', '--hostname', 'github.com', '--jq', '{body}', `repos/${stored.path}/issues/${stored.number}`])
-          : await this.run('glab', ['api', '--hostname', stored.host, `projects/${enc(stored.path)}/issues/${stored.number}`]);
-      const out = interpret(stored.kind, res, null);
-      if (!('values' in out)) return { error: out.error ?? 'трекер не ответил' };
-      const value = out.values[0] as Record<string, unknown> | undefined;
-      const text = stored.kind === 'github' ? value?.body : value?.description;
-      return { description: typeof text === 'string' ? text : '' };
-    } catch (error) {
-      return { error: firstLine((error as Error).message) };
-    }
+  private fetch(stored: TaskRef): Promise<TaskDetailsResult> {
+    return fetchDescription(this.run, stored, 'task');
+  }
+}
+
+/** Описание задачи или MR; ссылку вызывающий берёт только из списка, который сам получил. */
+export async function fetchDescription(run: CliRunner, ref: TaskRef, what: 'task' | 'mr'): Promise<TaskDetailsResult> {
+  try {
+    const res =
+      ref.kind === 'github'
+        ? await run('gh', ['api', '--hostname', 'github.com', '--jq', '{body}', `repos/${ref.path}/${what === 'mr' ? 'pulls' : 'issues'}/${ref.number}`])
+        : await run('glab', ['api', '--hostname', ref.host, `projects/${enc(ref.path)}/${what === 'mr' ? 'merge_requests' : 'issues'}/${ref.number}`]);
+    const out = interpret(ref.kind, res, null);
+    if (!('values' in out)) return { error: out.error ?? 'трекер не ответил' };
+    const value = out.values[0] as Record<string, unknown> | undefined;
+    const text = ref.kind === 'github' ? value?.body : value?.description;
+    return { description: typeof text === 'string' ? text : '' };
+  } catch (error) {
+    return { error: firstLine((error as Error).message) };
   }
 }
 

@@ -739,7 +739,7 @@ describe('сессия Cyborg: действия', () => {
     assert.match(await rig.call('open_tab', OPEN), /Ждёт подтверждения/);
     const root = rig.deps.root;
     const state = JSON.parse(fs.readFileSync(path.join(root, fs.readdirSync(root).find((f) => /^[0-9a-f]{12}$/.test(f))!, 'state.json'), 'utf8'));
-    assert.deepEqual(state.since, { streak: 6, remote: true, closed: false });
+    assert.deepEqual(state.since, { streak: 6, remote: true, foreign: false, closed: false });
     rig.type('открывай');
     await rig.call('open_tab', OPEN);
     assert.equal(rig.done.length, 1);
@@ -749,7 +749,7 @@ describe('сессия Cyborg: действия', () => {
     const rig = cyborgRig(t);
     const store = new CyborgStore(rig.deps.root, '/w/other.cyws');
     fs.writeFileSync(path.join(store.dir, 'state.json'), JSON.stringify({ enabled: true, model: 'opus', sid: 's1' }));
-    assert.deepEqual(new CyborgStore(rig.deps.root, '/w/other.cyws').state.since, { streak: 0, remote: true, closed: true });
+    assert.deepEqual(new CyborgStore(rig.deps.root, '/w/other.cyws').state.since, { streak: 0, remote: true, foreign: true, closed: true });
   });
 
   it('каталог и запрос удалённой вкладки - тоже её текст', async (t) => {

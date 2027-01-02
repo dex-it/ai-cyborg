@@ -921,7 +921,7 @@ type TrackerStart = { task: Task; button?: string } | { mr: Mr; intent: MrIntent
 /** handoff - задача, переданная другой сессией через MCP Cyborg: её текст держит главный процесс. */
 type StartFrom =
   | TrackerStart
-  | { handoff: string; parent?: Session }
+  | { handoff: string; parent?: Session; task?: Task; mr?: Mr; jira?: JiraIssue }
   | { passport: { kind: 'probe' } | { kind: 'fix'; capability: string } }
   | { action: { label: string; row: RowRef } };
 
@@ -999,7 +999,7 @@ async function createSessionView(owner: Project, repo: string, start?: StartFrom
   termPane.append(host);
   if (paste) bindRemotePaste(term, host, paste);
   innerPanes.append(termPane);
-  if (start && 'task' in start) container.append(taskHeader(start.task, () => requestAnimationFrame(() => fitSession(session))));
+  if (start && 'task' in start && start.task) container.append(taskHeader(start.task, () => requestAnimationFrame(() => fitSession(session))));
   container.append(innerTabs, innerPanes);
   sessionsEl.append(container);
   term.open(host);
@@ -1274,7 +1274,7 @@ api.on<{ id: number; reason: string }>('session:waiting', ({ id, reason }) => {
   if (session) notifier.waiting(id, `${sessionTitle(session)} · ${session.project.name}`, reason, session === active && document.hasFocus());
 });
 
-api.on<{ hid: string; from?: number; project?: string; repo: string; host?: string }>('session:handoff', ({ hid, from, project: projectId, repo, host }) => {
+api.on<{ hid: string; from?: number; project?: string; repo: string; host?: string; start?: { mr: Mr } | { task: Task } | { jira: JiraIssue } }>('session:handoff', ({ hid, from, project: projectId, repo, host, start }) => {
   const caller = from === undefined ? undefined : findSession(from);
   // Проект ищется по передавшей сессии: её вкладка уже в своём проекте, а главный процесс проектов сессий не знает.
   if (from !== undefined && !caller) return api.handoffFailed(hid, 'вкладка передавшей сессии не найдена');
@@ -1289,7 +1289,7 @@ api.on<{ hid: string; from?: number; project?: string; repo: string; host?: stri
       .catch(() => undefined);
     return;
   }
-  createSessionView(owner, repo, { handoff: hid, parent: caller }).catch((error) => api.handoffFailed(hid, ipcErrorText(error)));
+  createSessionView(owner, repo, { handoff: hid, parent: caller, ...start }).catch((error) => api.handoffFailed(hid, ipcErrorText(error)));
 });
 
 api.on<{ id: number }>('session:close', ({ id }) => {

@@ -1232,14 +1232,23 @@ async function telegram() {
   const token = '123456789:SMOKEsmokeSMOKEsmokeSMOKEsmokeSMOKE';
   const data = join(base, 'userdata-telegram');
   mkdirSync(data);
-  writeFileSync(join(data, 'projects.json'), JSON.stringify({ projects: [{ id: 't1', name: 'Tele', description: '', repos: [repo], trackers: { github: false, gitlab: false } }], lastProjectId: 't1' }));
+  const tracked = join(base, 'repo-tracked');
+  mkdirSync(tracked);
+  git(tracked, 'init', '-q', '-b', 'main');
+  git(tracked, 'commit', '-q', '--allow-empty', '-m', 'init');
+  git(tracked, 'remote', 'add', 'origin', 'https://github.com/acme/demo.git');
+  const projects = [
+    { id: 't1', name: 'Tele', description: '', repos: [repo], trackers: { github: false, gitlab: false } },
+    { id: 't2', name: 'Code', description: '', repos: [tracked], trackers: { github: true, gitlab: false } },
+  ];
+  writeFileSync(join(data, 'projects.json'), JSON.stringify({ projects, lastProjectId: 't1' }));
   // Распознавание «установлено»: файлы нужного размера, движок отвечает готовым текстом и падает, если Opus не стал звуком.
   const speech = join(data, 'speech');
   mkdirSync(speech);
   writeFileSync(join(speech, 'tinyasr-1aeee83.wasm'), fakeEngine({ words: [{ text: 'голос' }, { text: 'из' }, { text: 'телефона' }], size: 1_082_719, samples: 15_000 }));
   writeFileSync(join(speech, 'en-ru-uk-92e3cd2.tzf.gz'), fakeGzip(33_400_935));
   writeFileSync(join(speech, 'silero-vad-92e3cd2.onnx.gz'), fakeGzip(1_936_861));
-  const started = await launch(data);
+  const started = await launch(data, [], root, { FAKE_GH: 'data', FAKE_GH_ITEMS: '2' });
   extraApps.push(started.proc);
   const mainEv = (await cdp(started.inspect)).ev;
   const page = await waitFor('страница окна', async () => (await started.pages())[0]);
@@ -1355,6 +1364,13 @@ async function telegram() {
   await waitFor('журнал в окне', async () => /Закрыта вкладка/.test(await text0(own.ev, '#cyborg-actions')));
   await waitFor('карточка снята', () => own.ev('document.querySelectorAll(".cyborg-card").length === 0'));
   log('Сессия Cyborg: отвечает в общей теме, открывает вкладку, закрывает по карточке');
+
+  await call('list_mrs', { project: 'Code' });
+  await waitFor('названный проект запомнен', async () => /проект Code/.test(await text0(own.ev, '#cyborg-state')));
+  await call('take_to_work', { items: ['github:github.com/acme/demo!2'], reason: 'просьба' });
+  await waitFor('MR взят в работу', () => told(/Открыта вкладка CC\d+ в Code · repo-tracked: MR demo!2, ревью/));
+  await waitFor('вкладка названа по MR', () => ev('[...document.querySelectorAll("#session-list > .session")].some((s) => /MR 2/.test(s.title))'));
+  log('Сессия Cyborg: запоминает проект, MR из списка открывает вкладкой на ревью');
 
   const ownPage = async () => (await started.pages()).find((p) => /cyborg\.html$/.test(p.url));
   await own.ev('window.cyborgWindow.write("слово из окна\\r"); 1');
