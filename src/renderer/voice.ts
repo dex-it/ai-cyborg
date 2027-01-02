@@ -30,6 +30,7 @@ export async function hear({ names, words }: { names: string; words: string }): 
   if (seconds !== null && seconds > VOICE_MAX_S + 5) return { problem: 'запись длиннее 5 минут' };
   const sound = seconds === null ? null : await new OfflineAudioContext(1, 1, RATE).decodeAudioData(audio).catch(() => null);
   if (!sound) return { problem: 'запись не читается' };
+  if (sound.duration > VOICE_MAX_S + 5) return { problem: 'запись длиннее 5 минут' };
   const files = await Promise.all([load('engine').then(bytes), unpacked('model'), unpacked('silence')]).catch(() => null);
   if (!files) return { problem: 'файлы распознавания испорчены: удали его и установи заново в окне «Telegram…»' };
   const [engine, model, silence] = files;

@@ -8,7 +8,7 @@ import { describe, it, type TestContext } from 'node:test';
 import { fakeEngine } from '../scripts/lib/fake-engine.mjs';
 import { ENGINE, MODEL, SILENCE, type Asset } from '../src/main/speech/catalog';
 import { Speech, type SpeechDeps, type VoiceJob } from '../src/main/speech/speech';
-import { opusSeconds } from '../src/renderer/opus';
+import { oggCrc, opusSeconds } from '../src/renderer/opus';
 import { recognize } from '../src/renderer/voice-engine';
 import { speechText } from '../src/shared/telegram';
 import { until } from './helpers';
@@ -213,9 +213,11 @@ describe('движок в окне распознавания (FR-25001)', () =>
 describe('длина записи до разбора (FR-25004)', () => {
   const text = (value: string): number[] => [...Buffer.from(value)];
   const HEAD = [...text('OpusHead'), 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-  const page = (packets: number[][], { first = false, serial = 7 } = {}): number[] => {
+  const page = (packets: number[][], { first = false, serial = 7, flags = 0 } = {}): number[] => {
     const lacing = packets.flatMap((p) => [...Array<number>(Math.floor(p.length / 255)).fill(255), p.length % 255]);
-    return [...text('OggS'), 0, first ? 2 : 0, ...Array<number>(8).fill(0), serial, 0, 0, 0, ...Array<number>(8).fill(0), lacing.length, ...lacing, ...packets.flat()];
+    const made = Buffer.from([...text('OggS'), 0, first ? 2 : flags, ...Array<number>(8).fill(0), serial, 0, 0, 0, ...Array<number>(8).fill(0), lacing.length, ...lacing, ...packets.flat()]);
+    made.writeUInt32LE(oggCrc(made), 22);
+    return [...made];
   };
   const record = (...pages: number[][]): Uint8Array => Uint8Array.from([...page([HEAD], { first: true }), ...page([text('OpusTags')]), ...pages.flat()]);
 
@@ -233,6 +235,14 @@ describe('длина записи до разбора (FR-25004)', () => {
     assert.equal(seconds(16 << 3), 0.0025);
     assert.equal(seconds((31 << 3) | 3, 6), 0.12);
     assert.equal(seconds(...[1 << 3, ...Array<number>(600).fill(0)]), 0.02);
+  });
+
+  it('страницы, спрятанные в странице с неверной суммой, не проходят мимо подсчёта', () => {
+    const hiding = page([page(Array<number[]>(200).fill([3 << 3]))]);
+    assert.equal(opusSeconds(record(hiding)), 0.78);
+    hiding[22] ^= 1;
+    assert.equal(opusSeconds(record(hiding)), null);
+    assert.equal(opusSeconds(record(page([[8]], { flags: 1 }))), null);
   });
 
   it('другой формат, вторая дорожка, многоканальная и обрезанная - не читаются', () => {
