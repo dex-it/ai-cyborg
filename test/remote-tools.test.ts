@@ -35,36 +35,10 @@ describe('набор инструментов по виду сессии', () =>
 });
 
 describe('инструменты кнопок', () => {
-  const buttonNames = ['list_buttons', 'add_button', 'update_button', 'disable_button'];
-
-  const withPort: [kind: 'local' | 'remote', name: string, tools: string[]][] = [
-    ['local', 'с портом локальная получает прежние инструменты и четыре инструмента кнопок', ['open_session', 'list_sessions', 'send_to_session', 'set_task', 'close_session']],
-    ['remote', 'с портом удалённая получает list_sessions, send_to_session, report_done и кнопки', ['list_sessions', 'send_to_session', 'set_task', 'report_done']],
-  ];
-  for (const [kind, name, tools] of withPort) it(name, () => assert.deepEqual(names(sessionTools(DIRS, { kind, hosts: [], buttons: true })), [...tools, ...buttonNames]));
-
-  it('без порта перечни прежние', () => {
-    assert.ok(!names(sessionTools(DIRS, { kind: 'local', hosts: [] })).some((n) => buttonNames.includes(n)));
-  });
-
-  it('вызов маршрутизируется в порт, ошибка порта - ошибка инструмента', async () => {
-    const calls: string[] = [];
-    const port = {
-      list: () => 'L',
-      add: (caller: number, args: unknown) => (calls.push(`add ${caller} ${JSON.stringify(args)}`), 'A'),
-      update: () => 'U',
-      disable: () => {
-        throw new Error('отказ');
-      },
-    };
+  it('вызов рабочей сессией, знающей имя инструмента, - отказ', async () => {
     const sessions = { dirsOf: () => DIRS, peers: () => [], say: async () => 'sent' as const };
-    const backend = createSessionTools(sessions as never, { request: async () => 1 }, () => undefined, 0, undefined, port);
-    assert.equal(await backend.call(7, 'list_buttons', {}), 'L');
-    assert.equal(await backend.call(7, 'add_button', { label: 'x' }), 'A');
-    assert.deepEqual(calls, ['add 7 {"label":"x"}']);
-    await assert.rejects(backend.call(7, 'disable_button', {}), /отказ/);
-    const without = createSessionTools(sessions as never, { request: async () => 1 }, () => undefined);
-    await assert.rejects(without.call(7, 'add_button', {}), /недоступен/);
+    const backend = createSessionTools(sessions as never, { request: async () => 1 }, () => undefined);
+    for (const name of ['list_buttons', 'add_button', 'update_button', 'disable_button']) await assert.rejects(backend.call(7, name, { label: 'x', text: 'y' }), /недоступен/);
   });
 });
 

@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { staticReason, type ValuePorts } from '../src/main/action-values';
+import { CYBORG_TOOLS } from '../src/main/cyborg-session/tools';
 import { sessionTools } from '../src/main/session-tools';
 import { parseSuggestions } from '../src/main/suggestions';
 import { validateButtonCall } from '../src/shared/buttons';
 import type { ActionRecord } from '../src/shared/actions';
 
 type Schema = { properties: Record<string, { enum?: unknown[]; description?: string; items?: { enum?: unknown[] } }> };
-const tools = sessionTools(['/repo'], { kind: 'local', hosts: [], buttons: true });
-const tool = (name: string) => tools.find((t) => t.name === name) as { name: string; description: string; inputSchema: Schema };
+const tools = CYBORG_TOOLS.filter((t) => /button/.test(t.name));
+const tool = (name: string) => tools.find((t) => t.name === name) as unknown as { name: string; description: string; inputSchema: Schema };
 
 describe('инструменты действий: схемы и описания', () => {
   it('ST-22007 AC-6: инструмента запуска нет; описания объясняют виды, места, подстановки, применимость и маску', () => {
-    assert.deepEqual(tools.filter((t) => /button/.test(t.name)).map((t) => t.name), ['list_buttons', 'add_button', 'update_button', 'disable_button']);
+    assert.deepEqual(tools.map((t) => t.name), ['list_buttons', 'add_button', 'update_button', 'disable_button']);
     assert.ok(!tools.some((t) => /run|exec|launch/.test(t.name)));
     for (const name of ['add_button', 'update_button']) {
       const { description, inputSchema } = tool(name);
@@ -33,9 +34,11 @@ describe('инструменты действий: схемы и описани�
     }
   });
 
-  it('ST-22007 AC-8: удалённой сессии отдаются те же инструменты кнопок', () => {
-    const remote = sessionTools(['/repo'], { kind: 'remote', hosts: [], buttons: true }).map((t) => t.name);
-    for (const name of ['list_buttons', 'add_button', 'update_button', 'disable_button']) assert.ok(remote.includes(name), name);
+  it('ST-22007 AC-8: рабочей сессии, локальной и удалённой, инструменты кнопок не отдаются', () => {
+    for (const kind of ['local', 'remote'] as const) {
+      const names = sessionTools(['/repo'], { kind, hosts: ['h'], child: true, passport: true, passportFix: true }).map((t) => t.name);
+      assert.deepEqual(names.filter((n) => /button/.test(n)), [], kind);
+    }
   });
 });
 

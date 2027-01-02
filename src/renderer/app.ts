@@ -2335,8 +2335,8 @@ const buttonsDialog = initButtonsDialog({
   },
 });
 api.on<void>('menu:buttons', () => void buttonsDialog.open());
-api.onButtonsChanged((caller, notice) => {
-  void Promise.all([reloadCommands(), reloadLaunchButtons()]).then(() => commandBars.announce(caller, notice));
+api.onButtonsChanged((notice) => {
+  void Promise.all([reloadCommands(), reloadLaunchButtons()]).then(() => commandBars.announce(active?.id ?? null, notice));
   void buttonsDialog.refresh();
 });
 const claudeMdEditor = initClaudeMdEditor();

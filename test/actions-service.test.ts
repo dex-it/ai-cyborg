@@ -24,7 +24,7 @@ function rig(opts: { approvalsFile?: (userData: string) => string } = {}) {
     prompts: { read: () => ({ raw: prompts }), savePrompts: (p) => { prompts = p; } },
     workspace: () => ({ open: true, name: 'WS', load: () => projects.loadCommands(), save: (c) => projects.saveCommands(c) }),
     mac: false,
-    announce: (_caller, notice) => notices.push(notice),
+    announce: (notice) => notices.push(notice),
     actions: store,
     approvals,
   });
@@ -136,11 +136,11 @@ describe('писатель слоёв: «Сохранить» одобряет �
 describe('писатель слоёв: инструменты сессии над действиями', () => {
   it('ST-22007 AC-1: add_button tree + console принят, уведомление с отменой, list_buttons - «одобрена: нет», ответ называет неодобренность; отмена снимает запись', () => {
     const r = rig();
-    const reply = r.service.add(3, { place: 'tree', label: 'Линт', kind: 'console', mode: 'terminal', text: 'eslint {path}', applies: 'file', mask: '*.ts' });
+    const reply = r.service.add({ place: 'tree', label: 'Линт', kind: 'console', mode: 'terminal', text: 'eslint {path}', applies: 'file', mask: '*.ts' });
     assert.match(reply, /Пункт дерева «Линт» добавлен в этом проекте/);
     assert.match(reply, /команда не одобрена до согласия при первом запуске либо до сохранения слоя в окне «Кнопки»/);
     assert.deepEqual([r.notices[0].verb, r.notices[0].place, r.notices[0].label, typeof r.notices[0].undo], ['added', 'tree', 'Линт', 'number']);
-    const listed = JSON.parse(r.service.list(3)).tree.find((x: { label: string }) => x.label === 'Линт');
+    const listed = JSON.parse(r.service.list()).tree.find((x: { label: string }) => x.label === 'Линт');
     assert.deepEqual([listed.kind, listed.mode, listed.applies, listed.mask, listed.одобрена], ['console', 'terminal', 'file', '*.ts', 'нет']);
     assert.equal(r.approvals.has('eslint {path}'), false);
     assert.deepEqual(r.service.undo(r.notices[0].undo), {});
@@ -149,29 +149,29 @@ describe('писатель слоёв: инструменты сессии на�
 
   it('ST-22007 AC-3: сочетание и жест, названные человеком, записываются как даны', () => {
     const r = rig();
-    r.service.add(1, { place: 'tree', label: 'Объясни', text: 'объясни {rel}', hotkey: 'Alt+E', gesture: 'alt+left' });
+    r.service.add({ place: 'tree', label: 'Объясни', text: 'объясни {rel}', hotkey: 'Alt+E', gesture: 'alt+left' });
     const rec = r.record('tree', 'Объясни');
     assert.deepEqual([rec?.hotkey, rec?.gesture, rec?.kind], ['Alt+E', 'alt+left', 'agent']);
   });
 
   it('ST-22007 AC-4 цель п.6.6: текст агенту «!rm» - отказ; консольная «!rm» принята и не одобрена; «/review {rel}» в дереве записан без Enter', () => {
     const r = rig();
-    assert.throws(() => r.service.add(1, { place: 'tree', label: 'Удали', text: '!rm {path}' }), /«!»/);
+    assert.throws(() => r.service.add({ place: 'tree', label: 'Удали', text: '!rm {path}' }), /«!»/);
     assert.equal(r.record('tree', 'Удали'), undefined);
-    assert.match(r.service.add(1, { place: 'tree', label: 'Удали', kind: 'console', mode: 'background', text: '!rm {path}' }), /не одобрена/);
+    assert.match(r.service.add({ place: 'tree', label: 'Удали', kind: 'console', mode: 'background', text: '!rm {path}' }), /не одобрена/);
     assert.equal(r.record('tree', 'Удали')?.text, '!rm {path}');
-    r.service.add(1, { place: 'tree', label: 'Ревью', text: '/review {rel}', submit: true });
+    r.service.add({ place: 'tree', label: 'Ревью', text: '/review {rel}', submit: true });
     assert.equal(r.record('tree', 'Ревью')?.submit, false);
   });
 
   it('ST-22007 AC-5: вид builtin - отказ; новый текст одобренной команды не одобрен; смена одного mode одобрение сохраняет', () => {
     const r = rig();
-    assert.throws(() => r.service.add(1, { place: 'tree', label: 'Х', kind: 'builtin', text: 'x' }), /kind/);
-    r.service.add(1, { ...TESTS });
+    assert.throws(() => r.service.add({ place: 'tree', label: 'Х', kind: 'builtin', text: 'x' }), /kind/);
+    r.service.add({ ...TESTS });
     r.approvals.approve(['npm test']);
-    assert.match(r.service.update(1, { place: 'bar', label: 'Тесты', mode: 'terminal' }), /команда одобрена/);
+    assert.match(r.service.update({ place: 'bar', label: 'Тесты', mode: 'terminal' }), /команда одобрена/);
     assert.deepEqual([r.record('bar', 'Тесты')?.mode, r.record('bar', 'Тесты')?.kind], ['terminal', 'console']);
-    assert.match(r.service.update(1, { place: 'bar', label: 'Тесты', text: 'npm test -- --watch' }), /не одобрена/);
+    assert.match(r.service.update({ place: 'bar', label: 'Тесты', text: 'npm test -- --watch' }), /не одобрена/);
     const rec = r.record('bar', 'Тесты');
     assert.deepEqual([rec?.kind, rec?.mode, rec?.text], ['console', 'terminal', 'npm test -- --watch']);
     assert.equal(r.approvals.has('npm test -- --watch'), false);
@@ -181,7 +181,7 @@ describe('писатель слоёв: инструменты сессии на�
     const r = rig();
     r.writeOwn('workspace', [TESTS, LINT]);
     r.approvals.approve(['npm test']);
-    const list = JSON.parse(r.service.list(1));
+    const list = JSON.parse(r.service.list());
     assert.ok(list.tree.filter((x: { kind: string }) => x.kind === 'builtin').length >= 5);
     assert.equal(list.bar.find((x: { label: string }) => x.label === 'Тесты').одобрена, 'да');
     assert.equal(list.tree.find((x: { label: string }) => x.label === 'Линт').одобрена, 'нет');
@@ -190,27 +190,27 @@ describe('писатель слоёв: инструменты сессии на�
 
   it('ST-22007 AC-8: удалённая сессия пишет консольную запись тем же портом (без признака места вызова)', () => {
     const r = rig();
-    r.service.add(42, { place: 'bar', label: 'Сборка', kind: 'console', mode: 'background', text: 'make' });
+    r.service.add({ place: 'bar', label: 'Сборка', kind: 'console', mode: 'background', text: 'make' });
     assert.equal(r.record('bar', 'Сборка')?.kind, 'console');
   });
 
   it('цель п.7.11: add_button с подписью встроенного пункта дерева - «подпись занята встроенным пунктом»', () => {
     const r = rig();
     const builtin = resolveActions(r.store.load(), false).tree.find((t) => t.record.kind === 'builtin')?.record.label ?? '';
-    assert.throws(() => r.service.add(1, { place: 'tree', label: builtin, text: 'x' }), /подпись занята встроенным пунктом/);
-    assert.throws(() => r.service.add(1, { place: 'tree', label: builtin.toUpperCase(), text: 'x' }), /подпись занята встроенным пунктом/);
+    assert.throws(() => r.service.add({ place: 'tree', label: builtin, text: 'x' }), /подпись занята встроенным пунктом/);
+    assert.throws(() => r.service.add({ place: 'tree', label: builtin.toUpperCase(), text: 'x' }), /подпись занята встроенным пунктом/);
   });
 
   it('ST-22007 AC-11: место mr с console - «у кнопок запуска сессий вида действия нет»; console без mode - «режим консольной команды не задан»', () => {
     const r = rig();
-    assert.throws(() => r.service.add(1, { place: 'mr', label: 'Х', kind: 'console', text: 'x', layer: 'all' }), /у кнопок запуска сессий вида действия нет/);
-    assert.throws(() => r.service.add(1, { place: 'bar', label: 'Х', kind: 'console', text: 'x' }), /режим консольной команды не задан/);
+    assert.throws(() => r.service.add({ place: 'mr', label: 'Х', kind: 'console', text: 'x', layer: 'all' }), /у кнопок запуска сессий вида действия нет/);
+    assert.throws(() => r.service.add({ place: 'bar', label: 'Х', kind: 'console', text: 'x' }), /режим консольной команды не задан/);
     assert.equal(r.record('bar', 'Х'), undefined);
   });
 
   it('ST-22008 AC-2: кнопки запуска у MR - как прежде, промпт в prompts.json', () => {
     const r = rig();
-    assert.match(r.service.add(1, { place: 'mr', label: 'Объясни MR', text: 'объясни {mr_url}', layer: 'all' }), /Объясни MR/);
+    assert.match(r.service.add({ place: 'mr', label: 'Объясни MR', text: 'объясни {mr_url}', layer: 'all' }), /Объясни MR/);
     assert.deepEqual((r.prompts() as { buttons: unknown[] }).buttons, [{ place: 'mr', label: 'Объясни MR', text: 'объясни {mr_url}' }]);
     assert.deepEqual(r.readOwn('global'), []);
   });

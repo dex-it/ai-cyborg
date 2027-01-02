@@ -70,7 +70,7 @@ const LINT = { place: 'tree', label: 'Линт', kind: 'console', mode: 'termina
 describe('окно «Кнопки»: одобрение консольных команд', () => {
   it('ST-22006 AC-9: неодобренная команда от сессии в общем слое помечена, перед «Сохранить» названо число; после сохранения пометка снята, команда одобрена', () => {
     const r = rig();
-    assert.match(r.service.add(1, { ...LINT, layer: 'all' }), /не одобрена/);
+    assert.match(r.service.add({ ...LINT, layer: 'all' }), /не одобрена/);
     const before = r.open('global');
     const row = rowOf(before.rows, 'tree', 'Линт');
     assert.ok(actionMarks(row, before.approved, false).includes(NOT_APPROVED_MARK));
@@ -88,7 +88,7 @@ describe('окно «Кнопки»: одобрение консольных к�
 
   it('FR-22017: команда слоя проекта с диска (из репозитория) помечена «из файла проекта», в число одобряемых не входит, сохранение её не одобряет', () => {
     const r = rig();
-    r.service.add(1, { ...LINT });
+    r.service.add({ ...LINT });
     const o = r.open();
     const repo = new Set(['eslint {path}']);
     assert.ok(actionMarks(rowOf(o.rows, 'tree', 'Линт'), o.approved, false, repo).includes(NOT_APPROVED_REPO_MARK));
@@ -112,8 +112,8 @@ describe('окно «Кнопки»: одобрение консольных к�
     assert.equal(r.approvals.has('eslint --fix {path}'), false);
     assert.equal(r.record('tree', 'Сборка'), undefined);
     // Сессия записывает B и C инструментами: обе не одобрены, запуск спросит согласия.
-    r.service.update(1, { place: 'tree', label: 'Линт', kind: 'console', mode: 'terminal', text: 'eslint --fix {path}' });
-    r.service.add(1, { place: 'tree', label: 'Сборка', kind: 'console', mode: 'background', text: 'make {name}' });
+    r.service.update({ place: 'tree', label: 'Линт', kind: 'console', mode: 'terminal', text: 'eslint --fix {path}' });
+    r.service.add({ place: 'tree', label: 'Сборка', kind: 'console', mode: 'background', text: 'make {name}' });
     assert.equal(r.record('tree', 'Линт')?.text, 'eslint --fix {path}');
     assert.equal(r.approvals.has('eslint --fix {path}'), false);
     assert.equal(r.approvals.has('make {name}'), false);
@@ -155,7 +155,7 @@ describe('окно «Кнопки»: одобрение консольных к�
 describe('окно «Кнопки»: группа «Дерево» и форма действия', () => {
   it('ST-22007 AC-2: запись, принятая от сессии, - в группе «Дерево», помечена «не одобрена», жест и сочетание пустые', () => {
     const r = rig();
-    r.service.add(1, { place: 'tree', label: 'Проверка', kind: 'console', mode: 'background', text: 'make check {name}' });
+    r.service.add({ place: 'tree', label: 'Проверка', kind: 'console', mode: 'background', text: 'make check {name}' });
     const o = r.open();
     const tree = o.view.groups.find((g) => g.place === 'tree');
     assert.equal(tree?.title, GROUP_TITLES.tree);

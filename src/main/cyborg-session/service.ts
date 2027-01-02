@@ -21,6 +21,8 @@ const BUFFER_MAX = 512 * 1024;
 const EVENTS_MARK = '[События вкладок]';
 const ERRAND_MARK = 'По поручению человека:';
 const UNFINISHED = ['starting', 'working', 'asking'];
+const PASTED = /\x1b\[200~[\s\S]*?\x1b\[201~/g;
+const squash = (text: string): string => text.replace(/\s+/g, '');
 const UNSENT_MAX = 10;
 const REMINDER = '/sessions и темы вкладок работают';
 export const OFF_TEXT = 'сессия Cyborg выключена';
@@ -80,6 +82,8 @@ export class CyborgService implements McpBackend {
   private handing: Handing | null = null;
   private late: Handing | null = null;
   private turn: Turn | null = null;
+  /** В окне нажат Enter, а запрос ещё не начался. */
+  private entered = false;
   private events = new Map<number, TabEvent>();
   /** Вкладки, которым человек через сессию что-то поручил либо которых велел дождаться, и итога ещё не получил. */
   private errands = new Map<number, Asker>();
@@ -194,6 +198,8 @@ export class CyborgService implements McpBackend {
   }
 
   write(data: unknown): void {
+    // Перевод строки внутри вставки - не Enter.
+    if (typeof data === 'string' && data.replace(PASTED, '').includes('\r')) this.entered = true;
     this.deps.process.write(CYBORG_ID, data);
   }
 
@@ -227,6 +233,7 @@ export class CyborgService implements McpBackend {
     this.endTurn();
     this.handing = null;
     this.late = null;
+    this.entered = false;
     this.ended = false;
     this.live = false;
     const info = this.deps.process.info(CYBORG_ID);
@@ -385,12 +392,21 @@ export class CyborgService implements McpBackend {
   // --- Ход
 
   private submitted(event: SessionEvent): void {
+    const typed = this.typed(event.prompt);
     const origin = this.originOf(event.prompt);
     if (origin.by !== 'self') this.actions.newSay();
     // Второй запрос посреди хода источника и предела хода не меняет.
     if (!this.turn && origin.by === 'self') for (const id of origin.done ?? []) this.errands.delete(id);
-    this.turn ??= { origin, actions: 0 };
+    this.turn ??= { origin, actions: 0, typed: true };
+    this.turn.typed = this.turn.typed === true && typed && origin.by === 'window';
+    if (origin.by === 'window') this.entered = false;
     this.changed();
+  }
+
+  /** Запрос набран в окне; текст Cyborg, ещё не опознанный или застрявший в строке ввода, этого права не даёт. */
+  private typed(prompt: unknown): boolean {
+    if (!this.entered || this.handing || typeof prompt !== 'string') return false;
+    return !this.late || !squash(prompt).includes(squash(this.late.text));
   }
 
   private originOf(prompt: unknown): Origin {
@@ -650,6 +666,7 @@ export class CyborgService implements McpBackend {
     const turn = this.turn ?? { origin: { by: 'self', tabs: [] }, actions: 0 };
     // Вызов, опоздавший к концу прерванного хода, нового не начинает: очередь ждала бы его вечно.
     if (this.deps.process.info(CYBORG_ID)?.state === 'working') this.turn = turn;
+    if (this.handing) turn.typed = false;
     return this.actions.call(turn, name, value);
   }
 }

@@ -140,13 +140,13 @@ export class CommandBars {
     this.deps.layout();
   }
 
-  /** Сессия сама добавила, изменила или выключила кнопку: у полосы этой сессии - уведомление с «Отменить» и «Изменить…». */
-  announce(caller: number, notice: ButtonsNotice): void {
+  /** Сессия Cyborg добавила, изменила или выключила кнопку: у полосы видимой вкладки - уведомление с «Отменить» и «Изменить…». */
+  announce(visible: number | null, notice: ButtonsNotice): void {
     for (const [target, bar] of this.bars) {
-      if (target.id !== caller) continue;
+      if (target.id !== visible) continue;
       bar.announce = notice;
     }
-    if (notice.verb === 'added' || notice.verb === 'changed') this.fresh.add(freshKey(notice.place, notice.label));
+    if (notice.project === undefined && (notice.verb === 'added' || notice.verb === 'changed')) this.fresh.add(freshKey(notice.place, notice.label));
     for (const target of this.bars.keys()) this.render(target);
   }
 
@@ -290,7 +290,7 @@ export class CommandBars {
     const { said, announce } = bar;
     if (announce && !said) {
       const verbs = { added: 'добавила кнопку', changed: 'изменила кнопку', disabled: 'выключила кнопку', enabled: 'включила кнопку' };
-      const text = `Сессия ${verbs[announce.verb]} «${announce.label}»${announce.hotkey ? ` (${announce.hotkey})` : ''}${announce.took?.length ? `; сочетание взято у ${announce.took.map((t) => `«${t}»`).join(', ')}` : ''}`;
+      const text = `Сессия Cyborg ${verbs[announce.verb]} «${announce.label}»${announce.project === undefined ? '' : ` в проекте «${announce.project}»`}${announce.hotkey ? ` (${announce.hotkey})` : ''}${announce.took?.length ? `; сочетание взято у ${announce.took.map((t) => `«${t}»`).join(', ')}` : ''}`;
       const undo = el('button', '', 'Отменить') as HTMLButtonElement;
       undo.type = 'button';
       undo.addEventListener('click', () => {
@@ -313,7 +313,7 @@ export class CommandBars {
         this.renderNotice(bar);
       });
       const box = el('span', 'command-announce', text);
-      box.append(undo, edit, close);
+      box.append(undo, ...(announce.project === undefined ? [edit] : []), close);
       bar.notice.classList.remove('warn');
       bar.notice.title = '';
       bar.notice.replaceChildren(box);

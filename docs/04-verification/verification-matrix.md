@@ -9,7 +9,7 @@ date: 2026-10-26
 Уровень выводится из текста: `автотест` - названы файлы `*.test.ts`; `smoke` - назван `scripts/smoke.mjs`; `ручная` - замер у владельца
 (`npm run measure`); `осмотр и демонстрация` - ничего из перечисленного. Уровни складываются: `автотест + smoke`.
 
-Требований: 319; с автотестом - 248, из них со smoke - 55; только smoke - 11; ручная - 2; только осмотр и демонстрация - 58.
+Требований: 320; с автотестом - 249, из них со smoke - 56; только smoke - 11; ручная - 2; только осмотр и демонстрация - 58.
 
 | Требование | Название | Фича | Уровень | Файлы |
 |---|---|---|---|---|
@@ -146,7 +146,7 @@ date: 2026-10-26
 | FR-12011 | Меню кнопки полосы и сохранение предложенной кнопки | 12-command-buttons | smoke | `scripts/smoke.mjs` |
 | FR-12012 | Операции окна над кнопкой полосы: выключение, замена, сочетание, удаление, порядок | 12-command-buttons | автотест + smoke | `test/buttons.test.ts`, `scripts/smoke.mjs` |
 | FR-12013 | Свои кнопки запуска на карточках и подсказки кнопок запуска | 12-command-buttons | автотест + smoke | `test/prompts.test.ts`, `test/buttons-service.test.ts`, `scripts/smoke.mjs` |
-| FR-12014 | Уведомление о кнопке, записанной сессией, отмена и пометка «новая» | 12-command-buttons | автотест + smoke | `test/buttons-service.test.ts`, `scripts/smoke.mjs` |
+| FR-12014 | Уведомление о кнопке, записанной сессией Cyborg, отмена и пометка «новая» | 12-command-buttons | автотест + smoke | `test/buttons-service.test.ts`, `scripts/smoke.mjs` |
 | FR-13001 | Окно поиска вызывается из меню и сочетанием, на экране его нет | 13-file-search | автотест + smoke | `test/menu.test.ts`, `scripts/smoke.mjs` |
 | FR-13002 | Поиск файла по части имени | 13-file-search | автотест + smoke | `test/search-model.test.ts`, `scripts/smoke.mjs` |
 | FR-13003 | Запрос: подстрока, регистр, целое слово, регулярное выражение | 13-file-search | автотест + smoke | `test/search-model.test.ts`, `test/git-search.test.ts`, `scripts/smoke.mjs` |
@@ -185,7 +185,7 @@ date: 2026-10-26
 | FR-15009 | close_session закрывает вкладку проекта, не обрывая без force работу и вопрос соседки | 15-session-mcp | автотест | `test/session-tools.test.ts`, `src/main/sessions.test.ts`, `test/remote-tools.test.ts`, `test/mcp.test.ts` |
 | FR-15010 | report_done у локальной сессии, открытой другой сессией, отдаёт итог открывшей | 15-session-mcp | автотест | `src/main/sessions.test.ts`, `test/notify.test.ts`, `test/session-tools.test.ts`, `test/remote-tools.test.ts` |
 | FR-15011 | Выход дочерней локальной сессии сообщается открывшей, вкладка вышедшей остаётся видна инструментам | 15-session-mcp | автотест | `src/main/sessions.test.ts`, `test/session-tools.test.ts` |
-| FR-15012 | Инструменты кнопок: list_buttons, add_button, update_button, disable_button | 15-session-mcp | автотест + smoke | `test/buttons-service.test.ts`, `test/buttons.test.ts`, `test/remote-tools.test.ts`, `scripts/smoke.mjs` |
+| FR-15012 | Инструменты кнопок: list_buttons, add_button, update_button, disable_button | 15-session-mcp | автотест + smoke | `test/buttons-service.test.ts`, `test/buttons.test.ts`, `test/remote-tools.test.ts`, `test/session-tools.test.ts`, `test/cyborg-controls.test.ts`, `scripts/smoke.mjs` |
 | FR-16001 | Markdown-файл открывается отрендеренным документом | 16-markdown-view | автотест + smoke | `test/md-links.test.ts`, `scripts/smoke.mjs` |
 | NFR-16001 | Документ из репозитория не исполняет кода, не грузит сеть и не меняет окно | 16-markdown-view | автотест + smoke | `scripts/smoke.mjs`, `test/md-links.test.ts` |
 | FR-16002 | Ссылки и картинки документа | 16-markdown-view | автотест + smoke | `test/md-links.test.ts`, `scripts/smoke.mjs` |
@@ -290,7 +290,7 @@ date: 2026-10-26
 | FR-22016 | Хранилище одобрений команд | 22-actions | осмотр и демонстрация | - |
 | FR-22017 | Одобрение сохранением слоя в окне «Кнопки» | 22-actions | осмотр и демонстрация | - |
 | FR-22018 | Окно «Кнопки»: место «Дерево» и поля действия | 22-actions | осмотр и демонстрация | - |
-| FR-22019 | Инструменты сессии для действий | 22-actions | осмотр и демонстрация | - |
+| FR-22019 | Инструменты сессии Cyborg для действий | 22-actions | осмотр и демонстрация | - |
 | FR-22020 | Предложения модели остаются текстом агенту | 22-actions | осмотр и демонстрация | - |
 | FR-22021 | Прежние файлы кнопок и откат на прежнюю версию | 22-actions | осмотр и демонстрация | - |
 | FR-23001 | Окно «Telegram» подключает своего бота и показывает его состояние | 23-telegram-bot | автотест | `test/telegram.test.ts` |
@@ -325,6 +325,7 @@ date: 2026-10-26
 | FR-24012 | Сессия Cyborg помнит проект, с которым работает человек | 24-cyborg-session | автотест + smoke | `test/cyborg-work.test.ts`, `scripts/smoke.mjs` |
 | FR-24013 | Сессия Cyborg показывает MR и задачи проекта, не меняя их | 24-cyborg-session | автотест | `test/cyborg-work.test.ts` |
 | FR-24014 | Сессия Cyborg берёт названные человеком MR и задачи в работу | 24-cyborg-session | автотест + smoke | `test/cyborg-work.test.ts`, `scripts/smoke.mjs` |
+| FR-24015 | Кнопки и действия правит только сессия Cyborg, по слову из её окна | 24-cyborg-session | автотест + smoke | `test/cyborg-controls.test.ts`, `test/session-tools.test.ts`, `test/remote-tools.test.ts`, `test/cyborg-launch.test.ts`, `scripts/smoke.mjs` |
 | FR-25001 | Голосовое сообщение становится текстом и уходит адресату темы | 25-telegram-voice | автотест | `test/telegram-voice.test.ts`, `test/speech.test.ts` |
 | NFR-25001 | Звук не покидает компьютер | 25-telegram-voice | автотест | `test/speech.test.ts` |
 | FR-25002 | Порядок темы сохраняется, распознавание видно и отменяется | 25-telegram-voice | автотест | `test/telegram-voice.test.ts` |

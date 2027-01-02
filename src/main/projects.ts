@@ -185,6 +185,7 @@ export class ProjectStore {
   /** Байты повреждённого файла, для которых копия уже сделана: повторное чтение того же файла копий не плодит. */
   private copied: Buffer | null = null;
   private unreadable = false;
+  private scope: string | null = null;
   private fileProblems = new Map<string, string>();
   private readonly warned = new Set<string>();
 
@@ -317,9 +318,21 @@ export class ProjectStore {
     if (errors.length) throw new ProjectFileError(`Файл проекта не записан (${errors.join('; ')}); перечень проектов сохранён в файле воркспейса`);
   }
 
+  /** Исполняет fn так, будто текущий проект - названный; fn синхронна, выбор в окне не меняется. */
+  within<T>(id: string, fn: () => T): T {
+    if (!this.load().projects.some((p) => p.id === id)) throw new Error('Проекта уже нет в воркспейсе');
+    this.scope = id;
+    try {
+      return fn();
+    } finally {
+      this.scope = null;
+    }
+  }
+
   /** Текущий проект - тот же выбор, что в окне: последний выбранный, иначе первый. */
   currentProject(): Project | null {
     const state = this.load();
+    if (this.scope !== null) return state.projects.find((p) => p.id === this.scope) ?? null;
     return state.projects.find((p) => p.id === state.lastProjectId) ?? state.projects[0] ?? null;
   }
 

@@ -6,6 +6,7 @@ import type { CyborgAction, CyborgCard, CyborgView } from '../src/shared/cyborg'
 import type { CyborgDeps, CyborgTopic } from '../src/main/cyborg-session/ports';
 import { CyborgService } from '../src/main/cyborg-session/service';
 import type { CyborgProject } from '../src/main/cyborg-session/tools';
+import { validateButtonCall } from '../src/shared/buttons';
 import type { JiraIssue } from '../src/main/jira';
 import type { Mr } from '../src/main/mrs';
 import type { Task } from '../src/main/trackers';
@@ -83,8 +84,10 @@ export interface CyborgRig {
   out: string[];
   /** Запросы к трекерам. */
   asked: string[];
+  /** Исполненное над кнопками и пунктами. */
+  controls: string[];
   trackers: { projects: CyborgProject[]; mrs: Mr[]; tasks: Task[]; issues: JiraIssue[]; problems: string[]; description: string; tabs: Map<string, number> };
-  env: { topic: boolean; away: boolean | null; focused: number | null; problem: string | null; workspace: string | null; left: string; now: number; openFails: string | null };
+  env: { topic: boolean; away: boolean | null; focused: number | null; problem: string | null; workspace: string | null; left: string; now: number; openFails: string | null; refuses: string | null };
   tab(id: number, extra?: Partial<SessionInfo>): void;
   hook(name: string, extra?: Partial<SessionEvent>): void;
   /** Включена и ждёт сообщения. */
@@ -112,6 +115,7 @@ export function cyborgRig(t: TestContext): CyborgRig {
     views: [] as CyborgView[],
     out: [] as string[],
     asked: [] as string[],
+    controls: [] as string[],
     trackers: {
       projects: [
         { id: 'p', name: 'Платежи', repos: ['/repo/api', '/repo/web'] },
@@ -124,7 +128,7 @@ export function cyborgRig(t: TestContext): CyborgRig {
       description: 'описание',
       tabs: new Map(),
     } as CyborgRig['trackers'],
-    env: { topic: true, away: true, focused: null, problem: null, workspace: '/w/main.cyws', left: '', now: 1_000_000, openFails: null } as CyborgRig['env'],
+    env: { topic: true, away: true, focused: null, problem: null, workspace: '/w/main.cyws', left: '', now: 1_000_000, openFails: null, refuses: null } as CyborgRig['env'],
   };
   const deps: CyborgDeps = {
     root,
@@ -166,6 +170,19 @@ export function cyborgRig(t: TestContext): CyborgRig {
         return 20 + rig.done.length;
       },
       tab: (start) => ('mr' in start ? (rig.trackers.tabs.get(start.mr.key) ?? null) : null),
+    },
+    controls: {
+      list: (project) => `набор ${project}`,
+      check: (name, value) => {
+        if (rig.env.refuses) throw new Error(rig.env.refuses);
+        const call = validateButtonCall(name, value);
+        if (typeof call === 'string') throw new Error(call);
+        return call;
+      },
+      apply: (name, value, project) => {
+        rig.controls.push(`${name} ${project ?? 'all'} ${JSON.stringify(value)}`);
+        return 'Готово.';
+      },
     },
     projects: () => rig.trackers.projects,
     workspace: () => (rig.env.workspace ? { file: rig.env.workspace, name: 'main' } : null),
@@ -209,7 +226,10 @@ export function cyborgRig(t: TestContext): CyborgRig {
       }
       return states;
     },
-    type: (text) => hook('UserPromptSubmit', { prompt: text }),
+    type: (text) => {
+      service.write(`${text}\r`);
+      hook('UserPromptSubmit', { prompt: text });
+    },
     answer: async (text = '') => {
       hook('Stop', { last_assistant_message: text });
       await settle();
