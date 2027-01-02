@@ -5,6 +5,10 @@ import type { TestContext } from 'node:test';
 import type { CyborgAction, CyborgCard, CyborgView } from '../src/shared/cyborg';
 import type { CyborgDeps, CyborgTopic } from '../src/main/cyborg-session/ports';
 import { CyborgService } from '../src/main/cyborg-session/service';
+import type { CyborgProject } from '../src/main/cyborg-session/tools';
+import type { JiraIssue } from '../src/main/jira';
+import type { Mr } from '../src/main/mrs';
+import type { Task } from '../src/main/trackers';
 import type { HumanMessage, HumanState } from '../src/main/human-message';
 import type { SessionEvent } from '../src/main/session-state';
 import type { LaunchSpec, SessionInfo } from '../src/main/sessions';
@@ -77,6 +81,9 @@ export interface CyborgRig {
   notices: string[];
   views: CyborgView[];
   out: string[];
+  /** Запросы к трекерам. */
+  asked: string[];
+  trackers: { projects: CyborgProject[]; mrs: Mr[]; tasks: Task[]; issues: JiraIssue[]; problems: string[]; description: string; tabs: Map<string, number> };
   env: { topic: boolean; away: boolean | null; focused: number | null; problem: string | null; workspace: string | null; left: string; now: number; openFails: string | null };
   tab(id: number, extra?: Partial<SessionInfo>): void;
   hook(name: string, extra?: Partial<SessionEvent>): void;
@@ -104,6 +111,19 @@ export function cyborgRig(t: TestContext): CyborgRig {
     notices: [] as string[],
     views: [] as CyborgView[],
     out: [] as string[],
+    asked: [] as string[],
+    trackers: {
+      projects: [
+        { id: 'p', name: 'Платежи', repos: ['/repo/api', '/repo/web'] },
+        { id: 'q', name: 'Сайт', repos: ['/repo/site'] },
+      ],
+      mrs: [],
+      tasks: [],
+      issues: [],
+      problems: [],
+      description: 'описание',
+      tabs: new Map(),
+    } as CyborgRig['trackers'],
     env: { topic: true, away: true, focused: null, problem: null, workspace: '/w/main.cyws', left: '', now: 1_000_000, openFails: null } as CyborgRig['env'],
   };
   const deps: CyborgDeps = {
@@ -129,15 +149,31 @@ export function cyborgRig(t: TestContext): CyborgRig {
         return rig.env.left;
       },
     },
-    projects: () => [
-      { id: 'p', name: 'Платежи', repos: ['/repo/api', '/repo/web'] },
-      { id: 'q', name: 'Сайт', repos: ['/repo/site'] },
-    ],
+    work: {
+      mrs: async (project, filter) => {
+        rig.asked.push(`mrs ${project} ${filter}`);
+        return { mrs: rig.trackers.mrs, problems: rig.trackers.problems };
+      },
+      tasks: async (project, mine) => {
+        rig.asked.push(`tasks ${project} ${mine ? 'mine' : 'all'}`);
+        return { tasks: rig.trackers.tasks, issues: rig.trackers.issues, problems: rig.trackers.problems };
+      },
+      read: async () => ({ description: rig.trackers.description }),
+      start: async (project, repo, start, intent) => {
+        if (rig.env.openFails && rig.done.length) throw new Error(rig.env.openFails);
+        const { key } = 'mr' in start ? start.mr : 'task' in start ? start.task : start.jira;
+        rig.done.push(`start ${project} ${repo} ${key}${intent ? ` ${intent}` : ''}`);
+        return 20 + rig.done.length;
+      },
+      tab: (start) => ('mr' in start ? (rig.trackers.tabs.get(start.mr.key) ?? null) : null),
+    },
+    projects: () => rig.trackers.projects,
     workspace: () => (rig.env.workspace ? { file: rig.env.workspace, name: 'main' } : null),
     topic: () => (rig.env.topic ? topic : null),
     away: () => rig.env.away,
     focused: () => rig.env.focused,
-    watched: () => false,    notify: (title, body) => void rig.notices.push(`${title}: ${body}`),
+    watched: () => false,
+    notify: (title, body) => void rig.notices.push(`${title}: ${body}`),
     onView: (view) => void rig.views.push(view),
     onData: ({ data }) => void rig.out.push(data),
     now: () => rig.env.now,

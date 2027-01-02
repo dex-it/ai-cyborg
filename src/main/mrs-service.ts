@@ -96,7 +96,7 @@ export class MrsService {
   }
 
   /** Список сразу после REST-запросов; детали досчитываются в фоне и забираются через details(detailsId). */
-  async listMrs(projectId: string, filter: MrFilter, tracked: MrRef[], recheck = false): Promise<MrListResult> {
+  async listMrs(projectId: string, filter: MrFilter | 'mine', tracked: MrRef[], recheck = false): Promise<MrListResult> {
     let prior: { stale: boolean } | undefined;
     return this.trackers.fetchRevised(
       projectId,
@@ -111,7 +111,7 @@ export class MrsService {
     );
   }
 
-  private async listFrom(resolved: ResolvedSources, filter: MrFilter, tracked: MrRef[], recheck: boolean, prior?: { stale: boolean }): Promise<{ result: MrListResult; scope: { stale: boolean } }> {
+  private async listFrom(resolved: ResolvedSources, filter: MrFilter | 'mine', tracked: MrRef[], recheck: boolean, prior?: { stale: boolean }): Promise<{ result: MrListResult; scope: { stale: boolean } }> {
     const scope = { stale: false };
     // Повтор по revise вытесняет только свою первую выборку; начатую позже повтор не трогает и сам уступает ей.
     if (prior && this.scope !== prior) {
@@ -124,7 +124,7 @@ export class MrsService {
     return { result: await this.listBody(resolved, filter, tracked, recheck, scope), scope };
   }
 
-  private async listBody(resolved: ResolvedSources, filter: MrFilter, tracked: MrRef[], recheck: boolean, scope: { stale: boolean }): Promise<MrListResult> {
+  private async listBody(resolved: ResolvedSources, filter: MrFilter | 'mine', tracked: MrRef[], recheck: boolean, scope: { stale: boolean }): Promise<MrListResult> {
     const { project, enabled, sources, blocked, preErrors, gitlabUsers, loginOf } = resolved;
     const result: MrListResult = { mrs: [], sources: [...preErrors], tracked: [], enabled, detailsId: null, awaiting: [] };
     if (!project) return { ...result, error: 'Проект не найден' };

@@ -40,7 +40,7 @@ esac
 case "$*" in
   *"--output-format stream-json"*)
     printf '{"type":"system","subtype":"init","tools":[%s],"mcp_servers":[{"name":"cyborg","status":"connected"}],"permissionMode":"dontAsk","slash_commands":[],"skills":[],"plugins":[]}\n' \
-      "${FAKE_CYBORG_TOOLS:-\"mcp__cyborg__overview\",\"mcp__cyborg__read_answer\",\"mcp__cyborg__open_tab\",\"mcp__cyborg__send_to_tab\",\"mcp__cyborg__close_tabs\",\"mcp__cyborg__wait_for_tab\"}"
+      "${FAKE_CYBORG_TOOLS:-\"mcp__cyborg__overview\",\"mcp__cyborg__read_answer\",\"mcp__cyborg__open_tab\",\"mcp__cyborg__send_to_tab\",\"mcp__cyborg__close_tabs\",\"mcp__cyborg__wait_for_tab\",\"mcp__cyborg__set_project\",\"mcp__cyborg__list_mrs\",\"mcp__cyborg__list_tasks\",\"mcp__cyborg__read_item\",\"mcp__cyborg__take_to_work\"}"
     exit 0;;
 esac
 flood() {

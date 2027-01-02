@@ -4,6 +4,8 @@ import { MAX_TRACKED, taskPrompt, validateRef, type SourceResult, type TaskRef, 
 
 export type MrRef = TaskRef;
 export type MrFilter = 'all' | 'author' | 'assigned' | 'review';
+/** Кем пользователь хоста приходится MR; автор важнее ревьюера, ревьюер - исполнителя. */
+export type MrRole = 'author' | 'review' | 'assigned';
 /** review - чужой MR; rework - замечания к своему; ci - упавший пайплайн своего MR (FR-11009). */
 export type MrIntent = 'review' | 'rework' | 'ci';
 export type MrState = 'open' | 'merged' | 'closed';
@@ -26,6 +28,8 @@ export interface Mr extends MrRef {
   own: boolean;
   /** В MR есть открытые замечания: без них «Доработать» не показывается. undefined/null - не известно. */
   comments?: boolean | null;
+  /** Есть в выборках «all» и «mine», если пользователь причастен к MR. */
+  role?: MrRole;
   /** Репозитории проекта, чей remote указывает на трекер MR. */
   repos: string[];
 }
@@ -210,9 +214,18 @@ export function parseMr(source: { kind: TrackerKind; host: string; path: string;
 
 export const toMr = (source: Parameters<typeof parseMr>[0], raw: unknown, me: string | undefined): Mr | null => parseMr(source, raw, me)?.mr ?? null;
 
-/** Фильтр по полной выборке: без логина «author», «assigned» и «review» не отдают ничего. */
-export function filterMrs(items: ParsedMr[], filter: MrFilter, me: string | undefined): ParsedMr[] {
-  if (filter === 'all') return items;
+function roleOf(item: ParsedMr, me: string | undefined): MrRole | null {
+  const has = (list: string[]): boolean => !!me && list.some((name) => same(name, me));
+  return has([item.mr.author]) ? 'author' : has(item.reviewers) ? 'review' : has(item.assignees) ? 'assigned' : null;
+}
+
+/** Фильтр по полной выборке: без логина «author», «assigned», «review» и «mine» не отдают ничего; «mine» - все три сразу. */
+export function filterMrs(items: ParsedMr[], filter: MrFilter | 'mine', me: string | undefined): ParsedMr[] {
+  if (filter === 'all' || filter === 'mine')
+    return items.flatMap((item) => {
+      const role = roleOf(item, me);
+      return role ? [{ ...item, mr: { ...item.mr, role } }] : filter === 'all' ? [item] : [];
+    });
   if (!me) return [];
   const has = (list: string[]) => list.some((name) => same(name, me));
   if (filter === 'author') return items.filter((item) => has([item.mr.author]));

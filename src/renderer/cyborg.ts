@@ -129,7 +129,7 @@ function render(view: CyborgView): void {
   model.value = view.model;
   model.disabled = !view.workspace;
   restart.disabled = !view.enabled;
-  byId('cyborg-state').textContent = phaseText(view);
+  byId('cyborg-state').textContent = [phaseText(view), view.project ? `проект ${view.project}` : ''].filter(Boolean).join(' · ');
   byId('cyborg-state').dataset.phase = view.phase;
   const hint = byId('cyborg-hint');
   hint.hidden = view.enabled;

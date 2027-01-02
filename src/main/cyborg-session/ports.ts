@@ -1,7 +1,11 @@
 import type { CyborgAction, CyborgCard, CyborgView } from '../../shared/cyborg.ts';
 import type { CyborgOutput } from '../../shared/cyborg-window.ts';
 import type { HumanMessage } from '../human-message.ts';
+import type { JiraIssue } from '../jira.ts';
+import type { Mr, MrIntent } from '../mrs.ts';
+import type { HandoffStart } from '../session-tools.ts';
 import type { LaunchSpec, SayResult, SessionInfo } from '../sessions.ts';
+import type { Task } from '../trackers.ts';
 import type { CyborgProject } from './tools.ts';
 
 /** Общая тема бота; null у порта - бот не работает. */
@@ -29,6 +33,16 @@ export interface TabsPort {
   close(id: number, late: (text: string) => void): Promise<string>;
 }
 
+/** MR и задачи проектов: чтение трекеров и вкладка по шаблону кнопок панелей. */
+export interface WorkPort {
+  mrs(project: string, filter: 'mine' | 'all'): Promise<{ mrs: Mr[]; problems: string[] }>;
+  tasks(project: string, mine: boolean): Promise<{ tasks: Task[]; issues: JiraIssue[]; problems: string[] }>;
+  read(project: string, start: HandoffStart): Promise<{ description: string; comments?: string[] }>;
+  start(project: string, repo: string, start: HandoffStart, intent?: MrIntent): Promise<number>;
+  /** Живая вкладка, начатая с этого MR или задачи. */
+  tab(start: HandoffStart): number | null;
+}
+
 /** Свой SessionManager: процесс с номером 0. */
 export interface CyborgProcess {
   launch(id: number, spec: LaunchSpec): void;
@@ -47,6 +61,7 @@ export interface CyborgDeps {
   process: CyborgProcess;
   check(spec: LaunchSpec, signal: AbortSignal): Promise<string | null>;
   tabs: TabsPort;
+  work: WorkPort;
   projects(): CyborgProject[];
   workspace(): { file: string; name: string } | null;
   topic(): CyborgTopic | null;
@@ -55,7 +70,8 @@ export interface CyborgDeps {
   /** Вкладка перед человеком: окно в фокусе. */
   focused(): number | null;
   /** Окно сессии Cyborg перед человеком: уведомление лишнее. */
-  watched(): boolean;  notify(title: string, body: string): void;
+  watched(): boolean;
+  notify(title: string, body: string): void;
   onView(view: CyborgView): void;
   onData(output: CyborgOutput): void;
   now?(): number;

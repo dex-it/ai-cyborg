@@ -5,7 +5,8 @@ import { clip, visible } from '../clean-text.ts';
 import type { SessionInfo } from '../sessions.ts';
 import type { CyborgDeps, Origin, Turn } from './ports.ts';
 import { ATTENDED, type CyborgStore, type Unattended } from './store.ts';
-import { CLOSE_TOOL, describe, OPEN_TOOL, OVERVIEW_TOOL, readAnswer, READ_TOOL, reasonOf, SEND_TOOL, TURN_MAX, validateClose, validateOpen, validateSendTo, validateWait, WAIT_TOOL } from './tools.ts';
+import { args, CLOSE_TOOL, describe, MRS_TOOL, OPEN_TOOL, OVERVIEW_TOOL, PROJECT_TOOL, readAnswer, READ_ITEM_TOOL, READ_TOOL, reasonOf, SEND_TOOL, TAKE_TOOL, TASKS_TOOL, TURN_MAX, validateClose, validateOpen, validateSendTo, validateWait, WAIT_TOOL, type CyborgProject } from './tools.ts';
+import { describeItem, describeMrs, describeTasks, findProject, INTENT_WORDS, jiraItem, mrItem, taskItem, validateTake, type Taken, type WorkItem } from './work.ts';
 
 export const STREAK_MAX = 30;
 export const CARD_TTL_MS = 10 * 60_000;
@@ -81,6 +82,8 @@ export interface ActionHost {
 export class CyborgActions {
   private readonly cards = new Map<string, Card>();
   private readonly closing = new Set<number>();
+  /** MR и задачи полученных списков по id проекта. */
+  private readonly seen = new Map<string, Map<string, WorkItem>>();
 
   constructor(
     private readonly deps: CyborgDeps,
@@ -128,7 +131,7 @@ export class CyborgActions {
       const tabs = this.tabs();
       // Каталог, задачу и запрос удалённой вкладки тоже называет её хост.
       if (tabs.some((tab) => tab.host)) this.mark({ remote: true });
-      return describe(this.deps.projects(), tabs, this.views.map((c) => c.title));
+      return describe(this.deps.projects(), tabs, this.views.map((c) => c.title), this.project);
     }
     if (name === READ_TOOL) {
       const read = readAnswer(value, this.tabs());
@@ -136,17 +139,130 @@ export class CyborgActions {
       if (read.tab.host) this.mark({ remote: true });
       return read.text;
     }
-    if (name === OPEN_TOOL) return this.act(turn, 1, this.openDraft(value), this.since.remote);
+    if (name === OPEN_TOOL) return this.act(turn, 1, this.openDraft(value), this.since.remote || this.since.foreign);
     if (name === SEND_TOOL) {
       const draft = this.sendDraft(value);
-      return this.act(turn, 1, draft, this.since.remote && !draft.remote);
+      return this.act(turn, 1, draft, this.since.foreign || (this.since.remote && !draft.remote));
     }
     if (name === CLOSE_TOOL) {
       const draft = this.closeDraft(value);
       return this.act(turn, draft.tabs.length || 1, draft, draft.tabs.length > 1 || this.since.closed || draft.tabs.some(dangerous));
     }
     if (name === WAIT_TOOL) return this.act(turn, 1, this.waitDraft(value, turn.origin), false);
+    if (name === PROJECT_TOOL) return this.setProject(turn, value);
+    if (name === MRS_TOOL || name === TASKS_TOOL) return this.list(turn, name, value);
+    if (name === READ_ITEM_TOOL) return this.readItem(turn, value);
+    if (name === TAKE_TOOL) {
+      const draft = this.takeDraft(value);
+      return this.act(turn, draft.count, draft, turn.origin.by === 'self' && (this.since.remote || this.since.foreign));
+    }
     throw new Error(`инструмент ${name} недоступен этой сессии`);
+  }
+
+  // --- Проект, MR и задачи
+
+  /** Запомненный проект; удалённый из воркспейса не считается. */
+  get project(): CyborgProject | null {
+    const id = this.host.store()?.state.project;
+    return (id && this.deps.projects().find((p) => p.id === id)) || null;
+  }
+
+  private setProject(turn: Turn, value: unknown): Promise<string> | string {
+    const project = findProject(args(value).project, this.deps.projects());
+    const same = typeof project !== 'string' && project.id === this.project?.id;
+    if (same) return `Проект ${project.name} уже выбран.`;
+    const problem = typeof project === 'string' ? project : turn.origin.by === 'self' ? 'проект меняет человек, а этот ход начат событием вкладки' : undefined;
+    const reason = reasonOf(value);
+    if (problem !== undefined || typeof project === 'string') return this.act(turn, 1, { problem: problem ?? '', what: 'Проект не выбран', reason }, false);
+    const run: Run = async () => [this.remember(project)];
+    return this.act(turn, 1, { what: `Работать с проектом ${project.name}`, lines: [], yes: 'Да', no: 'Нет', reason, run }, false);
+  }
+
+  private remember(project: CyborgProject): Result {
+    this.host.store()?.update({ project: project.id });
+    return { what: `Работаю с проектом ${project.name}`, outcome: 'done' };
+  }
+
+  /** Названный проект либо запомненный, либо единственный; строка - чего не хватает. */
+  private pick(value: unknown): CyborgProject | string {
+    const projects = this.deps.projects();
+    const { project } = args(value);
+    if (project !== undefined) return findProject(project, projects);
+    return this.project ?? (projects.length === 1 ? projects[0] : `проект не выбран: спроси человека, с каким он работает. Есть: ${projects.map((p) => p.name).join(', ') || 'ни одного'}`);
+  }
+
+  /** Первый названный проект запоминается сам: второго вопроса о нём человек не ждёт. */
+  private chosen(turn: Turn, value: unknown): CyborgProject {
+    const project = this.pick(value);
+    if (typeof project === 'string') throw new Error(project);
+    if (!this.project && turn.origin.by !== 'self' && this.deps.projects().length > 1) this.log(turn.origin, {}, this.remember(project));
+    return project;
+  }
+
+  private async list(turn: Turn, name: string, value: unknown): Promise<string> {
+    const project = this.chosen(turn, value);
+    const all = args(value).filter === 'all';
+    const tabOf = this.deps.work.tab.bind(this.deps.work);
+    if (name === MRS_TOOL) {
+      const { mrs, problems } = await this.deps.work.mrs(project.id, all ? 'all' : 'mine');
+      this.keep(project, mrs.map(mrItem));
+      return describeMrs(project, mrs, problems, tabOf);
+    }
+    const { tasks, issues, problems } = await this.deps.work.tasks(project.id, !all);
+    this.keep(project, [...tasks.map(taskItem), ...issues.map((issue) => jiraItem(issue, project))]);
+    return describeTasks(project, tasks, issues, problems, tabOf);
+  }
+
+  private keep(project: CyborgProject, items: WorkItem[]): void {
+    const seen = this.seen.get(project.id) ?? new Map<string, WorkItem>();
+    for (const item of items) seen.set(item.id, item);
+    this.seen.set(project.id, seen);
+    if (items.length) this.mark({ foreign: true });
+  }
+
+  private async readItem(turn: Turn, value: unknown): Promise<string> {
+    const project = this.chosen(turn, value);
+    const { id } = args(value);
+    const item = typeof id === 'string' ? this.seen.get(project.id)?.get(id) : undefined;
+    if (!item) throw new Error(`такого id нет в полученных списках проекта ${project.name}: вызови list_mrs или list_tasks`);
+    const details = await this.deps.work.read(project.id, item.start);
+    this.mark({ foreign: true });
+    return describeItem(item, details);
+  }
+
+  private takeDraft(value: unknown): (Draft | Refusal) & { count: number } {
+    const reason = reasonOf(value);
+    const project = this.pick(value);
+    const valid = typeof project === 'string' ? project : validateTake(value, project, this.seen.get(project.id));
+    if (typeof project === 'string' || typeof valid === 'string') return { problem: String(valid), what: 'В работу не взято', reason, count: 1 };
+    const lineOf = ({ item, intent, repo }: Taken): string => `${item.label}${intent ? `: ${INTENT_WORDS[intent]}` : ''}, каталог ${path.basename(repo)}`;
+    return {
+      what: `Взять в работу в проекте ${project.name}: ${valid.map((t) => t.item.label).join(', ')}`,
+      lines: valid.map(lineOf),
+      yes: 'Взять',
+      no: 'Не брать',
+      reason,
+      count: valid.length,
+      run: async (origin) => {
+        const again = this.deps.projects().find((p) => p.id === project.id);
+        const results: Result[] = [];
+        for (const taken of valid) results.push(await this.takeOne(again, taken, origin));
+        return results;
+      },
+    };
+  }
+
+  private async takeOne(project: CyborgProject | undefined, { item, repo, intent }: Taken, origin: Origin): Promise<Result> {
+    const busyTab = this.deps.work.tab(item.start);
+    if (busyTab !== null) return { what: `${item.label} уже ведёт вкладка CC${busyTab}, новая не открыта`, outcome: 'done' };
+    try {
+      if (!project?.repos.includes(repo)) throw new Error('репозитория уже нет в проекте');
+      const id = await this.deps.work.start(project.id, repo, item.start, intent);
+      this.host.entrusted(id, origin);
+      return { what: `Открыта вкладка CC${id} в ${project.name} · ${path.basename(repo)}: ${item.label}${intent ? `, ${INTENT_WORDS[intent]}` : ''}`, outcome: 'done' };
+    } catch (error) {
+      return { what: `${item.label} - вкладка не открыта: ${(error as Error).message}`, outcome: 'failed' };
+    }
   }
 
   private tabs(): SessionInfo[] {
@@ -181,7 +297,7 @@ export class CyborgActions {
       }
       for (const result of done) this.log(origin, draft, result);
       const failed = done.filter((r) => r.outcome === 'failed');
-      if (failed.length) throw new Error(failed.map((r) => r.what).join('; '));
+      if (failed.length) throw new Error(done.map((r) => r.what).join('; '));
       return `${done.map((r) => r.what).join('; ')}. Человеку об этом сказано.`;
     } finally {
       if (this.exhausted) this.sayStopped();

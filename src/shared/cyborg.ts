@@ -38,6 +38,8 @@ export interface CyborgView {
   model: CyborgModel;
   phase: CyborgPhase;
   detail?: string;
+  /** Проект, с которым работает человек. */
+  project?: string;
   actions: CyborgAction[];
   cards: CyborgCard[];
 }
