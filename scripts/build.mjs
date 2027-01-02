@@ -81,6 +81,7 @@ cpSync('src/renderer/index.html', 'dist/renderer/index.html');
 cpSync('src/renderer/styles.css', 'dist/renderer/styles.css');
 cpSync('src/renderer/cyborg.html', 'dist/renderer/cyborg.html');
 cpSync('src/renderer/cyborg.css', 'dist/renderer/cyborg.css');
+cpSync('assets/fonts', 'dist/renderer/fonts', { recursive: true });
 cpSync('node_modules/@xterm/xterm/css/xterm.css', 'dist/renderer/xterm.css');
 // Monaco грузится своим AMD-загрузчиком из min-сборки: так не нужно бандлить его воркеры.
 cpSync('node_modules/monaco-editor/min/vs', 'dist/renderer/vs', { recursive: true });

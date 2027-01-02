@@ -44,6 +44,7 @@ export interface WorkspaceMenu {
   env(): void;
   hosts(): void;
   telegram(): void;
+  fonts(): void;
   cyborg(): void;
   search(mode: SearchMode): void;
   extensions(tab: ExtensionsTab): void;
@@ -137,6 +138,7 @@ export function appMenuTemplate(
         checked: notificationsEnabled,
         click: (item) => toggleNotifications(item.checked),
       },
+      { label: 'Шрифты…', click: () => workspace.fonts() },
       { type: 'separator' },
       { role: 'togglefullscreen', label: 'Во весь экран' },
       { type: 'separator' },

@@ -183,6 +183,7 @@ const api = {
   notify: (id: number, title: string, body: string): void => ipcRenderer.send('session:notify', id, title, body),
   unnotify: (id: number): void => ipcRenderer.send('session:unnotify', id),
   notificationsState: (enabled: boolean): void => ipcRenderer.send('notifications:state', enabled),
+  consoleFont: (family: string): void => ipcRenderer.send('console:font', family),
   listDir: (dir: string): Promise<DirEntry[]> => ipcRenderer.invoke('fs:list', dir),
   listFiles: (root: string): Promise<string[]> => ipcRenderer.invoke('fs:files', root),
   searchText: (request: SearchRequest): Promise<SearchReply> => ipcRenderer.invoke('search:text', request),

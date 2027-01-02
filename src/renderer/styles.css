@@ -1,3 +1,31 @@
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('fonts/JetBrainsMono-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('fonts/JetBrainsMono-Bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('fonts/JetBrainsMono-Italic.woff2') format('woff2');
+  font-weight: 400;
+  font-style: italic;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('fonts/JetBrainsMono-BoldItalic.woff2') format('woff2');
+  font-weight: 700;
+  font-style: italic;
+}
+
 /* Токены: цвет, радиусы, отступы. Терминал и Monaco красятся в --bg (см. theme.ts), поэтому его менять вместе с ними. */
 :root {
   color-scheme: light dark;
@@ -470,6 +498,7 @@ select:disabled {
 
 #tree {
   flex: 1;
+  font-family: var(--font-tree, inherit);
   overflow: auto;
   padding: 0 6px 12px;
   user-select: none;
@@ -477,6 +506,7 @@ select:disabled {
 
 #history {
   flex: 1;
+  font-family: var(--font-sessions, inherit);
   overflow: auto;
   padding: 0 6px 12px;
   user-select: none;
@@ -703,6 +733,10 @@ select:disabled {
 }
 
 /* Работа сессии - заливка, простой - контур того же цвета. Мигание держало окно на 60 кадрах/с, пока сессия занята. */
+.tab.session {
+  font-family: var(--font-sessions, inherit);
+}
+
 .tab.session .icon {
   flex: none;
   width: 8px;
@@ -2174,6 +2208,19 @@ label.disabled .hint {
 
 #hosts-dialog {
   width: min(860px, 94vw);
+}
+
+.font-sample {
+  overflow: hidden;
+  font-family: inherit;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Лигатуры склеивают знаки через границу клетки под курсором и выделением; в Rider они по умолчанию выключены. */
+.xterm {
+  font-variant-ligatures: none;
 }
 
 .telegram-state {
