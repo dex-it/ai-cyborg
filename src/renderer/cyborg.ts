@@ -12,6 +12,7 @@ const api = (window as unknown as { cyborgWindow: CyborgWindowApi }).cyborgWindo
 const enabled = byId<HTMLInputElement>('cyborg-enabled');
 const model = byId<HTMLSelectElement>('cyborg-model');
 const restart = byId<HTMLButtonElement>('cyborg-restart');
+const start = byId<HTMLButtonElement>('cyborg-start');
 const host = byId('cyborg-host');
 const errorLine = byId('cyborg-error');
 const mac = isMac(api.platform);
@@ -131,8 +132,9 @@ function render(view: CyborgView): void {
   byId('cyborg-state').dataset.phase = view.phase;
   const hint = byId('cyborg-hint');
   hint.hidden = view.enabled;
-  hint.textContent = view.workspace
-    ? 'Сессия Cyborg управляет вкладками всех проектов воркспейса: показывает, кто чем занят, открывает вкладки с заданием, пишет им и закрывает. Включи её и пиши здесь либо в общей теме бота Telegram.'
+  start.hidden = !view.workspace;
+  (hint.querySelector('p') as HTMLElement).textContent = view.workspace
+    ? 'Сессия Cyborg управляет вкладками всех проектов воркспейса: показывает, кто чем занят, открывает вкладки с заданием, пишет им и закрывает. Пока ты за компьютером, она работает только по твоей просьбе. Модель выбирается наверху, расходуется лимит твоей подписки.'
     : 'Воркспейс не открыт.';
   // Раскрытый текст и нажатая кнопка переживают обновление: узлы пересобираются только при смене состава.
   const cards = view.cards.map((c) => c.id).join();
@@ -147,6 +149,10 @@ function render(view: CyborgView): void {
   }
 }
 
+start.addEventListener('click', () => void run(async () => {
+  await api.enable(true);
+  term.focus();
+}));
 enabled.addEventListener('change', () => void run(() => api.enable(enabled.checked)));
 model.addEventListener('change', () => void run(() => api.setModel(model.value as CyborgModel)));
 restart.addEventListener('click', () => {

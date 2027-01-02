@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it, type TestContext } from 'node:test';
 import type { HumanState } from '../src/main/human-message';
+import { cyborgTab } from '../src/shared/cyborg';
 import { HIDDEN_TEXT, OFF_TEXT } from '../src/main/cyborg-session/service';
 import { CyborgStore } from '../src/main/cyborg-session/store';
 import { cyborgRig } from './cyborg-rig';
@@ -343,7 +344,6 @@ describe('сессия Cyborg: события вкладок', () => {
 
   it('свой ход без дела молчит, с вопросом или действием - пишет; за компьютером без звука', async (t) => {
     const { rig, pass, begin } = await ready(t);
-    rig.env.away = false;
     rig.service.tabEvent('session:waiting', { id: 1 });
     await pass(5000);
     begin();
@@ -352,6 +352,7 @@ describe('сессия Cyborg: события вкладок', () => {
     rig.service.tabEvent('session:waiting', { id: 2 });
     await pass(60_000);
     begin();
+    rig.env.away = false;
     await rig.answer('Открыть проверку?');
     assert.deepEqual(rig.topic.answers, ['Открыть проверку?']);
     assert.deepEqual(rig.topic.silent, [true]);
@@ -420,6 +421,80 @@ describe('сессия Cyborg: события вкладок', () => {
     rig.service.tabEvent('session:waiting', { id: 1 });
     await pass(60_000);
     assert.equal(self().length, 1);
+  });
+
+  it('человек за компьютером: событие вкладки хода не даёт ни при нём, ни после ухода спустя время', async (t) => {
+    const { rig, pass, self } = await ready(t);
+    rig.env.away = false;
+    rig.service.tabEvent('session:waiting', { id: 1 });
+    rig.service.tabEvent('session:report', { id: 2 });
+    for (let i = 0; i < 40; i++) await pass(5000);
+    rig.env.away = true;
+    await pass(60_000);
+    assert.equal(self().length, 0);
+    assert.equal(rig.process.kills, 0);
+    rig.service.tabEvent('session:waiting', { id: 1 });
+    await pass(5000);
+    assert.equal(self().length, 1);
+  });
+
+  it('случившееся сразу после ухода даёт ход, когда уход замечен', async (t) => {
+    const { rig, pass, self } = await ready(t);
+    rig.env.away = false;
+    rig.service.tabEvent('session:waiting', { id: 1 });
+    for (let i = 0; i < 24; i++) await pass(5000);
+    assert.equal(self().length, 0);
+    rig.env.away = true;
+    await pass(5000);
+    assert.match(self()[0], /CC1/);
+  });
+
+  it('система о простое молчит - события вкладок работают как без человека', async (t) => {
+    const { rig, pass, self } = await ready(t);
+    rig.env.away = null;
+    rig.service.tabEvent('session:waiting', { id: 1 });
+    await pass(5000);
+    assert.equal(self().length, 1);
+  });
+
+  it('«жду вкладку»: её конец будит и при человеке, один раз; соседняя вкладка в ход не попадает', async (t) => {
+    const { rig, pass, self, begin } = await ready(t);
+    rig.env.away = false;
+    rig.env.focused = 1;
+    rig.tab(1, { state: 'working' });
+    await rig.ask('когда CC1 закончит, открой ревью');
+    await rig.call('wait_for_tab', { id: 1, reason: 'просьба' });
+    await rig.answer('Жду CC1.');
+    assert.match(rig.what().at(-1) ?? '', /^Жду вкладку CC1 · Платежи/);
+    rig.tab(1);
+    rig.service.tabEvent('session:waiting', { id: 2 });
+    rig.service.tabEvent('session:waiting', { id: 1 });
+    await pass(5000);
+    assert.match(self()[0], /- CC1: закончила ход, ждёт сообщения\nПо поручению человека: CC1$/);
+    begin();
+    await rig.call('open_tab', OPEN);
+    await rig.answer('Открыла ревью.');
+    assert.equal(rig.topic.answers.at(-1), 'Открыла ревью.');
+    rig.service.tabEvent('session:waiting', { id: 1 });
+    await pass(60_000);
+    assert.equal(self().length, 1);
+  });
+
+  it('«жду вкладку» отказывает: закончила, завершилась, нет такой, ход без поручения человека', async (t) => {
+    const { rig, pass, begin } = await ready(t);
+    rig.tab(3, { state: 'exited' });
+    rig.tab(4, { queued: 1 });
+    rig.type('жди');
+    await assert.rejects(rig.call('wait_for_tab', { id: 1, reason: 'просьба' }), /уже закончила ход/);
+    await assert.rejects(rig.call('wait_for_tab', { id: 3, reason: 'просьба' }), /уже завершилась/);
+    await assert.rejects(rig.call('wait_for_tab', { id: 7, reason: 'просьба' }), /вкладки 7 нет/);
+    assert.match(await rig.call('wait_for_tab', { id: 4, reason: 'просьба' }), /Жду вкладку CC4/);
+    await rig.answer('ладно');
+    rig.service.tabEvent('session:waiting', { id: 2 });
+    await pass(5000);
+    begin();
+    rig.tab(1, { state: 'working' });
+    await assert.rejects(rig.call('wait_for_tab', { id: 1, reason: 'сама' }), /просит человек/);
   });
 
   it('порученное из окна в тему не пишет, срыв хода с итогом из темы назван', async (t) => {
@@ -832,6 +907,28 @@ describe('сессия Cyborg: действия', () => {
     for (let i = 0; i < 205; i++) store.append({ at: i, what: String(i), outcome: 'done', origin: '' });
     const { actions } = new CyborgStore(path.dirname(store.dir), '/w/log.cyws');
     assert.deepEqual([actions.length, actions[0].what, actions.at(-1)?.what], [200, '5', '204']);
+  });
+});
+
+describe('вкладка «Cyborg» полосы сессий', () => {
+  it('состояние по фазе и карточкам, без воркспейса вкладки нет', async (t) => {
+    const rig = cyborgRig(t);
+    const level = (): string | undefined => cyborgTab(rig.service.view())?.level;
+    assert.equal(level(), 'rest');
+    await rig.boot();
+    assert.equal(level(), 'ready');
+    rig.tab(1, { state: 'working' });
+    await rig.ask('закрой CC1');
+    assert.equal(level(), 'busy');
+    await rig.call('close_tabs', { ids: [1], reason: 'просьба' });
+    const tab = cyborgTab(rig.service.view());
+    assert.deepEqual([tab?.level, tab?.cards], ['attention', 1]);
+    assert.match(tab?.state ?? '', /ждут подтверждения: 1/);
+    rig.service.setEnabled(false);
+    assert.equal(level(), 'off');
+    rig.env.workspace = null;
+    rig.service.reload();
+    assert.equal(cyborgTab(rig.service.view()), null);
   });
 });
 

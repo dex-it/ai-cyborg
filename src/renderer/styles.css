@@ -800,6 +800,57 @@ select:disabled {
   color: var(--fg);
 }
 
+#session-strip > #cyborg-tab {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+}
+
+#session-strip > #cyborg-tab[hidden] {
+  display: none;
+}
+
+#cyborg-tab .icon {
+  --level: var(--accent);
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--level);
+}
+
+#cyborg-tab[data-level='off'] .icon,
+#cyborg-tab[data-level='rest'] .icon {
+  --level: var(--fg-faint);
+}
+
+#cyborg-tab[data-level='attention'] .icon {
+  --level: var(--modified);
+}
+
+#cyborg-tab[data-level='bad'] .icon {
+  --level: var(--deleted);
+}
+
+/* Не запущена - заливка приглушённым, выключена - пустое кольцо. */
+#cyborg-tab:is([data-level='rest'], [data-level='busy'], [data-level='attention'], [data-level='bad']) .icon {
+  background: var(--level);
+}
+
+#cyborg-tab .cards {
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--modified);
+  color: var(--bg);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+
 .split-button {
   display: flex;
   flex: none;
