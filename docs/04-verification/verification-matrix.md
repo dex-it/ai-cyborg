@@ -9,7 +9,7 @@ date: 2026-10-26
 Уровень выводится из текста: `автотест` - названы файлы `*.test.ts`; `smoke` - назван `scripts/smoke.mjs`; `ручная` - замер у владельца
 (`npm run measure`); `осмотр и демонстрация` - ничего из перечисленного. Уровни складываются: `автотест + smoke`.
 
-Требований: 321; с автотестом - 250, из них со smoke - 57; только smoke - 11; ручная - 2; только осмотр и демонстрация - 58.
+Требований: 322; с автотестом - 251, из них со smoke - 59; только smoke - 11; ручная - 2; только осмотр и демонстрация - 58.
 
 | Требование | Название | Фича | Уровень | Файлы |
 |---|---|---|---|---|
@@ -112,7 +112,7 @@ date: 2026-10-26
 | FR-10003 | `Shift+Enter` - перевод строки в запросе | 10-ui-preferences | осмотр и демонстрация | - |
 | FR-10004 | Порядок репозиториев проекта | 10-ui-preferences | автотест | `test/reorder.test.ts`, `test/roots.test.ts` |
 | FR-10005 | Версия приложения, воркспейс и проект в заголовке окна | 10-ui-preferences | автотест + smoke | `test/title.test.ts`, `test/workspaces.test.ts`, `test/app-version.test.ts`, `scripts/smoke.mjs` |
-| FR-10006 | Уведомление, когда сессия ждёт человека | 10-ui-preferences | автотест | `src/main/sessions.test.ts`, `test/notify.test.ts`, `test/notify-args.test.ts`, `test/menu.test.ts` |
+| FR-10006 | Уведомление, когда сессия ждёт человека | 10-ui-preferences | автотест + smoke | `src/main/sessions.test.ts`, `test/notify.test.ts`, `test/notify-args.test.ts`, `scripts/smoke.mjs`, `test/menu.test.ts` |
 | FR-10007 | Системное меню «Воркспейс» вместо меню проекта на панели | 10-ui-preferences | автотест + smoke | `test/menu.test.ts`, `scripts/smoke.mjs` |
 | FR-10008 | Вкладки управляются с клавиатуры | 10-ui-preferences | автотест | `test/tabs.test.ts` |
 | FR-10009 | Активная вкладка сессии видна в полосе | 10-ui-preferences | осмотр и демонстрация | - |
@@ -121,7 +121,8 @@ date: 2026-10-26
 | FR-10012 | Пути и ссылки в выводе сессии открываются по клику | 10-ui-preferences | автотест | `test/term-links.test.ts` |
 | FR-10013 | Главный процесс проверяет путь и адрес, открываемые по клику | 10-ui-preferences | автотест | `test/term-links.test.ts` |
 | FR-10014 | Разделы системного меню в порядке платформы, «Справка» и «О программе» | 10-ui-preferences | автотест | `test/menu.test.ts` |
-| FR-10015 | Выбор шрифта консоли, дерева и сессий | 10-ui-preferences | автотест + smoke | `test/fonts.test.ts`, `test/menu.test.ts`, `scripts/smoke.mjs` |
+| FR-10015 | Выбор шрифта консоли, дерева и сессий | 10-ui-preferences | автотест + smoke | `test/fonts.test.ts`, `scripts/smoke.mjs` |
+| FR-10016 | Окно «Настройки» | 10-ui-preferences | автотест + smoke | `test/settings-dialog.test.ts`, `test/env-page.test.ts`, `test/menu.test.ts`, `scripts/smoke.mjs` |
 | FR-11001 | Jira в свойствах проекта | 11-status-hub | автотест | `test/jira.test.ts` |
 | FR-11002 | Кнопка «Статус» и карточка | 11-status-hub | smoke | `scripts/smoke.mjs` |
 | FR-11003 | Сбор и обновление данных | 11-status-hub | smoke | `scripts/smoke.mjs` |
@@ -210,8 +211,8 @@ date: 2026-10-26
 | FR-17012 | Крестик вкладки и закрытие окна для удалённой сессии | 17-ssh-remote-agents | автотест | `test/remote-link.test.ts` |
 | FR-17013 | Локальные сессии и соседство не меняются | 17-ssh-remote-agents | автотест | `test/remote-tools.test.ts`, `src/main/sessions.test.ts` |
 | FR-17014 | Сон, пробуждение из «Истории» и перезапуск демона | 17-ssh-remote-agents | автотест | `test/agentd.test.ts`, `test/remote-link.test.ts` |
-| FR-17015 | Место на хосте | 17-ssh-remote-agents | автотест | `test/agentd.test.ts`, `test/remote-link.test.ts`, `test/host-disk.test.ts`, `test/menu.test.ts` |
-| FR-17016 | Доступы git и Claude у агента на хосте | 17-ssh-remote-agents | автотест | `test/remote-auth.test.ts`, `test/agentd.test.ts`, `test/remote-link.test.ts`, `test/remote-args.test.ts`, `test/menu.test.ts` |
+| FR-17015 | Место на хосте | 17-ssh-remote-agents | автотест | `test/agentd.test.ts`, `test/remote-link.test.ts`, `test/host-disk.test.ts`, `test/settings-dialog.test.ts` |
+| FR-17016 | Доступы git и Claude у агента на хосте | 17-ssh-remote-agents | автотест | `test/remote-auth.test.ts`, `test/agentd.test.ts`, `test/remote-link.test.ts`, `test/remote-args.test.ts`, `test/settings-dialog.test.ts` |
 | FR-17017 | Зеркало настройки Claude, доверие к клонам, память и MCP пользователя | 17-ssh-remote-agents | автотест | `test/remote-config.test.ts`, `test/agentd.test.ts`, `test/remote-link.test.ts` |
 | FR-18001 | Кнопка «▶ Запустить в терминале» в шапке просмотра запускаемого файла | 18-run-file | автотест | `test/run-file.test.ts` |
 | NFR-18001 | Имя файла, его каталог и shebang не исполняются как текст команды | 18-run-file | автотест | `test/run-file.test.ts` |
@@ -265,11 +266,11 @@ date: 2026-10-26
 | FR-21011 | Последнее действие над переменной побеждает | 21-managed-env | автотест | `test/managed-env.test.ts` |
 | FR-21012 | Хранение выбора и стартовое вычисление | 21-managed-env | автотест + smoke | `test/managed-env.test.ts`, `test/static-guards.test.ts`, `scripts/smoke.mjs` |
 | FR-21013 | Правка определений в окне | 21-managed-env | автотест | `test/managed-env.test.ts` |
-| FR-21014 | Окно «Окружение», сочетание клавиш и пункт меню | 21-managed-env | автотест + smoke | `test/env-vars.test.ts`, `test/managed-env.test.ts`, `test/env-dialog.test.ts`, `test/menu.test.ts`, `scripts/smoke.mjs` |
-| FR-21015 | Показ вычисленного значения | 21-managed-env | автотест + smoke | `test/managed-env.test.ts`, `test/env-vars.test.ts`, `test/env-dialog.test.ts`, `scripts/smoke.mjs` |
+| FR-21014 | Раздел «Окружение» настроек, сочетание клавиш и пункт меню | 21-managed-env | автотест + smoke | `test/env-vars.test.ts`, `test/managed-env.test.ts`, `test/env-page.test.ts`, `test/menu.test.ts`, `scripts/smoke.mjs` |
+| FR-21015 | Показ вычисленного значения | 21-managed-env | автотест + smoke | `test/managed-env.test.ts`, `test/env-vars.test.ts`, `test/env-page.test.ts`, `scripts/smoke.mjs` |
 | FR-21016 | Пометка устаревших сессий и перезапуск | 21-managed-env | автотест + smoke | `test/managed-env.test.ts`, `src/main/sessions.test.ts`, `test/session-resume.test.ts`, `test/remote-link.test.ts`, `test/agentd.test.ts`, `test/static-guards.test.ts`, `scripts/smoke.mjs` |
 | FR-21017 | Пометки, где значение переменной не действует | 21-managed-env | автотест | `test/managed-env.test.ts`, `test/static-guards.test.ts` |
-| FR-21018 | Команда проекта перед запуском Claude | 21-managed-env | автотест + smoke | `test/prelaunch.test.ts`, `test/session-resume.test.ts`, `src/main/sessions.test.ts`, `test/env-dialog.test.ts`, `scripts/smoke.mjs` |
+| FR-21018 | Команда проекта перед запуском Claude | 21-managed-env | автотест + smoke | `test/prelaunch.test.ts`, `test/session-resume.test.ts`, `src/main/sessions.test.ts`, `test/env-page.test.ts`, `scripts/smoke.mjs` |
 | FR-22001 | Запись действия: вид, режим, место, применимость, маска, жест | 22-actions | осмотр и демонстрация | - |
 | NFR-22001 | Значения подстановок не исполняются оболочкой | 22-actions | осмотр и демонстрация | - |
 | FR-22002 | Слои мест и предел 30 записей на место | 22-actions | осмотр и демонстрация | - |
@@ -294,7 +295,7 @@ date: 2026-10-26
 | FR-22019 | Инструменты сессии Cyborg для действий | 22-actions | осмотр и демонстрация | - |
 | FR-22020 | Предложения модели остаются текстом агенту | 22-actions | осмотр и демонстрация | - |
 | FR-22021 | Прежние файлы кнопок и откат на прежнюю версию | 22-actions | осмотр и демонстрация | - |
-| FR-23001 | Окно «Telegram» подключает своего бота и показывает его состояние | 23-telegram-bot | автотест | `test/telegram.test.ts` |
+| FR-23001 | Раздел «Telegram» настроек подключает своего бота и показывает его состояние | 23-telegram-bot | автотест | `test/telegram.test.ts` |
 | NFR-23001 | Бот исполняет сообщения только привязанного человека | 23-telegram-bot | автотест | `test/telegram.test.ts` |
 | FR-23002 | Бот привязывается к одному человеку одноразовым кодом из окна | 23-telegram-bot | автотест | `test/telegram.test.ts` |
 | NFR-23002 | Токен бота лежит только в системном хранилище секретов | 23-telegram-bot | автотест | `test/telegram.test.ts` |
@@ -333,4 +334,4 @@ date: 2026-10-26
 | NFR-25002 | Скачивается только известное содержимое | 25-telegram-voice | автотест | `test/speech.test.ts`, `test/telegram.test.ts` |
 | FR-25003 | Услышанное показывается вместе с исходом | 25-telegram-voice | автотест | `test/telegram-voice.test.ts` |
 | FR-25004 | Нераспознанное голосовое ничего не отправляет и называет причину | 25-telegram-voice | автотест | `test/telegram-voice.test.ts`, `test/speech.test.ts` |
-| FR-25005 | Распознавание ставится и удаляется из окна «Telegram…» | 25-telegram-voice | автотест + smoke | `test/speech.test.ts`, `scripts/smoke.mjs` |
+| FR-25005 | Распознавание ставится и удаляется из раздела «Telegram» настроек | 25-telegram-voice | автотест + smoke | `test/speech.test.ts`, `scripts/smoke.mjs` |
