@@ -130,12 +130,21 @@ async function main() {
     const box = await ev('(() => { const e = [...document.querySelectorAll(".xterm-screen")].find((x) => x.offsetParent); if (!e) return null; const r = e.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()');
     if (!box) return visible;
     const wheel = (deltaY) => send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: box.x, y: box.y, deltaX: 0, deltaY });
-    await wheel(-100000);
-    await sleep(150);
-    const top = await shown();
-    await wheel(100000);
-    await sleep(150);
-    return `${top}\n${visible}`;
+    // Одно событие колеса Chromium ограничивает несколькими строками, как бы велик ни был deltaY.
+    const roll = async (deltaY) => {
+      const pages = [await shown()];
+      for (let step = 0; step < 40; step++) {
+        await wheel(deltaY);
+        await sleep(150);
+        const page = await shown();
+        if (page === pages.at(-1)) break;
+        pages.push(page);
+      }
+      return pages;
+    };
+    const pages = await roll(-100000);
+    await roll(100000);
+    return [...pages.reverse(), visible].join('\n');
   };
   const tabs = () => ev('document.querySelectorAll("#session-list > *").length');
   const fontSize = () => ev('localStorage.getItem("cyborg.fontSize")');
