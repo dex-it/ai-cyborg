@@ -31,6 +31,10 @@
   height: 100%;
 }
 
+#cyborg-hint[hidden] {
+  display: none;
+}
+
 #cyborg-hint {
   position: absolute;
   inset: 0;

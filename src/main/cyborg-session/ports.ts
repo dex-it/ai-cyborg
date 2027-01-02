@@ -55,8 +55,7 @@ export interface CyborgDeps {
   /** Вкладка перед человеком: окно в фокусе. */
   focused(): number | null;
   /** Окно сессии Cyborg перед человеком: уведомление лишнее. */
-  watched(): boolean;
-  notify(title: string, body: string): void;
+  watched(): boolean;  notify(title: string, body: string): void;
   onView(view: CyborgView): void;
   onData(output: CyborgOutput): void;
   now?(): number;

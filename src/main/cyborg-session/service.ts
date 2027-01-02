@@ -12,6 +12,8 @@ import { CYBORG_TOOLS } from './tools.ts';
 
 export const SELF_PAUSE_MS = 60_000;
 const GATHER_MS = 5000;
+/** Порог ухода человека (3 минуты) и шаг опроса: случившееся за это время могло застать пустой стул. */
+const HOLD_MS = 190_000;
 const CRASH_WINDOW_MS = 60_000;
 const START_HINT_MS = 15_000;
 const END_WAIT_MS = 3000;
@@ -42,6 +44,7 @@ interface Handing {
 
 interface TabEvent {
   what: string;
+  at: number;
   /** Случившееся, а не состояние: к началу хода не устаревает. */
   fact?: boolean;
 }
@@ -78,7 +81,7 @@ export class CyborgService implements McpBackend {
   private late: Handing | null = null;
   private turn: Turn | null = null;
   private events = new Map<number, TabEvent>();
-  /** Вкладки, которым человек через сессию что-то поручил и итога ещё не получил. */
+  /** Вкладки, которым человек через сессию что-то поручил либо которых велел дождаться, и итога ещё не получил. */
   private errands = new Map<number, Asker>();
   private selfAt = -Infinity;
   private selfTimer: NodeJS.Timeout | undefined;
@@ -578,9 +581,9 @@ export class CyborgService implements McpBackend {
     if (channel === 'session:exit') {
       // Вкладку закрыл человек: рассказывать ему об этом незачем.
       if (closed || (!this.deps.tabs.info(id) && !(payload as { host?: string }).host)) return this.dismiss(id);
-      this.events.set(id, { what: 'процесс завершился', fact: true });
-    } else if (channel === 'session:report') this.events.set(id, { what: 'сдала итог', fact: true });
-    else if (!this.events.get(id)?.fact) this.events.set(id, { what: '' });
+      this.events.set(id, { what: 'процесс завершился', fact: true, at: this.now() });
+    } else if (channel === 'session:report') this.events.set(id, { what: 'сдала итог', fact: true, at: this.now() });
+    else if (!this.events.get(id)?.fact) this.events.set(id, { what: '', at: this.now() });
     this.planSelf();
   }
 
@@ -590,6 +593,13 @@ export class CyborgService implements McpBackend {
     const info = this.deps.tabs.info(id);
     if (info?.state === 'waiting') return 'закончила ход, ждёт сообщения';
     return info?.state === 'asking' ? (info.reason ?? STATE_WORDS.asking).toLowerCase() : null;
+  }
+
+  /** Человек за компьютером: ход дают только вкладки, которых он ждёт, остальные события придерживаются до его ухода. */
+  private due(): Map<number, TabEvent> {
+    if (this.deps.away() !== false) return new Map(this.events);
+    for (const [id, { at }] of this.events) if (!this.errands.has(id) && this.now() - at > HOLD_MS) this.events.delete(id);
+    return new Map([...this.events].filter(([id]) => this.errands.has(id)));
   }
 
   private planSelf(): void {
@@ -603,14 +613,15 @@ export class CyborgService implements McpBackend {
   }
 
   private selfTurn(): void {
-    if (!this.events.size || this.actions.exhausted || !this.enabled) return;
+    if (this.actions.exhausted || !this.enabled) return;
+    const events = this.due();
+    if (!events.size) return this.planSelf();
     if (this.phase === 'idle') return this.ensure();
     // Ход идёт либо ждут слова человека: события добавятся к следующему ходу.
     if (this.phase !== 'waiting' || this.turn || this.handing || this.queue.length || this.deps.process.info(CYBORG_ID)?.state !== 'waiting') return;
-    const events = this.events;
-    this.events = new Map();
+    for (const id of events.keys()) this.events.delete(id);
     const list = [...events].map(([id, { what, fact }]) => ({ id, what: fact ? what : this.waits(id) })).filter(({ what }) => what !== null);
-    if (!list.length) return;
+    if (!list.length) return this.planSelf();
     this.selfAt = this.now();
     const lines = list.map(({ id, what }) => `- CC${id}: ${what}`);
     const tabs = list.map(({ id }) => id);

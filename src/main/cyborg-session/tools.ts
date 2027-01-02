@@ -8,7 +8,8 @@ export const READ_TOOL = 'read_answer';
 export const OPEN_TOOL = 'open_tab';
 export const SEND_TOOL = 'send_to_tab';
 export const CLOSE_TOOL = 'close_tabs';
-export const CYBORG_TOOL_NAMES: readonly string[] = [OVERVIEW_TOOL, READ_TOOL, OPEN_TOOL, SEND_TOOL, CLOSE_TOOL];
+export const WAIT_TOOL = 'wait_for_tab';
+export const CYBORG_TOOL_NAMES: readonly string[] = [OVERVIEW_TOOL, READ_TOOL, OPEN_TOOL, SEND_TOOL, CLOSE_TOOL, WAIT_TOOL];
 
 export const ANSWER_MAX = 20_000;
 const TAIL = 1500;
@@ -78,6 +79,18 @@ export const CYBORG_TOOLS: McpTool[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: WAIT_TOOL,
+    description:
+      'Ставит отметку «жду вкладку»: Cyborg разбудит тебя событием, когда она закончит ход, сдаст итог или завершится. Нужна, когда человек просит сделать что-то после вкладки, которой ты в этом разговоре работу не давала: пока он за компьютером, события остальных вкладок к тебе не приходят. ' +
+      'Открытую тобой вкладку и ту, которой ты написала, Cyborg ждёт сам. Отметка одноразовая.',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'integer', description: 'Номер вкладки из overview.' }, reason: REASON },
+      required: ['id', 'reason'],
+      additionalProperties: false,
+    },
+  },
 ];
 
 const args = (v: unknown): Record<string, unknown> => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {});
@@ -126,6 +139,14 @@ export function validateSendTo(value: unknown, tabs: SessionInfo[]): { tab: Sess
 }
 
 const noTab = (id: unknown, tabs: SessionInfo[]): string => `вкладки ${Number.isInteger(id) ? String(id) : 'с таким номером'} нет, открыты: ${tabs.map((t) => `CC${t.id}`).join(', ') || 'ни одной'}`;
+
+export function validateWait(value: unknown, tabs: SessionInfo[]): SessionInfo | string {
+  const { id } = args(value);
+  const tab = tabs.find((t) => t.id === id);
+  if (!tab) return noTab(id, tabs);
+  if (tab.state === 'exited') return `вкладка CC${tab.id} уже завершилась: ждать нечего, действуй сейчас`;
+  return tab.state === 'waiting' && !tab.queued ? `вкладка CC${tab.id} уже закончила ход: ждать нечего, действуй сейчас` : tab;
+}
 
 export function validateClose(value: unknown, tabs: SessionInfo[]): SessionInfo[] | string {
   const { ids } = args(value);

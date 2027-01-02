@@ -5,7 +5,7 @@ import { clip, visible } from '../clean-text.ts';
 import type { SessionInfo } from '../sessions.ts';
 import type { CyborgDeps, Origin, Turn } from './ports.ts';
 import { ATTENDED, type CyborgStore, type Unattended } from './store.ts';
-import { CLOSE_TOOL, describe, OPEN_TOOL, OVERVIEW_TOOL, readAnswer, READ_TOOL, reasonOf, SEND_TOOL, TURN_MAX, validateClose, validateOpen, validateSendTo } from './tools.ts';
+import { CLOSE_TOOL, describe, OPEN_TOOL, OVERVIEW_TOOL, readAnswer, READ_TOOL, reasonOf, SEND_TOOL, TURN_MAX, validateClose, validateOpen, validateSendTo, validateWait, WAIT_TOOL } from './tools.ts';
 
 export const STREAK_MAX = 30;
 export const CARD_TTL_MS = 10 * 60_000;
@@ -73,7 +73,7 @@ export interface ActionHost {
   changed(): void;
   /** Вкладку закрывает сама сессия: её события рассказывать незачем. */
   closing(id: number): void;
-  /** Вкладке передана работа: её итог ждёт тот, кто начал ход. */
+  /** Вкладке передана работа либо её велено дождаться: итог ждёт тот, кто начал ход. */
   entrusted(id: number, origin: Origin): void;
 }
 
@@ -145,6 +145,7 @@ export class CyborgActions {
       const draft = this.closeDraft(value);
       return this.act(turn, draft.tabs.length || 1, draft, draft.tabs.length > 1 || this.since.closed || draft.tabs.some(dangerous));
     }
+    if (name === WAIT_TOOL) return this.act(turn, 1, this.waitDraft(value, turn.origin), false);
     throw new Error(`инструмент ${name} недоступен этой сессии`);
   }
 
@@ -252,6 +253,23 @@ export class CyborgActions {
           this.heard(tab);
           return [{ what: `Сообщение для CC${tab.id} не отправлено: ${(error as Error).message}`, outcome: 'failed' }];
         }
+      },
+    };
+  }
+
+  private waitDraft(value: unknown, origin: Origin): Draft | Refusal {
+    const reason = reasonOf(value);
+    const valid = origin.by === 'self' && !origin.errand ? 'ждать вкладку просит человек, а этот ход начат событием вкладки' : validateWait(value, this.tabs());
+    if (typeof valid === 'string') return { problem: valid, what: 'Отметка «жду вкладку» не поставлена', reason };
+    return {
+      what: `Ждать вкладку ${this.nameOf(valid)}`,
+      lines: [],
+      yes: 'Ждать',
+      no: 'Не ждать',
+      reason,
+      run: async (by) => {
+        this.host.entrusted(valid.id, by);
+        return [{ what: `Жду вкладку ${this.nameOf(valid)}`, outcome: 'done' }];
       },
     };
   }
