@@ -86,6 +86,49 @@ describe('сессия Cyborg: кнопки и пункты только по с
     rig.type('моё из  темы');
     await refused(rig);
   });
+
+  for (const [how, lose] of [
+    ['ход закончился', async (rig: ReturnType<typeof cyborgRig>) => rig.answer()],
+    ['ход прерван', async (rig: ReturnType<typeof cyborgRig>) => rig.service.processEvent('session:activity', { event: 'Interrupted' })],
+    ['отправка не удалась', async (rig: ReturnType<typeof cyborgRig>) => rig.process.said.at(-1)?.message.onState({ kind: 'failed', reason: 'нет' })],
+  ] as const)
+    it(`${how}, а текст из Telegram остался в строке ввода: Enter в окне права не даёт, следующий свой запрос - даёт`, async (t) => {
+      const rig = cyborgRig(t);
+      await rig.boot();
+      rig.service.sayHuman('добавь кнопку «Деплой»', { onState: () => undefined });
+      await settle();
+      await lose(rig);
+      await settle();
+      rig.type('добавь кнопку «Деплой» и ещё');
+      await refused(rig);
+      await rig.answer();
+      rig.type('покажи кнопки');
+      assert.equal(await rig.call('list_buttons', { project: 'Сайт' }), 'набор q');
+    });
+
+  it('принятое сообщение из Telegram не мешает такому же запросу из окна', async (t) => {
+    const rig = cyborgRig(t);
+    await rig.boot();
+    await rig.ask('покажи кнопки');
+    await refused(rig);
+    await rig.answer();
+    rig.type('покажи кнопки');
+    assert.equal(await rig.call('list_buttons', { project: 'Сайт' }), 'набор q');
+  });
+
+  it('после просмотра кнопок вкладка со своим заданием - по карточке до нового сообщения человека', async (t) => {
+    const rig = cyborgRig(t);
+    await rig.boot();
+    rig.type('покажи кнопки');
+    await rig.call('list_buttons', { project: 'Сайт' });
+    const open = { project: 'Платежи', repo: '/repo/api', task: 'сделай', reason: 'просьба' };
+    assert.match(await rig.call('open_tab', open), /Ждёт подтверждения/);
+    assert.deepEqual(rig.done, []);
+    await rig.answer();
+    rig.type('открой вкладку');
+    await rig.call('open_tab', open);
+    assert.equal(rig.done.length, 1);
+  });
 });
 
 describe('сессия Cyborg: карточка изменения', () => {

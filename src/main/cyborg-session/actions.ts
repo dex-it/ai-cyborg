@@ -194,6 +194,8 @@ export class CyborgActions {
 
   private async controls(turn: Turn, name: string, value: unknown): Promise<string> {
     if (!turn.typed) throw new Error(WINDOW_ONLY);
+    // Тексты кнопок проекта приходят из репозитория: они такие же чужие, как описание MR.
+    this.mark({ foreign: true });
     if (name === LIST_BUTTONS_TOOL) return this.deps.controls.list(this.chosen(turn, value).id);
     return this.act(turn, 1, this.controlDraft(name, value), true);
   }
