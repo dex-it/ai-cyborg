@@ -47,6 +47,15 @@ await build({
 });
 await build({
   ...common,
+  entryPoints: ['src/renderer/voice.ts'],
+  outfile: 'dist/renderer/voice.js',
+  platform: 'browser',
+  format: 'iife',
+  globalName: 'cyborgVoice',
+  target: 'chrome130',
+});
+await build({
+  ...common,
   entryPoints: ['src/agentd/agentd.ts'],
   outfile: 'dist/agentd.js',
   platform: 'node',

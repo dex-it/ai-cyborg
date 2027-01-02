@@ -9,14 +9,14 @@ date: 2026-10-26
 Уровень выводится из текста: `автотест` - названы файлы `*.test.ts`; `smoke` - назван `scripts/smoke.mjs`; `ручная` - замер у владельца
 (`npm run measure`); `осмотр и демонстрация` - ничего из перечисленного. Уровни складываются: `автотест + smoke`.
 
-Требований: 309; с автотестом - 238, из них со smoke - 52; только smoke - 11; ручная - 2; только осмотр и демонстрация - 58.
+Требований: 316; с автотестом - 245, из них со smoke - 53; только smoke - 11; ручная - 2; только осмотр и демонстрация - 58.
 
 | Требование | Название | Фича | Уровень | Файлы |
 |---|---|---|---|---|
 | FR-1001 | Панель задач в рабочей области | 01-tasks-panel | smoke | `scripts/smoke.mjs` |
 | NFR-1001 | Токен трекера не проходит через Cyborg | 01-tasks-panel | автотест | `test/trackers.test.ts` |
 | FR-1002 | Источники задач по remote проекта | 01-tasks-panel | автотест | `test/trackers.test.ts`, `test/stores.test.ts` |
-| NFR-1002 | Сеть только к трекерам, хабам магазинов и Telegram | 01-tasks-panel | автотест | `test/trackers.test.ts`, `test/telegram.test.ts` |
+| NFR-1002 | Сеть только к трекерам, хабам магазинов, Telegram и загрузке распознавания | 01-tasks-panel | автотест | `test/trackers.test.ts`, `test/telegram.test.ts`, `test/speech.test.ts` |
 | FR-1003 | Выборка открытых задач со всех страниц | 01-tasks-panel | автотест | `test/trackers.test.ts` |
 | NFR-1003 | Пределы ожидания CLI трекера | 01-tasks-panel | автотест | `test/cli-limits.test.ts`, `test/mrs.test.ts`, `test/trackers.test.ts` |
 | FR-1004 | Фильтр «Назначено мне» на стороне трекера | 01-tasks-panel | автотест | `test/trackers.test.ts` |
@@ -322,3 +322,10 @@ date: 2026-10-26
 | FR-24009 | Сессия Cyborg запускается по нужде и продолжает разговор | 24-cyborg-session | автотест | `test/cyborg-service.test.ts` |
 | FR-24010 | Обычные сессии прав сессии Cyborg не получают | 24-cyborg-session | автотест | `test/cyborg-service.test.ts`, `test/session-tools.test.ts`, `test/cyborg-launch.test.ts` |
 | FR-24011 | Сессия Cyborg ждёт названную человеком вкладку | 24-cyborg-session | автотест | `test/cyborg-service.test.ts` |
+| FR-25001 | Голосовое сообщение становится текстом и уходит адресату темы | 25-telegram-voice | автотест | `test/telegram-voice.test.ts`, `test/speech.test.ts` |
+| NFR-25001 | Звук не покидает компьютер | 25-telegram-voice | автотест | `test/speech.test.ts` |
+| FR-25002 | Порядок темы сохраняется, распознавание видно и отменяется | 25-telegram-voice | автотест | `test/telegram-voice.test.ts` |
+| NFR-25002 | Скачивается только известное содержимое | 25-telegram-voice | автотест | `test/speech.test.ts`, `test/telegram.test.ts` |
+| FR-25003 | Услышанное показывается вместе с исходом | 25-telegram-voice | автотест | `test/telegram-voice.test.ts` |
+| FR-25004 | Нераспознанное голосовое ничего не отправляет и называет причину | 25-telegram-voice | автотест | `test/telegram-voice.test.ts`, `test/speech.test.ts` |
+| FR-25005 | Распознавание ставится и удаляется из окна «Telegram…» | 25-telegram-voice | автотест + smoke | `test/speech.test.ts`, `scripts/smoke.mjs` |

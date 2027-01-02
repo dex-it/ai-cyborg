@@ -8,10 +8,12 @@ import { bound, settle } from './telegram-rig';
 
 const talk = async (t: TestContext, enabled = true) => {
   const said: { text: string; message: HumanMessage }[] = [];
-  const dispatcher = { enabled, sayHuman: (text: string, message: HumanMessage) => void said.push({ text, message }), recall: () => true, topicBack: () => undefined };
+  const returns = { count: 0 };
+  const dispatcher = { enabled, sayHuman: (text: string, message: HumanMessage) => void said.push({ text, message }), recall: () => true, topicBack: () => void returns.count++ };
   const rig = await bound(t, { dispatcher });
   const topic = rig.service.general()!;
-  return Object.assign(rig, { said, topic });
+  returns.count = 0;
+  return Object.assign(rig, { said, topic, returns });
 };
 const CARD: CyborgCard = { id: 'k1', title: 'Закрыть вкладку CC1?', lines: ['CC1: работает - работа оборвётся'], yes: 'Закрыть', no: 'Оставить', until: 0 };
 
@@ -146,5 +148,40 @@ describe('общая тема и сессия Cyborg (FR-24007)', () => {
     await settle();
     assert.equal(count(), 1);
     rig.topic.typing(false);
+  });
+
+  it('токен опрашивает и другая программа: ответ всё равно уходит', async (t) => {
+    const rig = await talk(t);
+    rig.tg.intercept = (method) => {
+      if (method === 'getUpdates') throw new TelegramError(409, 'Conflict');
+    };
+    rig.tg.push(rig.tg.message('что нового?'));
+    await settle();
+    assert.equal(rig.service.view().state.kind, 'busy-program');
+    rig.service.general()?.answer('Нового нет');
+    await settle();
+    assert.match(rig.tg.all(), /Нового нет/);
+  });
+
+  it('бота заблокировали посреди хода: «печатает» гаснет, после разблокировки ответы отдаются', async (t) => {
+    const rig = await talk(t);
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const count = (): number => rig.tg.calls.filter((c) => c.method === 'sendChatAction').length;
+    rig.topic.typing(true);
+    rig.tg.intercept = (method) => {
+      if (method === 'sendMessage') throw new TelegramError(403, 'Forbidden: bot was blocked by the user');
+    };
+    rig.topic.note('строка');
+    await settle();
+    assert.equal(rig.service.general(), null);
+    const before = count();
+    t.mock.timers.tick(20_000);
+    await settle();
+    assert.equal(count(), before);
+    assert.equal(rig.returns.count, 0);
+    rig.tg.intercept = () => undefined;
+    rig.tg.push(rig.tg.message('я вернулся'));
+    await settle();
+    assert.equal(rig.returns.count, 1);
   });
 });

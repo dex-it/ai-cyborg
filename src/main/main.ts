@@ -69,6 +69,8 @@ import { systemSsh } from './remote/ssh';
 import { isAlive } from './pid';
 import type { Fetch } from './telegram/api';
 import { TelegramService } from './telegram/service';
+import { closeListeners, listenVoice } from './speech/listen';
+import { Speech } from './speech/speech';
 import { CYBORG_ID, checkSet, cyborgSettings } from './cyborg-session/launch';
 import { CyborgService } from './cyborg-session/service';
 import { cyborgTab } from '../shared/cyborg';
@@ -559,13 +561,26 @@ ipcMain.on('session:active', (_event, id: unknown) => {
   activeTab = typeof id === 'number' ? id : null;
 });
 
+const tellTelegram = (): void => sendToWindow('telegram:changed', telegram.view());
+const speech = new Speech({
+  root: path.join(userData, 'speech'),
+  fetch: async (url, signal) => {
+    const { status, body } = await net.fetch(url, { signal });
+    return { status, body: body as AsyncIterable<Uint8Array> | null };
+  },
+  listen: listenVoice,
+  names: () => projects.load().projects.map((p) => p.name),
+  onChange: tellTelegram,
+});
 const telegram = new TelegramService({
   userData,
   crypt: secretCrypt,
   fetch: ((url, init) => net.fetch(url, init)) as Fetch,
+  speech,
   ports: {
     sessions,
     asks,
+    speech,
     projectName: (id) => projects.load().projects.find((p) => p.id === id)?.name ?? id,
     remoteSid: (id) => remote.sidOf(id),
     away: userAway,
@@ -582,7 +597,7 @@ const telegram = new TelegramService({
       return 'missing' in result ? 'файла больше нет' : 'error' in result ? result.error : null;
     },
   },
-  onChange: () => sendToWindow('telegram:changed', telegram.view()),
+  onChange: tellTelegram,
   dispatcher: cyborg,
 });
 onSessionEvent = (channel, payload) => {
@@ -649,7 +664,10 @@ function createWindow(bounds?: Electron.Rectangle): void {
   win.on('close', (event) => {
     if (!quitting && !confirmEndSessions()) event.preventDefault();
   });
-  win.on('closed', () => cyborgWindow.destroy());
+  win.on('closed', () => {
+    cyborgWindow.destroy();
+    closeListeners();
+  });
   // Ссылки открываются браузером системы через url:open, а не окном Electron с preload и доступом к каналам.
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -888,6 +906,12 @@ ipcMain.handle('remote:purge', (_event, projectId: unknown, host: unknown, sids:
   return remote.purge(project, host, sids as string[], force === true);
 });
 ipcMain.handle('telegram:view', () => telegram.view());
+ipcMain.handle('telegram:speech', (_event, action: unknown) => {
+  if (action === 'install') void speech.install();
+  else if (action === 'cancel') speech.cancel();
+  else if (action === 'remove') speech.remove();
+  return telegram.view();
+});
 ipcMain.handle('telegram:set-token', (_event, value: unknown) => telegram.setToken(value));
 ipcMain.handle('telegram:clear-token', () => telegram.clearToken());
 ipcMain.handle('telegram:enable', (_event, on: unknown) => telegram.setEnabled(on));
@@ -1352,6 +1376,7 @@ const releaseHeldLock = (): void => {
 };
 app.on('will-quit', releaseHeldLock);
 app.on('will-quit', () => telegram.close());
+app.on('will-quit', () => speech.close());
 app.on('will-quit', () => {
   cyborg.close();
   cyborgProcess.killAll();
@@ -1380,6 +1405,7 @@ app.whenReady().then(() => {
   createWindow();
   cyborg.reload();
   telegram.start();
+  speech.sweep();
 });
 app.on('window-all-closed', () => {
   telegram.close();

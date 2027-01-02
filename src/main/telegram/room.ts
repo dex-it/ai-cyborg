@@ -18,6 +18,7 @@ const COMMANDS = new Set(['sessions', 'workspaces', 'help', 'start']);
 
 const HELP = [
   'Тема - вкладка Cyborg: бот пишет туда, когда сессия закончила ход или ждёт, а твой текст уходит в эту сессию.',
+  'Голосовое - то же, что текст: компьютер с Cyborg распознаёт его и показывает, что услышал.',
   'Вопрос и разрешение решаются кнопками под сообщением либо в окне Cyborg - как раньше успеешь.',
   'Текст здесь, в общей теме, уходит сессии Cyborg, если она включена: она управляет вкладками по твоей просьбе.',
   '/sessions - все вкладки воркспейса с переходом в их темы.',
@@ -56,7 +57,7 @@ export class Room {
     this.topics = new Topics(chat, data, save, ports, boot, seats.here.file);
     this.notices = new Notices(chat, this.topics, buttons, ports, settings, ports.askGraceMs);
     this.asks = new Asks(chat, this.topics, this.notices, buttons, ports, data, save, reasonOnly);
-    this.inbox = new Inbox(chat, this.topics, buttons, ports.sessions, data, save, this.asks, (thread) => this.wayTo(thread), dispatcher);
+    this.inbox = new Inbox(chat, this.topics, buttons, ports.sessions, data, save, this.asks, (thread) => this.wayTo(thread), ports.speech, dispatcher);
     this.general = new GeneralTopic(chat, buttons, reasonOnly);
   }
 
@@ -144,7 +145,7 @@ export class Room {
 
   nonText(thread: number | undefined, message: number): void {
     if (thread !== undefined && !this.topics.byThread(thread)) return this.foreign(thread, []);
-    void this.chat.say(thread, { note: 'Не доставлено: бот понимает только текст' }, { replyTo: message, silent: true });
+    void this.chat.say(thread, { note: 'Не доставлено: бот понимает только текст и голосовые' }, { replyTo: message, silent: true });
   }
 
   private settle(items: InboxItem[]): void {
@@ -229,7 +230,7 @@ export class Room {
       const action = this.buttons.take(data);
       if (!action) {
         this.chat.answer(callback.id, data.startsWith(FULL_PREFIX) ? 'Текст больше не доступен' : 'Уже неактуально');
-        if (message) this.chat.dropButtons(message);
+        if (message) this.chat.dropButtons(message, (key) => this.buttons.isLive(key));
         return;
       }
       this.chat.answer(callback.id, (await action({ message, thread: callback.message?.message_thread_id })) ?? undefined);

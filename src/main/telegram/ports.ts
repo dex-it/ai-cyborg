@@ -12,6 +12,8 @@ export interface BotSessions {
 export interface BotPorts {
   sessions: BotSessions;
   asks: Pick<AskDesk, 'listen' | 'answer' | 'release'>;
+  /** Распознавание голосовых. */
+  speech: { problem(): string | null; hear(audio: Uint8Array, signal: AbortSignal): Promise<string> };
   projectName(id: string): string;
   /** Номер разговора удалённой вкладки на хосте; null - вкладка локальная. */
   remoteSid(id: number): string | null;

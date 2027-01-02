@@ -6,7 +6,7 @@ import { stateText } from '../src/shared/telegram';
 import { TelegramApi, TelegramError, type Fetch } from '../src/main/telegram/api';
 import { bound, OWNER, settle, STRANGER, telegramRig, TOKEN } from './telegram-rig';
 
-const reply = (status: number, body: unknown, date = new Date().toUTCString()): Awaited<ReturnType<Fetch>> => ({ status, headers: { get: (name) => (name === 'date' ? date : null) }, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
+const reply = (status: number, body: unknown, date = new Date().toUTCString()): Awaited<ReturnType<Fetch>> => ({ status, headers: { get: (name) => (name === 'date' ? date : null) }, text: async () => (typeof body === 'string' ? body : JSON.stringify(body)), arrayBuffer: async () => (body instanceof ArrayBuffer ? body : new ArrayBuffer(0)) });
 const rejection = async (run: Promise<unknown>): Promise<TelegramError> => run.then(() => assert.fail('ошибки нет'), (e) => e);
 
 describe('вызовы Bot API', () => {
@@ -33,6 +33,40 @@ describe('вызовы Bot API', () => {
     const wait = await rejection(new TelegramApi(TOKEN, async () => reply(429, { ok: false, description: 'Too Many Requests', parameters: { retry_after: 7 } })).call('sendMessage'));
     assert.deepEqual([wait.code, wait.retryAfterMs, wait.transient], [429, 7000, true]);
     assert.equal((await rejection(new TelegramApi(TOKEN, async () => reply(502, '<html>')).call('getMe'))).transient, true);
+  });
+
+  it('файл скачивается по пути из getFile, ошибка не несёт токена (FR-25001, NFR-25002)', async () => {
+    const urls: string[] = [];
+    const api = new TelegramApi(TOKEN, async (url, { method }) => {
+      urls.push(`${method} ${url}`);
+      return url.endsWith('/getFile') ? reply(200, { ok: true, result: { file_path: 'voice/file_1.oga' } }) : reply(200, new Uint8Array([1, 2, 3]).buffer);
+    });
+    assert.deepEqual([...(await api.download('id', new AbortController().signal))], [1, 2, 3]);
+    assert.equal(urls[1], `GET https://api.telegram.org/file/bot${TOKEN}/voice/file_1.oga`);
+    const broken = (path: string) => new TelegramApi(TOKEN, async (url) => (url.endsWith('/getFile') ? reply(200, { ok: true, result: { file_path: path } }) : reply(404, `нет ${TOKEN}`)));
+    for (const path of ['voice/1.oga', '../getMe', 'a?b']) {
+      const error = await rejection(broken(path).download('id', new AbortController().signal));
+      assert.match(error.message, /не отдал файл/);
+      assert.doesNotMatch(error.message, new RegExp(TOKEN));
+    }
+  });
+
+  it('обрыв скачивания повторяется, отмена - нет', async () => {
+    let calls = 0;
+    const api = new TelegramApi(TOKEN, async (url, { signal }) => {
+      signal.throwIfAborted();
+      if (url.endsWith('/getFile')) return reply(200, { ok: true, result: { file_path: 'voice/1.oga' } });
+      if (++calls === 1) throw new Error('обрыв');
+      return reply(200, new Uint8Array([7]).buffer);
+    });
+    assert.deepEqual([...(await api.download('id', new AbortController().signal))], [7]);
+    await rejection(api.download('id', AbortSignal.abort()));
+    assert.equal(calls, 2);
+  });
+
+  it('отмена не ждёт паузы, которую просит Telegram (FR-25002)', async () => {
+    const api = new TelegramApi(TOKEN, async () => reply(429, { ok: false, description: 'Too Many Requests', parameters: { retry_after: 3600 } }));
+    await assert.rejects(api.download('id', AbortSignal.timeout(20)), { name: 'AbortError' });
   });
 
   it('часы берутся из ответа Telegram', async () => {
