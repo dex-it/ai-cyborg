@@ -924,8 +924,11 @@ describe('вкладка «Cyborg» полосы сессий', () => {
     const tab = cyborgTab(rig.service.view());
     assert.deepEqual([tab?.level, tab?.cards], ['attention', 1]);
     assert.match(tab?.state ?? '', /ждут подтверждения: 1/);
+    rig.service.setModel('haiku');
     rig.service.setEnabled(false);
     assert.equal(level(), 'off');
+    const off = cyborgTab(rig.service.view());
+    assert.deepEqual([off?.enabled, off?.model], [false, 'haiku']);
     rig.env.workspace = null;
     rig.service.reload();
     assert.equal(cyborgTab(rig.service.view()), null);

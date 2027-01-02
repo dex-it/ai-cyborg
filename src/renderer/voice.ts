@@ -32,7 +32,7 @@ export async function hear({ names, words }: { names: string; words: string }): 
   if (!sound) return { problem: 'запись не читается' };
   if (sound.duration > VOICE_MAX_S + 5) return { problem: 'запись длиннее 5 минут' };
   const files = await Promise.all([load('engine').then(bytes), unpacked('model'), unpacked('silence')]).catch(() => null);
-  if (!files) return { problem: 'файлы распознавания испорчены: удали его и установи заново в окне «Telegram…»' };
+  if (!files) return { problem: 'файлы распознавания испорчены: удали его и установи заново в «Настройки → Telegram»' };
   const [engine, model, silence] = files;
   try {
     return { text: await recognize({ engine, model, silence, sound: mono(sound), names, words }) };

@@ -29,7 +29,7 @@ const UNSENT_MAX = 10;
 const STRAYS_MAX = 50;
 const REMINDER = '/sessions и темы вкладок работают';
 export const OFF_TEXT = 'сессия Cyborg выключена';
-export const HIDDEN_TEXT = 'в окне «Telegram» выбрано «Только причина», а ответы сессии Cyborg пересказывают ответы вкладок: пиши ей в окне «Сессия Cyborg»';
+export const HIDDEN_TEXT = 'в «Настройки → Telegram» выбрано «Только причина», а ответы сессии Cyborg пересказывают ответы вкладок: пиши ей в окне «Сессия Cyborg»';
 
 const forTopic = (origin?: Origin): boolean => origin?.by === 'topic' || (origin?.by === 'self' && origin.errand === 'topic');
 

@@ -1,5 +1,6 @@
 export const CYBORG_MODELS = ['sonnet', 'opus', 'haiku', 'fable'] as const;
 export type CyborgModel = (typeof CYBORG_MODELS)[number];
+export const CYBORG_MODEL_NAMES: Record<CyborgModel, string> = { sonnet: 'Sonnet', opus: 'Opus', haiku: 'Haiku', fable: 'Fable' };
 
 /** idle - включена, процесса ещё нет; stopped - не работает, причина в detail. */
 export type CyborgPhase = 'off' | 'idle' | 'checking' | 'starting' | 'waiting' | 'working' | 'asking' | 'stopped';
@@ -57,17 +58,19 @@ const PHASES: Record<CyborgPhase, string> = {
 
 export const phaseText = ({ phase, detail }: Pick<CyborgView, 'phase' | 'detail'>): string => `${PHASES[phase]}${detail ? `: ${detail}` : ''}`;
 
-/** Вкладка «Cyborg» полосы сессий: состояние и число карточек, содержания разговора в ней нет. */
+/** Вкладка «Cyborg» полосы сессий и раздел настроек: состояние, выбор человека и число карточек, содержания разговора в них нет. */
 export interface CyborgTab {
   level: 'off' | 'rest' | 'ready' | 'busy' | 'attention' | 'bad';
   state: string;
   cards: number;
+  enabled: boolean;
+  model: CyborgModel;
 }
 
 /** null - воркспейс не открыт, вкладки нет. */
 export function cyborgTab(view: CyborgView): CyborgTab | null {
   if (!view.workspace) return null;
-  const { phase, detail, cards } = view;
+  const { phase, detail, cards, enabled, model } = view;
   const level: CyborgTab['level'] =
     phase === 'off' ? 'off'
     : phase === 'stopped' ? 'bad'
@@ -75,7 +78,7 @@ export function cyborgTab(view: CyborgView): CyborgTab | null {
     : phase === 'idle' ? 'rest'
     : phase === 'waiting' ? 'ready'
     : 'busy';
-  return { level, state: [phaseText(view), cards.length ? `ждут подтверждения: ${cards.length}` : ''].filter(Boolean).join('; '), cards: cards.length };
+  return { level, state: [phaseText(view), cards.length ? `ждут подтверждения: ${cards.length}` : ''].filter(Boolean).join('; '), cards: cards.length, enabled, model };
 }
 
 export const actionText = (action: CyborgAction): string =>

@@ -1,15 +1,13 @@
 import type { MenuItemConstructorOptions } from 'electron';
 import path from 'node:path';
+import type { SettingsSection } from '../shared/settings';
 
-export const NOTIFICATIONS_MENU_ID = 'notifications';
 export const PROJECT_NEW_MENU_ID = 'project-new';
 export const PROJECT_PROPERTIES_MENU_ID = 'project-properties';
 export const BUTTONS_MENU_ID = 'buttons-edit';
 export const CLAUDE_MD_MENU_ID = 'claude-md-edit';
-export const HOSTS_MENU_ID = 'hosts';
-export const TELEGRAM_MENU_ID = 'telegram';
-export const CYBORG_MENU_ID = 'cyborg-session';
-export const ENV_MENU_ID = 'env-vars';
+export const SETTINGS_MENU_ID = 'settings';
+export const SETTINGS_ENV_MENU_ID = 'settings-env';
 export type SearchMode = 'files' | 'text' | 'changes';
 /** Пункты меню «Поиск» по режимам; доступны, пока выбран проект. */
 export const SEARCH_MENU_IDS: Record<SearchMode, string> = { files: 'search-files', text: 'search-text', changes: 'search-changes' };
@@ -41,11 +39,7 @@ export interface WorkspaceMenu {
   editProject(): void;
   editButtons(): void;
   editClaudeMd(): void;
-  env(): void;
-  hosts(): void;
-  telegram(): void;
-  fonts(): void;
-  cyborg(): void;
+  settings(section?: SettingsSection): void;
   search(mode: SearchMode): void;
   extensions(tab: ExtensionsTab): void;
   openUrl(url: string): void;
@@ -60,7 +54,7 @@ export const ISSUES_URL = 'https://github.com/dex-it/ai-cyborg/issues';
  * без вкладок: они не видны, не закрываются и мешают сменить ветку. Масштаб страницы (Cmd/Ctrl+0, +, -) занят
  * масштабом шрифта приложения. Стандартные роли остаются: правка (копирование и вставка в терминале macOS - Cmd+C/V),
  * окно, инструменты разработчика. Выход - не роль, а `quit`: вызывающий сначала спрашивает подтверждение, пока идут сессии.
- * Окна настроек нет, поэтому выключатель уведомлений о ждущих сессиях живёт в «Вид»; состояние галочки выставляет интерфейс.
+ * «Настройки…» - на месте, принятом системой: в меню приложения на macOS, в «Воркспейсе» на Linux и Windows.
  * Подписи заданы явно: стандартные роли Electron подписывает по-английски независимо от языка системы.
  * Порядок разделов - по платформенным правилам (macOS HIG, GNOME, Windows): меню приложения на macOS, «Воркспейс» на месте
  * «Файла», «Правка», «Вид», меню приложения («Поиск», «Расширения»), «Окно», «Справка». На Linux и Windows отдельного «Файла»
@@ -70,17 +64,22 @@ export const ISSUES_URL = 'https://github.com/dex-it/ai-cyborg/issues';
 export function appMenuTemplate(
   platform: NodeJS.Platform,
   quit: () => void,
-  toggleNotifications: (enabled: boolean) => void,
   workspace: WorkspaceMenu,
-  notificationsEnabled = true,
 ): MenuItemConstructorOptions[] {
   const mac = platform === 'darwin';
   const quitItem: MenuItemConstructorOptions = { label: mac ? 'Завершить Cyborg' : 'Выход', accelerator: 'CmdOrCtrl+Q', click: quit };
   const aboutItem: MenuItemConstructorOptions = { role: 'about', label: 'О программе Cyborg' };
+  // Скрытый пункт держит сочетание: «Окружение» открывается одним нажатием, как до общего окна.
+  const settingsItems: MenuItemConstructorOptions[] = [
+    { id: SETTINGS_MENU_ID, label: 'Настройки…', accelerator: 'CmdOrCtrl+,', click: () => workspace.settings() },
+    { id: SETTINGS_ENV_MENU_ID, label: 'Настройки: окружение', accelerator: 'CmdOrCtrl+Shift+E', visible: false, click: () => workspace.settings('env') },
+  ];
   const appMenu: MenuItemConstructorOptions = {
     label: 'Cyborg',
     submenu: [
       aboutItem,
+      { type: 'separator' },
+      ...settingsItems,
       { type: 'separator' },
       { role: 'services', label: 'Службы' },
       { type: 'separator' },
@@ -107,12 +106,7 @@ export function appMenuTemplate(
       { type: 'separator' },
       { id: BUTTONS_MENU_ID, label: 'Кнопки…', click: () => workspace.editButtons() },
       { id: CLAUDE_MD_MENU_ID, label: 'Глобальный CLAUDE.md…', click: () => workspace.editClaudeMd() },
-      { type: 'separator' },
-      { id: ENV_MENU_ID, label: 'Окружение…', accelerator: 'CmdOrCtrl+Shift+E', click: () => workspace.env() },
-      { id: HOSTS_MENU_ID, label: 'Хосты…', click: () => workspace.hosts() },
-      { id: TELEGRAM_MENU_ID, label: 'Telegram…', click: () => workspace.telegram() },
-      { id: CYBORG_MENU_ID, label: 'Сессия Cyborg…', enabled: workspace.hasWorkspace, click: () => workspace.cyborg() },
-      ...(mac ? [] : [{ type: 'separator' } as MenuItemConstructorOptions, quitItem]),
+      ...(mac ? [] : [{ type: 'separator' } as MenuItemConstructorOptions, ...settingsItems, { type: 'separator' } as MenuItemConstructorOptions, quitItem]),
     ],
   };
   const editMenu: MenuItemConstructorOptions = {
@@ -131,15 +125,6 @@ export function appMenuTemplate(
   const viewMenu: MenuItemConstructorOptions = {
     label: 'Вид',
     submenu: [
-      {
-        id: NOTIFICATIONS_MENU_ID,
-        label: 'Уведомления о ждущих сессиях',
-        type: 'checkbox',
-        checked: notificationsEnabled,
-        click: (item) => toggleNotifications(item.checked),
-      },
-      { label: 'Шрифты…', click: () => workspace.fonts() },
-      { type: 'separator' },
       { role: 'togglefullscreen', label: 'Во весь экран' },
       { type: 'separator' },
       { role: 'toggleDevTools', label: 'Инструменты разработчика' },

@@ -28,7 +28,7 @@ export const PRELAUNCH_GATE = [
   'cyborg_prelaunch() { eval "$CYBORG_PRELAUNCH"; }',
   'if cyborg_prelaunch; then :; else',
   '  cyborg_code=$?',
-  "  printf '\\n\\033[1mКоманда перед запуском Claude завершилась с ошибкой (код %s).\\033[0m Её окружение могло не примениться. Команда задана в окне «Окружение».\\n\\n' \"$cyborg_code\"",
+  "  printf '\\n\\033[1mКоманда перед запуском Claude завершилась с ошибкой (код %s).\\033[0m Её окружение могло не примениться. Команда задана в «Настройки → Окружение».\\n\\n' \"$cyborg_code\"",
   "  printf 'Enter - всё равно запустить Claude, Ctrl+C - закрыть вкладку.\\n'",
   '  read -r _ || exit 1',
   'fi',

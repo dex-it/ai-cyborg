@@ -44,7 +44,7 @@ class FakeNode {
 }
 
 const ids = new Map<string, FakeNode>();
-for (const id of ['env-dialog', 'env-body', 'env-error', 'env-close', 'env-add', 'env-unset-new', 'env-new-name', 'env-names', 'env-prelaunch', 'env-prelaunch-title', 'env-prelaunch-command', 'env-prelaunch-direnv']) ids.set(id, new FakeNode('div'));
+for (const id of ['env-body', 'env-error', 'env-add', 'env-unset-new', 'env-new-name', 'env-names', 'env-prelaunch', 'env-prelaunch-none', 'env-prelaunch-title', 'env-prelaunch-command', 'env-prelaunch-direnv']) ids.set(id, new FakeNode('div'));
 Object.assign(globalThis, {
   window: { innerHeight: 900 },
   document: { createElement: (tag: string) => new FakeNode(tag), createElementNS: (_ns: string, tag: string) => new FakeNode(tag), getElementById: (id: string) => ids.get(id) },
@@ -68,8 +68,8 @@ const variable = (over: Partial<EnvVarView>): EnvVarView => ({
   ...over,
 });
 
-async function open(v: EnvVarView, failureOutput: string | null = null) {
-  const { EnvDialog } = await import('../src/renderer/env-dialog');
+async function open(v: EnvVarView, failureOutput: string | null = null, revealValue: () => Promise<string | null> = async () => null) {
+  const { EnvPage } = await import('../src/renderer/env-page');
   const view: EnvView = { vars: [v], problems: [], starting: true };
   const selected: [string, string][] = [];
   const api = {
@@ -80,16 +80,17 @@ async function open(v: EnvVarView, failureOutput: string | null = null) {
     envUntouch: async () => {},
     envRemove: async () => {},
     envCancel: async () => {},
-    envReveal: async () => null,
+    envReveal: revealValue,
     envFailureOutput: async () => failureOutput,
     envNames: async () => ['HOME', 'TOKEN', 'ZZ_KEY'],
     prelaunchView: async () => ({ command: '', direnv: '' }),
     prelaunchSave: async () => {},
   };
-  ids.get('env-dialog')!.open = false;
-  await new EnvDialog(api).open();
+  const page = new EnvPage(api);
+  await page.show();
   const nodes = ids.get('env-body')!.all();
   return {
+    page,
     selected,
     body: () => ids.get('env-body')!.all(),
     radios: nodes.filter((n) => n.type === 'radio'),
@@ -98,7 +99,7 @@ async function open(v: EnvVarView, failureOutput: string | null = null) {
   };
 }
 
-describe('окно «Окружение»: выбор кандидата во время вычисления', () => {
+describe('раздел «Окружение»: выбор кандидата во время вычисления', () => {
   for (const [title, v] of [
     ['стартовое вычисление выбранного выражения', variable({})],
     ['вычисление, начатое выбором человека (кандидат ещё не выбран)', variable({ choice: { kind: 'untouched' } })],
@@ -125,7 +126,7 @@ describe('окно «Окружение»: выбор кандидата во в
   });
 });
 
-describe('окно «Окружение»: показ значения', () => {
+describe('раздел «Окружение»: показ значения', () => {
   it('у выбранного вычисленного выражения - ↻ и показ значения; у выбранного литерала их нет', async () => {
     const expr = await open(variable({ status: { kind: 'idle' } }));
     assert.equal(expr.again().length, 1);
@@ -134,13 +135,34 @@ describe('окно «Окружение»: показ значения', () => {
     assert.equal(literal.again().length, 0);
     assert.equal(literal.reveal().length, 0, 'литерал и так виден в поле');
   });
+  it('раскрытое значение не переживает уход из раздела, в том числе пришедшее после ухода', async () => {
+    let answer = (_value: string): void => {};
+    const reveal = (): Promise<string> => new Promise((resolve) => { answer = resolve; });
+    const { page, body, reveal: eye } = await open(variable({ status: { kind: 'idle' } }), null, reveal);
+    const secret = (): boolean => body().some((n) => n.textContent === 's3cret');
+    const settle = () => new Promise((r) => setImmediate(r));
+    eye()[0].fire('click');
+    answer('s3cret');
+    await settle();
+    assert.equal(secret(), true);
+    page.hide();
+    await page.show();
+    assert.equal(secret(), false);
+    body().find((n) => n.attrs['aria-label'] === 'Показать значение')!.fire('click');
+    page.hide();
+    answer('s3cret');
+    await settle();
+    assert.equal(secret(), false);
+    await page.show();
+    assert.equal(secret(), false);
+  });
   it('пока выражение вычисляется или значения нет, показа нет', async () => {
     assert.equal((await open(variable({}))).reveal().length, 0);
     assert.equal((await open(variable({ status: { kind: 'idle' }, unapplied: true }))).reveal().length, 0);
   });
 });
 
-describe('окно «Окружение»: вывод ошибки и подсказка к команде', () => {
+describe('раздел «Окружение»: вывод ошибки и подсказка к команде', () => {
   it('вывод ошибки вычисления не показан, пока не нажата «Показать вывод команды»', async () => {
     const { body } = await open(variable({ choice: { kind: 'untouched' }, status: { kind: 'failed', reason: 'команда завершилась с ошибкой', output: true } }), '/bin/sh: 1: sk-secret: not found');
     assert.ok(!body().some((n) => n.textContent.includes('sk-secret')));
@@ -162,7 +184,7 @@ describe('окно «Окружение»: вывод ошибки и подск
   });
 });
 
-describe('окно «Окружение»: подсказка имени', () => {
+describe('раздел «Окружение»: подсказка имени', () => {
   it('поле нового имени подсказывает унаследованные имена, кроме заведённых; клик подставляет имя', async () => {
     await open(variable({}));
     const input = ids.get('env-new-name')!;
@@ -182,10 +204,10 @@ describe('окно «Окружение»: подсказка имени', () =>
   });
 });
 
-describe('окно «Окружение»: команда перед запуском Claude', () => {
+describe('раздел «Окружение»: команда перед запуском Claude', () => {
   const node = (id: string) => ids.get(id)!;
   const openWith = async (project: { id: string; name: string } | null, stored: string | Error, saveError?: Error) => {
-    const { EnvDialog } = await import('../src/renderer/env-dialog');
+    const { EnvPage } = await import('../src/renderer/env-page');
     const saved: [string, string][] = [];
     const view: EnvView = { vars: [], problems: [], starting: false };
     const api = {
@@ -208,9 +230,10 @@ describe('окно «Окружение»: команда перед запус�
         if (saveError) throw saveError;
       },
     };
-    for (const id of ['env-dialog', 'env-prelaunch-command', 'env-prelaunch-direnv']) ids.set(id, new FakeNode('div'));
-    await new EnvDialog(api, () => project).open();
-    return saved;
+    for (const id of ['env-prelaunch-command', 'env-prelaunch-direnv']) ids.set(id, new FakeNode('div'));
+    const page = new EnvPage(api, () => project);
+    await page.show();
+    return { saved, page };
   };
   const type = (value: string) => {
     node('env-prelaunch-command').value = value;
@@ -218,19 +241,22 @@ describe('окно «Окружение»: команда перед запус�
   };
   const settle = () => new Promise((r) => setTimeout(r, 0));
 
-  it('без выбранного проекта поля нет; у проекта - его имя и сохранённая команда', async () => {
+  it('без выбранного проекта поля нет и сказано почему; у проекта - его имя и сохранённая команда', async () => {
     await openWith(null, 'x');
     assert.equal(node('env-prelaunch').hidden, true);
+    assert.equal(node('env-prelaunch-none').hidden, false);
     await openWith({ id: 'p', name: 'Шлюз' }, '. ./env');
     assert.equal(node('env-prelaunch').hidden, false);
     assert.match(node('env-prelaunch-title').textContent, /Шлюз/);
     assert.equal(node('env-prelaunch-command').value, '. ./env');
+    await openWith(null, 'x');
+    assert.equal(node('env-prelaunch-title').textContent, 'Команда перед запуском Claude', 'имя удалённого проекта не остаётся');
   });
 
   it('кнопка direnv видна только у пустого поля, подставляет команду и сохраняет её', async () => {
     await openWith({ id: 'p', name: 'P' }, 'своя');
     assert.equal(node('env-prelaunch-direnv').hidden, true);
-    const saved = await openWith({ id: 'p', name: 'P' }, '');
+    const { saved } = await openWith({ id: 'p', name: 'P' }, '');
     assert.equal(node('env-prelaunch-direnv').hidden, false);
     node('env-prelaunch-direnv').fire('click');
     assert.deepEqual(saved, [['p', 'загрузить envrc']]);
@@ -238,26 +264,34 @@ describe('окно «Окружение»: команда перед запус�
     assert.equal(node('env-prelaunch-direnv').hidden, true);
   });
 
-  it('правка сохраняется один раз - по уходу из поля или закрытию окна; без правки записи нет', async () => {
-    const saved = await openWith({ id: 'p', name: 'P' }, 'a');
+  it('правка сохраняется один раз - по уходу из поля или из раздела; без правки записи нет', async () => {
+    const { saved, page } = await openWith({ id: 'p', name: 'P' }, 'a');
     node('env-prelaunch-command').fire('change');
     assert.deepEqual(saved, []);
     type('b');
     node('env-prelaunch-command').fire('change');
-    node('env-dialog').open = false;
-    node('env-dialog').fire('close');
+    page.hide();
     assert.deepEqual(saved, [['p', 'b']]);
     const closing = await openWith({ id: 'p', name: 'P' }, 'a');
     type('');
-    node('env-dialog').open = false;
-    node('env-dialog').fire('close');
-    assert.deepEqual(closing, [['p', '']]);
+    closing.page.hide();
+    assert.deepEqual(closing.saved, [['p', '']]);
+  });
+
+  it('отказ записи при уходе из раздела показан сообщением: строки ошибки человек уже не видит', async () => {
+    const { page } = await openWith({ id: 'p', name: 'P' }, 'a', new Error('Диск полон'));
+    const alerts: string[] = [];
+    Object.assign(globalThis, { alert: (text: string) => alerts.push(text) });
+    type('b');
+    page.hide();
+    await settle();
+    assert.deepEqual(alerts, ['Команда перед запуском Claude не сохранена: Диск полон']);
   });
 
   it('отказ чтения и записи виден в окне', async () => {
     await openWith({ id: 'p', name: 'P' }, new Error("Error invoking remote method 'prelaunch:view': Error: Файл повреждён"));
     assert.equal(node('env-error').textContent, 'Файл повреждён');
-    const saved = await openWith({ id: 'p', name: 'P' }, 'a', new Error('Команда содержит NUL'));
+    const { saved } = await openWith({ id: 'p', name: 'P' }, 'a', new Error('Команда содержит NUL'));
     type('b');
     node('env-prelaunch-command').fire('change');
     await settle();

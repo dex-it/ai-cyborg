@@ -1048,7 +1048,7 @@ describe('доступы git и Claude', () => {
   it('claude на хосте без входа: без токена - отказ с подсказкой, с токеном - запуск', async (t) => {
     const { ssh } = world(t);
     ssh.preflight = ((base) => (home: string) => base(home).replace('{"loggedIn":true}', '{"loggedIn":false}'))(ssh.preflight);
-    await assert.rejects(side(t, ssh).remote.create(project, human, { origin: 'human' }), /не залогинен[\s\S]*Хосты…/);
+    await assert.rejects(side(t, ssh).remote.create(project, human, { origin: 'human' }), /не залогинен[\s\S]*Настройки → Хосты/);
     const info = await side(t, ssh, { deps: { claudeToken: () => CLAUDE } }).remote.create(project, human, { origin: 'human' });
     assert.equal(info.host, 'dev1');
   });
@@ -1249,7 +1249,7 @@ describe('удалённые сессии и окружение Cyborg', () => {
       inherit(t, 'sk-ant-oat01-INHERITED');
       const { env } = managed(t, [unsetDef(token)]);
       const a = side(t, ssh, { deps: { env, claudeToken: () => null } });
-      await assert.rejects(a.remote.create(project, human, { origin: 'human' }), /не залогинен: .*вкладка «Вход Claude»/);
+      await assert.rejects(a.remote.create(project, human, { origin: 'human' }), /не залогинен: .*«Настройки → Хосты», «Вход Claude»/);
       assert.equal(ssh.seen.some((m) => m.type === 'spawn'), false);
     });
 
@@ -1260,7 +1260,7 @@ describe('удалённые сессии и окружение Cyborg', () => {
       const a = side(t, ssh, { deps: { claudeToken: () => saved } });
       await a.remote.create(project, human, { origin: 'human' });
       saved = null;
-      await assert.rejects(a.remote.create(project, human, { origin: 'human' }), /не залогинен: .*вкладка «Вход Claude»/);
+      await assert.rejects(a.remote.create(project, human, { origin: 'human' }), /не залогинен: .*«Настройки → Хосты», «Вход Claude»/);
       assert.equal(ssh.seen.filter((m) => m.type === 'spawn').length, 1);
     });
 

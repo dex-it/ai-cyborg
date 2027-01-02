@@ -8,7 +8,7 @@ export interface NotifyPort {
 
 const NOTIFICATIONS_KEY = 'cyborg.notifications';
 
-/** Уведомления рабочего стола о ждущих сессиях: когда показать и когда погасить. Выключатель хранится в окне, меню только отражает его. */
+/** Уведомления рабочего стола о ждущих сессиях: когда показать и когда погасить. Выключатель хранится в окне, главный процесс только знает о нём. */
 export class WaitNotifier {
   private enabled: boolean;
   private readonly shown = new Set<number>();
@@ -18,6 +18,10 @@ export class WaitNotifier {
   constructor(private readonly port: NotifyPort) {
     this.enabled = readPref(NOTIFICATIONS_KEY) !== 'off';
     port.notificationsState(this.enabled);
+  }
+
+  get on(): boolean {
+    return this.enabled;
   }
 
   setEnabled(enabled: boolean): void {

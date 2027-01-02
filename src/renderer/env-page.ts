@@ -53,14 +53,13 @@ const icon = (glyph: string | { path: string }, label: string, onClick: () => vo
   return b;
 };
 
-/** Окно «Окружение»: переменные, кандидаты (значение либо выражение) и три состояния; все изменения идут через главный процесс. */
-export class EnvDialog {
-  private readonly dialog = byId<HTMLDialogElement>('env-dialog');
+/** Раздел «Окружение»: переменные, кандидаты (значение либо выражение) и три состояния; все изменения идут через главный процесс. */
+export class EnvPage {
   private readonly body = byId('env-body');
   private readonly error = byId('env-error');
   private readonly nameInput = byId<HTMLInputElement>('env-new-name');
   private readonly names = byId('env-names');
-  /** Имена унаследованного окружения - подсказка поля нового имени; перечитываются при открытии окна. */
+  /** Имена унаследованного окружения - подсказка поля нового имени; перечитываются при открытии раздела. */
   private inheritedNames: string[] = [];
   private readonly prelaunch = byId('env-prelaunch');
   private readonly prelaunchCommand = byId<HTMLTextAreaElement>('env-prelaunch-command');
@@ -69,8 +68,11 @@ export class EnvDialog {
   private prelaunchOf: { project: string; saved: string; direnv: string } | null = null;
   private shownNames: string[] = [];
   private activeName = -1;
+  /** Номер показа раздела; 0 - раздел скрыт. Ответ, пришедший к прошлому показу, не применяется. */
+  private visit = 0;
+  private visits = 0;
   private view: EnvView = { vars: [], problems: [], starting: false };
-  /** Раскрытые «Показать» значения: до закрытия окна; запись верна, пока состояние переменной то же. */
+  /** Раскрытые «Показать» значения: до ухода из раздела; запись верна, пока состояние переменной то же. */
   private readonly revealed = new Map<string, { value: string; stamp: string }>();
   /** Вывод ошибки, раскрытый кнопкой: держится, пока у переменной та же неудача. */
   private readonly outputs = new Map<string, string>();
@@ -81,14 +83,6 @@ export class EnvDialog {
     private readonly api: EnvApi,
     private readonly project: () => { id: string; name: string } | null = () => null,
   ) {
-    byId('env-close').addEventListener('click', () => this.dialog.close());
-    this.dialog.addEventListener('close', () => {
-      if (this.dialog.open) return;
-      void this.savePrelaunch();
-      this.revealed.clear();
-      this.adding.clear();
-      this.body.replaceChildren();
-    });
     byId('env-add').addEventListener('click', () => void this.addVar(this.nameInput));
     byId('env-unset-new').addEventListener('click', () => void this.unsetNew(this.nameInput));
     this.prelaunchCommand.addEventListener('input', () => this.syncDirenv());
@@ -125,7 +119,7 @@ export class EnvDialog {
     const below = window.innerHeight - box.bottom;
     this.names.style.left = `${box.left}px`;
     this.names.style.width = `${box.width}px`;
-    // Окно растёт туда, где больше места: поле стоит внизу окна «Окружение».
+    // Окно растёт туда, где больше места: поле стоит внизу раздела.
     if (below >= 160 || below >= box.top) {
       this.names.style.top = `${box.bottom + 2}px`;
       this.names.style.bottom = '';
@@ -171,41 +165,56 @@ export class EnvDialog {
       e.preventDefault();
       this.pickName(this.shownNames[this.activeName]);
     } else if (e.key === 'Escape') {
-      // Escape закрывает список, а не окно «Окружение».
+      // Escape закрывает список, а не окно настроек.
       e.preventDefault();
       e.stopPropagation();
       this.hideSuggest();
     }
   }
 
-  async open(): Promise<void> {
-    if (this.dialog.open) return;
-    this.revealed.clear();
+  async show(): Promise<void> {
+    const visit = (this.visit = ++this.visits);
     this.outputs.clear();
     this.showError('');
-    [this.view, this.inheritedNames] = await Promise.all([this.api.envView(), this.api.envNames().catch(() => [])]);
-    await this.loadPrelaunch();
-    this.hideSuggest();
-    this.render();
-    this.dialog.showModal();
+    const [view, names] = await Promise.all([this.api.envView(), this.api.envNames().catch(() => []), this.loadPrelaunch(visit)]);
+    if (visit !== this.visit) return;
+    this.inheritedNames = names;
+    this.update(view);
   }
 
-  private async loadPrelaunch(): Promise<void> {
+  hide(): void {
+    this.visit = 0;
+    void this.savePrelaunch();
+    this.prelaunchOf = null;
+    this.hideSuggest();
+    this.revealed.clear();
+    this.adding.clear();
+    this.body.replaceChildren();
+  }
+
+  private async loadPrelaunch(visit: number): Promise<void> {
     const project = this.project();
     this.prelaunchOf = null;
     this.prelaunchCommand.value = '';
+    // До ответа ввод закрыт: набранное затёрла бы пришедшая команда.
+    this.prelaunchCommand.disabled = true;
+    this.prelaunchDirenv.hidden = true;
     this.prelaunch.hidden = !project;
+    byId('env-prelaunch-none').hidden = !!project;
+    byId('env-prelaunch-title').textContent = `Команда перед запуском Claude${project ? ` · ${project.name}` : ''}`;
     if (!project) return;
-    byId('env-prelaunch-title').textContent = `Команда перед запуском Claude · ${project.name}`;
     try {
       const { command, direnv } = await this.api.prelaunchView(project.id);
+      if (visit !== this.visit) return;
       this.prelaunchOf = { project: project.id, saved: command, direnv };
       this.prelaunchCommand.value = command;
     } catch (error) {
+      if (visit !== this.visit) return;
       // Поле остаётся рабочим: сохранение новой команды чинит повреждённый файл.
       this.prelaunchOf = { project: project.id, saved: '', direnv: '' };
       this.showError(ipcErrorText(error));
     }
+    this.prelaunchCommand.disabled = false;
     this.syncDirenv();
   }
 
@@ -216,23 +225,25 @@ export class EnvDialog {
 
   private async savePrelaunch(): Promise<void> {
     const of = this.prelaunchOf;
+    const visit = this.visit;
     const command = this.prelaunchCommand.value;
     if (!of || command === of.saved) return;
     const before = of.saved;
     of.saved = command;
     try {
       await this.api.prelaunchSave(of.project, command);
-      this.showError('');
+      if (visit === this.visit) this.showError('');
     } catch (error) {
       of.saved = before;
-      this.showError(ipcErrorText(error));
+      if (visit && visit === this.visit) this.showError(ipcErrorText(error));
+      else alert(`Команда перед запуском Claude не сохранена: ${ipcErrorText(error)}`);
     }
   }
 
-  /** Главный процесс прислал состояние: окно перерисовывается, пока открыто. */
+  /** Главный процесс прислал состояние: раздел перерисовывается, пока показан. */
   update(view: EnvView): void {
     this.view = view;
-    if (this.dialog.open) this.render();
+    if (this.visit) this.render();
   }
 
   private showError(text: string): void {
@@ -402,13 +413,17 @@ export class EnvDialog {
   }
 
   private async showOutput(name: string): Promise<void> {
+    const visit = this.visit;
     const output = await this.api.envFailureOutput(name).catch(() => null);
+    if (visit !== this.visit) return;
     if (output !== null) this.outputs.set(name, output);
     this.render();
   }
 
   private async reveal(name: string): Promise<void> {
+    const visit = this.visit;
     const value = await this.api.envReveal(name).catch(() => null);
+    if (visit !== this.visit) return;
     const v = this.view.vars.find((x) => x.name === name);
     if (v) this.revealed.set(name, { value: value ?? 'не задана', stamp: revealStamp(v) });
     this.render();

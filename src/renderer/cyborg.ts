@@ -1,6 +1,6 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
-import { CYBORG_MODELS, phaseText, type CyborgAction, type CyborgCard, type CyborgModel, type CyborgView } from '../shared/cyborg';
+import { CYBORG_MODELS, CYBORG_MODEL_NAMES, phaseText, type CyborgAction, type CyborgCard, type CyborgModel, type CyborgView } from '../shared/cyborg';
 import type { CyborgOutput, CyborgWindowApi } from '../shared/cyborg-window';
 import { byId, el } from './dom';
 import { ipcErrorText } from './ipc-error';
@@ -18,8 +18,7 @@ const host = byId('cyborg-host');
 const errorLine = byId('cyborg-error');
 const mac = isMac(api.platform);
 
-const MODEL_NAMES: Record<CyborgModel, string> = { sonnet: 'Sonnet', opus: 'Opus', haiku: 'Haiku', fable: 'Fable' };
-model.append(...CYBORG_MODELS.map((name) => new Option(MODEL_NAMES[name], name)));
+model.append(...CYBORG_MODELS.map((name) => new Option(CYBORG_MODEL_NAMES[name], name)));
 
 const term = new Terminal({
   fontFamily: 'monospace',

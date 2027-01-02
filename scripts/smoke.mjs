@@ -857,7 +857,7 @@ async function main() {
     .then((found) => found.flat().map((f) => [f.weight, f.style, f.status].join(" ")))`);
   assert.deepEqual(faces, ['400 normal loaded', '700 normal loaded', '400 italic loaded', '700 italic loaded'], 'вложенный JetBrains Mono не загружен');
   const treeFont = await familyOf('#tree');
-  assert.equal(await clickMenu(mainEv, 'Шрифты…', 'Вид'), true, '«Шрифты…» недоступно');
+  await openSettings(mainEv, ev, 'general');
   await waitFor('список шрифтов системы', async () => (await ev('document.querySelectorAll("#fonts-tree optgroup").length')) === 2);
   const consoleFont = await ev('[...document.querySelectorAll("#fonts-terminal optgroup option")].map((o) => o.value).find((v) => v !== "JetBrains Mono")');
   assert.ok(consoleFont, 'в системе нет второго моноширинного шрифта');
@@ -870,8 +870,7 @@ async function main() {
   await ev('document.querySelector("#fonts-reset").click()');
   await waitFor('шрифт консоли по умолчанию', async () => /^"?JetBrains Mono/.test(await familyOf('.xterm-rows')));
   assert.equal(await familyOf('#tree'), treeFont);
-  await ev('document.querySelector("#fonts-dialog button[value=close]").click()');
-  await waitFor('окно шрифтов закрыто', async () => (await ev('document.querySelector("#fonts-dialog").open')) === false);
+  await closeSettings(ev);
   log('шрифты: вложенный JetBrains Mono, выбор для консоли и дерева, возврат к умолчанию');
 
   // Окружение: значение выражения из хранилища секретов видно новой сессии, прежние вкладки помечены устаревшими.
@@ -879,8 +878,7 @@ async function main() {
   writeFileSync(join(base, 'pass', 'smoke', 'token'), 'smoke-secret\n');
   const staleBefore = await ev('document.querySelectorAll("#session-list .env-stale").length');
   assert.equal(staleBefore, 0, 'вкладка помечена устаревшей до смены окружения');
-  assert.equal(await clickMenu(mainEv, 'Окружение…'), true, '«Окружение…» недоступно');
-  await waitFor('окно «Окружение» открыто', async () => (await ev('document.querySelector("#env-dialog").open')) === true);
+  await openSettings(mainEv, ev, 'env');
   await ev('(() => { document.querySelector("#env-new-name").value = "SMOKE_ENV"; document.querySelector("#env-add").click(); })()');
   await waitFor('переменная появилась в окне', async () => /SMOKE_ENV/.test(await text('#env-body')));
   const envView = await ev('window.cyborg.envSave([{ name: "SMOKE_ENV", candidates: [{ kind: "literal", value: "smoke-value" }, { kind: "expr", command: "pass show smoke/token" }] }])');
@@ -889,32 +887,37 @@ async function main() {
   assert.equal(await ev('window.cyborg.envReveal("SMOKE_ENV")'), 'smoke-secret', 'значение выражения не вычислено');
   assert.ok(!readFileSync(join(userData, 'env-vars.json'), 'utf8').includes('smoke-secret'), 'значение выражения попало на диск');
   await waitFor('прежняя вкладка помечена устаревшей', async () => (await ev('document.querySelectorAll("#session-list .env-stale").length')) >= 1);
-  await ev('document.querySelector("#env-close").click()');
-  const envOpen = () => ev('document.querySelector("#env-dialog").open');
-  await waitFor('окно «Окружение» закрыто', async () => (await envOpen()) === false);
-  // Ускоритель меню CDP-нажатием не сработать: проверяем, что он назначен, и открываем тем же пунктом.
-  assert.equal(await mainEv(`process.mainModule.require('electron').Menu.getApplicationMenu().items.find((i) => i.label === 'Воркспейс').submenu.items.find((i) => i.label === 'Окружение…').accelerator`), 'CmdOrCtrl+Shift+E', 'у «Окружение…» нет сочетания');
-  assert.equal(await clickMenu(mainEv, 'Окружение…'), true, '«Окружение…» недоступно');
-  await waitFor('окно «Окружение» повторно из меню', async () => (await envOpen()) === true);
+  await closeSettings(ev);
+  // Ускоритель меню CDP-нажатием не сработать: проверяем, что оба назначены.
+  const accelerator = (label) => mainEv(`process.mainModule.require('electron').Menu.getApplicationMenu().items.find((i) => i.label === ${JSON.stringify(settingsMenu)}).submenu.items.find((i) => i.label === ${JSON.stringify(label)}).accelerator`);
+  assert.deepEqual([await accelerator('Настройки…'), await accelerator('Настройки: окружение')], ['CmdOrCtrl+,', 'CmdOrCtrl+Shift+E']);
+  await openSettings(mainEv, ev, 'env');
+  await waitFor('переменные показаны', async () => /SMOKE_ENV/.test(await text('#env-body')));
   assert.equal(await ev('document.querySelectorAll("#env-body .env-var[data-name=SMOKE_ENV]").length'), 1, 'при открытии нет карточки переменной из файла');
   const revealButton = 'document.querySelector("#env-body .env-var[data-name=SMOKE_ENV] button[aria-label=\\"Показать значение\\"]")';
   await waitFor('кнопка «Показать значение»', async () => (await ev(`!!${revealButton}`)) === true);
   await ev(`${revealButton}.click()`);
   await waitFor('значение раскрыто', async () => /smoke-secret/.test(await text('#env-body .env-value')));
-  await ev('document.querySelector("#env-close").click()');
-  await waitFor('окно «Окружение» закрыто снова', async () => (await envOpen()) === false);
+  await ev('document.querySelector("#settings-tab-general").click(); document.querySelector("#settings-tab-env").click()');
+  await waitFor('переменные показаны снова', async () => (await ev(`!!${revealButton}`)) === true);
+  assert.equal(await ev('document.querySelectorAll("#env-body .env-value").length'), 0, 'раскрытое значение пережило смену раздела');
+  await ev(`${revealButton}.click()`);
+  await waitFor('значение раскрыто снова', async () => /smoke-secret/.test(await text('#env-body .env-value')));
+  await closeSettings(ev);
   await ev('(async () => { const view = await window.cyborg.envView(); await window.cyborg.envSave([...view.vars.map((v) => ({ name: v.name, candidates: v.candidates })), { name: "SMOKE_ENV2", candidates: [] }]); })()');
-  // На macOS ускорители меню ловит NSMenu, а sendInputEvent идёт мимо него: там проверено назначение сочетания выше.
+  // На macOS ускорители меню ловит NSMenu, а sendInputEvent идёт мимо него: там проверено назначение сочетаний выше.
   if (!mac) {
-    await mainEv(`(() => { const w = process.mainModule.require('electron').BrowserWindow.getAllWindows()[0]; const modifiers = [${mac ? "'meta'" : "'control'"}, 'shift']; w.webContents.sendInputEvent({ type: 'rawKeyDown', keyCode: 'E', modifiers }); w.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'E', modifiers }); })()`);
-    await waitFor('окно «Окружение» по сочетанию клавиш', async () => (await envOpen()) === true);
-    await ev('document.querySelector("#env-close").click()');
-    await waitFor('окно «Окружение» закрыто после сочетания', async () => (await envOpen()) === false);
+    const press = (keyCode, modifiers) =>
+      mainEv(`(() => { const w = process.mainModule.require('electron').BrowserWindow.getAllWindows()[0]; const e = { keyCode: '${keyCode}', modifiers: ${JSON.stringify(modifiers)} }; w.webContents.sendInputEvent({ type: 'rawKeyDown', ...e }); w.webContents.sendInputEvent({ type: 'keyUp', ...e }); })()`);
+    for (const [key, modifiers, section] of [[',', ['control'], 'general'], ['E', ['control', 'shift'], 'env']]) {
+      await press(key, modifiers);
+      await waitFor(`настройки по сочетанию: ${section}`, () => ev(`document.querySelector("#settings-dialog").open && !document.querySelector("#settings-${section}").hidden`));
+      await closeSettings(ev);
+    }
   }
-  assert.equal(await clickMenu(mainEv, 'Окружение…'), true, '«Окружение…» недоступно');
-  await waitFor('окно «Окружение» из меню после правки при закрытом окне', async () => (await envOpen()) === true);
+  await openSettings(mainEv, ev, 'env');
+  await waitFor('переменная, добавленная при закрытом окне, показана при открытии', async () => (await ev('document.querySelectorAll("#env-body .env-var[data-name=SMOKE_ENV2]").length')) === 1);
   assert.equal(await ev('document.querySelectorAll("#env-body .env-var[data-name=SMOKE_ENV]").length'), 1, 'нет карточки переменной');
-  assert.equal(await ev('document.querySelectorAll("#env-body .env-var[data-name=SMOKE_ENV2]").length'), 1, 'переменная, добавленная при закрытом окне, не показана при открытии');
   assert.equal(await ev('document.querySelectorAll("#env-body .env-value").length'), 0, 'раскрытое значение пережило закрытие окна');
   assert.equal(await ev('document.querySelectorAll("#env-body .env-var[data-name=SMOKE_ENV] input[type=radio]").length'), 2, 'у кандидатов переменной нет отметок выбора');
   await ev('document.querySelector("#env-body .env-var[data-name=SMOKE_ENV] input[type=radio]").click()');
@@ -935,7 +938,7 @@ async function main() {
   await waitFor('кнопка direnv подставила команду', async () => /direnv export/.test(await ev(`${prelaunchField}.value`)));
   await ev(`(() => { const f = ${prelaunchField}; f.value = 'export SMOKE_PRE="pre-$SMOKE_ENV"'; f.dispatchEvent(new Event("change")); })()`);
   await waitFor('команда перед запуском сохранена', async () => existsSync(join(userData, 'session-prelaunch.json')) && readFileSync(join(userData, 'session-prelaunch.json'), 'utf8').includes('SMOKE_PRE'));
-  await ev('document.querySelector("#env-close").click()');
+  await closeSettings(ev);
   const envTabs = await tabs();
   await combo(commandModifier | SHIFT, 'N', 'KeyN', 78);
   await waitFor('вкладка новой сессии', async () => (await tabs()) === envTabs + 1);
@@ -1002,6 +1005,15 @@ async function firstRun() {
   assert.equal(await mainEv('process.mainModule.require("electron").Menu.getApplicationMenu().getMenuItemById("project-new").enabled'), false, '«Новый проект» доступен без воркспейса');
   log('первый запуск: окно создания, «Отмена» оставляет пустой Cyborg');
 
+  await openSettings(mainEv, ev, 'env');
+  await waitFor('сказано, почему нет команды перед запуском', () => ev('!document.querySelector("#env-prelaunch-none").hidden && document.querySelector("#env-prelaunch").hidden'));
+  await ev('document.querySelector("#settings-tab-cyborg").click()');
+  assert.match(await text0(ev, '#cyborg-page-state'), /Воркспейс не открыт/);
+  await ev('document.querySelector("#settings-tab-hosts").click()');
+  await waitFor('сказано, почему нет места на хостах', async () => (await text0(ev, '#hosts-disk')).trim());
+  await closeSettings(ev);
+  log('настройки без воркспейса: окно открывается, недоступное объяснено');
+
   await clickMenu(mainEv, 'Создать…');
   await waitFor('«Создать…» открыло то же окно', opened);
   const fill = (selector, value) => ev(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
@@ -1038,6 +1050,9 @@ async function firstRun() {
   log('первый запуск: «Создать» пишет файл, открывает воркспейс в этом окне, «Недавние», замок');
 
   await ev('localStorage.setItem("cyborg.fontSize", "15")');
+  await openSettings(mainEv, ev, 'general');
+  await ev('document.querySelector("#notifications-enabled").click()');
+  await closeSettings(ev);
   await terminate(started.proc);
   assert.ok(!existsSync(`${wsFile}.lock`), 'замок остался после SIGTERM');
   assert.ok(readdirSync(join(freshData, 'workspaces')).length === 1, 'нет каталога сессии воркспейса');
@@ -1048,6 +1063,9 @@ async function firstRun() {
   ({ ev } = await cdp((await waitFor('страница после перезапуска', async () => (await again.pages())[0])).webSocketDebuggerUrl));
   await waitFor('проект после перезапуска', async () => /Основной/.test(await text0(ev, '#project-select')));
   assert.equal(await ev('localStorage.getItem("cyborg.fontSize")'), '15', 'настройки интерфейса не пережили перезапуск воркспейса');
+  await openSettings((await cdp(again.inspect)).ev, ev, 'general');
+  assert.equal(await ev('document.querySelector("#notifications-enabled").checked'), false, 'выключенные уведомления не пережили перезапуск');
+  await closeSettings(ev);
   await terminate(again.proc);
   assert.ok(!existsSync(`${wsFile}.lock`), 'замок остался после второго выхода');
   log('--workspace: относительный путь, проекты и настройки интерфейса пережили перезапуск');
@@ -1307,9 +1325,10 @@ async function telegram() {
     };
     return 1;
   })()`);
-  await clickMenu(mainEv, 'Telegram…');
-  await waitFor('окно «Telegram»', () => ev('document.querySelector("#telegram-dialog").open'));
-  assert.equal(await text0(ev, '#telegram-state'), 'не подключён');
+  await openSettings(mainEv, ev, 'telegram');
+  await waitFor('состояние бота', async () => (await text0(ev, '#telegram-state')) === 'не подключён');
+  await ev('document.querySelector("#telegram-token").value = "черновик"; document.querySelector("#settings-tab-general").click(); document.querySelector("#settings-tab-telegram").click()');
+  assert.equal(await ev('document.querySelector("#telegram-token").value'), '', 'введённый токен пережил смену раздела');
   const connect = async (value) => {
     await ev(`document.querySelector('#telegram-token').value = ${JSON.stringify(value)}; document.querySelector('#telegram-connect').click()`);
   };
@@ -1325,7 +1344,7 @@ async function telegram() {
   assert.match(await text0(ev, '#telegram-speech-state'), /^Распознавание установлено/);
   log('Telegram: неверный токен назван, верный показывает бота, привязка по коду');
 
-  await ev('document.querySelector("#telegram-close").click()');
+  await closeSettings(ev);
   await ev('document.querySelector("#new-session").click()');
   const terminal = () => ev('[...document.querySelectorAll(".xterm-rows")].find((e) => e.offsetParent)?.innerText ?? ""');
   // На низком окне (раннер macOS) первые строки вывода уже за верхом: работу сессии проверяет ввод ниже.
@@ -1357,22 +1376,31 @@ async function telegram() {
   await waitFor('исход в сообщении', () => mainEv('globalThis.__tg.sent.some((m) => /Разрешено/.test(m.text))'));
   log('Telegram: разрешение дано кнопкой, хук сессии его получил');
 
-  await clickMenu(mainEv, 'Сессия Cyborg…');
+  await openSettings(mainEv, ev, 'cyborg');
+  await ev('document.querySelector("#cyborg-page-open").click()');
   const own = await cdp((await waitFor('окно «Сессия Cyborg»', async () => (await started.pages()).find((p) => /cyborg\.html$/.test(p.url)))).webSocketDebuggerUrl);
   await waitFor('сессия Cyborg ждёт', async () => /ждёт сообщения/.test(await text0(own.ev, '#cyborg-state')));
   assert.deepEqual(await own.ev('[document.querySelector("#cyborg-enabled").checked, document.querySelector("#cyborg-model").value].join()'), 'true,opus');
+  const pageModel = () => ev('document.querySelector("#cyborg-page-model").value');
+  assert.equal(await pageModel(), 'opus');
+  await own.ev('(() => { const s = document.querySelector("#cyborg-model"); s.value = "sonnet"; s.dispatchEvent(new Event("change")); })()');
+  await waitFor('модель из окна сессии видна в настройках', async () => (await pageModel()) === 'sonnet');
+  await ev('(() => { const s = document.querySelector("#cyborg-page-model"); s.value = "opus"; s.dispatchEvent(new Event("change")); })()');
+  await waitFor('модель из настроек видна в окне сессии', async () => (await own.ev('document.querySelector("#cyborg-model").value')) === 'opus');
+  await waitFor('сессия Cyborg снова ждёт', async () => /ждёт сообщения/.test(await text0(own.ev, '#cyborg-state')));
+  log('Настройки: модель сессии Cyborg одна и та же в разделе и в её окне');
   await waitFor('вывод в терминале окна', async () => (await text0(own.ev, '.xterm-rows')).trim());
   assert.equal(await own.ev('typeof window.cyborg?.createSession'), 'undefined', 'каналы главного окна видны окну сессии Cyborg');
   // FR-10015: шрифт консоли, выбранный в главном окне, действует и здесь - сразу и после открытия окна заново.
   const ownFont = async (page) => (await page.ev('getComputedStyle(document.querySelector(".xterm-rows")).fontFamily')).replaceAll('"', '');
   assert.match(await ownFont(own), /^JetBrains Mono/);
-  await clickMenu(mainEv, 'Шрифты…', 'Вид');
+  await ev('document.querySelector("#settings-tab-general").click()');
   await waitFor('список шрифтов системы', async () => (await ev('document.querySelectorAll("#fonts-tree optgroup").length')) === 2);
   const picked = await ev(`(() => {
     const select = document.querySelector("#fonts-terminal");
     select.value = [...select.querySelectorAll("optgroup option")].map((o) => o.value).find((v) => v !== "JetBrains Mono");
     select.dispatchEvent(new Event("change"));
-    document.querySelector("#fonts-dialog button[value=close]").click();
+    document.querySelector("#settings-close").click();
     return select.value;
   })()`);
   assert.ok(picked, 'в системе нет второго моноширинного шрифта');
@@ -1466,6 +1494,17 @@ async function telegram() {
   }
   assert.ok(!existsSync(join(data, 'telegram-bot.lock')), 'замок бота остался после выхода');
 }
+
+const settingsMenu = mac ? 'Cyborg' : 'Воркспейс';
+const closeSettings = async (ev) => {
+  await ev('document.querySelector("#settings-close").click()');
+  await waitFor('окно «Настройки» закрыто', async () => !(await ev('document.querySelector("#settings-dialog").open')));
+};
+const openSettings = async (mainEv, ev, section) => {
+  await clickMenu(mainEv, 'Настройки…', settingsMenu);
+  await waitFor('окно «Настройки»', () => ev('document.querySelector("#settings-dialog").open'));
+  await ev(`document.querySelector("#settings-tab-${section}").click()`);
+};
 
 const text0 = (ev, selector) => ev(`document.querySelector(${JSON.stringify(selector)})?.innerText ?? ''`);
 

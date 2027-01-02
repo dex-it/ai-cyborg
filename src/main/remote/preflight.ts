@@ -24,7 +24,7 @@ echo "auth=$(claude auth status --json 2>/dev/null </dev/null | tr -d '\\n')"
 echo "agentd=$(ls "$HOME/.cyborg/agentd" 2>/dev/null | tr '\\n' ' ')"
 `;
 
-export const CLAUDE_LOGIN_MISSING = 'claude на хосте не залогинен: выполните на хосте claude auth login, задайте токен в «Воркспейс → Хосты…», вкладка «Вход Claude», либо выберите CLAUDE_CODE_OAUTH_TOKEN в «Окружении»';
+export const CLAUDE_LOGIN_MISSING = 'claude на хосте не залогинен: выполните на хосте claude auth login, задайте токен в «Настройки → Хосты», «Вход Claude», либо выберите CLAUDE_CODE_OAUTH_TOKEN в «Окружении»';
 
 /** Разбор вывода проверочного скрипта хоста (строки key=value): называет всё недостающее за один раз; с токеном Claude вход на хосте не нужен. */
 export function parsePreflight(output: string, claudeToken = false): PreflightResult {

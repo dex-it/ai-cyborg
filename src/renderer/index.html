@@ -109,190 +109,212 @@
       </form>
     </dialog>
 
-    <dialog id="env-dialog" aria-labelledby="env-dialog-title">
-      <form method="dialog">
-        <h2 id="env-dialog-title">Окружение</h2>
-        <p class="hint env-intro">Переменные всех процессов Cyborg: сессии, терминал, git, gh, glab, ssh. Команды вычисляются при выборе и при запуске, их значения не пишутся на диск.</p>
-        <div id="env-error" class="dialog-error" role="alert" hidden></div>
-        <div id="env-body"></div>
-        <div class="env-new">
-          <input id="env-new-name" type="text" spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="env-names" aria-expanded="false" placeholder="ИМЯ_ПЕРЕМЕННОЙ" aria-label="Имя переменной" />
-          <div id="env-names" class="env-suggest" role="listbox" aria-label="Унаследованные переменные" hidden></div>
-          <button type="button" id="env-add" title="Добавить переменную">Добавить</button>
-          <button type="button" id="env-unset-new" title="Снять унаследованную переменную">Снять</button>
+    <dialog id="settings-dialog" aria-labelledby="settings-dialog-title">
+      <header>
+        <h2 id="settings-dialog-title">Настройки</h2>
+        <button type="button" id="settings-close">Закрыть</button>
+      </header>
+      <div class="settings-body">
+        <div id="settings-nav" aria-orientation="vertical">
+          <button type="button" id="settings-tab-general" class="settings-tab" role="tab" aria-controls="settings-general">Общие</button>
+          <button type="button" id="settings-tab-env" class="settings-tab" role="tab" aria-controls="settings-env">Окружение</button>
+          <button type="button" id="settings-tab-cyborg" class="settings-tab" role="tab" aria-controls="settings-cyborg">Сессия Cyborg</button>
+          <button type="button" id="settings-tab-telegram" class="settings-tab" role="tab" aria-controls="settings-telegram">Telegram</button>
+          <button type="button" id="settings-tab-hosts" class="settings-tab" role="tab" aria-controls="settings-hosts">Хосты</button>
         </div>
-        <section id="env-prelaunch" class="env-prelaunch" aria-labelledby="env-prelaunch-title" hidden>
-          <div class="env-head">
-            <strong id="env-prelaunch-title"></strong>
-            <span class="spacer"></span>
-            <button type="button" id="env-prelaunch-direnv" class="env-small" title="Подставить команду, которая загружает .envrc каталога сессии">direnv</button>
-          </div>
-          <textarea id="env-prelaunch-command" rows="2" spellcheck="false" autocomplete="off" placeholder=". ~/.config/provider.env" aria-labelledby="env-prelaunch-title" aria-describedby="env-prelaunch-hint"></textarea>
-          <p id="env-prelaunch-hint" class="hint">Выполняется в каталоге сессии, её переменные сильнее заданных выше. Действует на локальные сессии проекта при запуске, продолжении и перезапуске; пусто - ничего не выполняется.</p>
-        </section>
-        <footer>
-          <span class="spacer"></span>
-          <button type="button" id="env-close">Закрыть</button>
-        </footer>
-      </form>
-    </dialog>
-
-    <dialog id="fonts-dialog" aria-labelledby="fonts-dialog-title">
-      <form method="dialog">
-        <h2 id="fonts-dialog-title">Шрифты</h2>
-        <div id="fonts-error" class="dialog-error" role="alert" hidden></div>
-        <label class="field">
-          <span>Консоль Claude Code</span>
-          <select id="fonts-terminal"></select>
-          <code id="fonts-terminal-sample" class="font-sample">if (a !== b) return "Привет"; // 0O 1lI ├──</code>
-        </label>
-        <label class="field">
-          <span>Дерево файлов</span>
-          <select id="fonts-tree"></select>
-          <code id="fonts-tree-sample" class="font-sample">src/renderer/app.ts, Отчёт 2026.md</code>
-        </label>
-        <label class="field">
-          <span>Сессии: список слева и вкладки сверху</span>
-          <select id="fonts-sessions"></select>
-          <code id="fonts-sessions-sample" class="font-sample">Выбор шрифта в консоли</code>
-        </label>
-        <footer>
-          <button type="button" id="fonts-reset">По умолчанию</button>
-          <span class="spacer"></span>
-          <button value="close" class="primary">Готово</button>
-        </footer>
-      </form>
-    </dialog>
-
-    <dialog id="telegram-dialog" aria-labelledby="telegram-dialog-title">
-      <form method="dialog">
-        <h2 id="telegram-dialog-title">Telegram</h2>
-        <p class="hint">
-          Свой бот пишет, когда сессия ждёт ответа, и передаёт ей текст из Telegram. Сообщения идут через серверы Telegram без сквозного
-          шифрования; секреты в ответах сессий Cyborg не ищет и не вырезает.
-        </p>
-        <p id="telegram-state" class="telegram-state" role="status"></p>
-        <div id="telegram-storage" class="dialog-error" hidden></div>
-        <div id="telegram-config" class="dialog-error" hidden></div>
-        <label class="field">
-          <span>Токен бота из BotFather</span>
-          <input id="telegram-token" type="password" autocomplete="off" spellcheck="false" />
-        </label>
-        <div id="telegram-error" class="dialog-error" role="alert" hidden></div>
-        <div class="hosts-actions">
-          <button type="button" id="telegram-clear" hidden>Удалить токен</button>
-          <span class="spacer"></span>
-          <button type="button" id="telegram-connect">Подключить</button>
-        </div>
-        <section id="telegram-bound" aria-label="Привязка и сообщения" hidden>
-          <p class="hint">Токен и привязка общие для всех окон Cyborg на этом компьютере. В каждом воркспейсе бот только включается.</p>
-          <label class="telegram-check"><input id="telegram-enabled" type="checkbox" /> Бот включён в этом воркспейсе</label>
-          <div id="telegram-owner" class="hosts-actions" hidden>
-            <span id="telegram-owner-name"></span>
-            <span class="spacer"></span>
-            <button type="button" id="telegram-unbind">Отвязать</button>
-          </div>
-          <div id="telegram-binding" hidden>
-            <output id="telegram-code" class="telegram-code" aria-label="Код привязки"></output>
-            <p id="telegram-code-hint" class="hint"></p>
-            <div class="hosts-actions">
-              <button type="button" id="telegram-open-bot">Открыть бота</button>
-              <span class="spacer"></span>
-              <button type="button" id="telegram-new-code">Новый код</button>
-            </div>
-          </div>
-          <div class="telegram-settings">
-            <label class="field">
-              <span>Содержимое</span>
-              <select id="telegram-content">
-                <option value="tail">Причина и конец ответа</option>
-                <option value="reason">Только причина</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Когда присылать</span>
-              <select id="telegram-when">
-                <option value="away">Когда меня нет за компьютером</option>
-                <option value="always">Сразу</option>
-              </select>
-            </label>
-          </div>
-          <section class="telegram-speech" aria-labelledby="telegram-speech-title">
-            <h3 id="telegram-speech-title">Голосовые сообщения</h3>
-            <p class="hint">Речь распознаёт этот компьютер: звук из Telegram дальше него не уходит. Язык - русский, запись до 5 минут.</p>
-            <div class="hosts-actions">
-              <span id="telegram-speech-state" role="status"></span>
-              <span class="spacer"></span>
-              <button type="button" id="telegram-speech"></button>
+        <div id="settings-pages">
+          <section id="settings-general" role="tabpanel" aria-labelledby="settings-tab-general" hidden>
+            <h3>Общие</h3>
+            <section class="settings-block">
+              <div class="settings-head"><h4>Шрифты</h4><span class="settings-scope">этот воркспейс</span></div>
+              <div id="fonts-error" class="dialog-error" role="alert" hidden></div>
+              <label class="field">
+                <span>Консоль Claude Code</span>
+                <select id="fonts-terminal"></select>
+                <code id="fonts-terminal-sample" class="font-sample">if (a !== b) return "Привет"; // 0O 1lI ├──</code>
+              </label>
+              <label class="field">
+                <span>Дерево файлов</span>
+                <select id="fonts-tree"></select>
+                <code id="fonts-tree-sample" class="font-sample">src/renderer/app.ts, Отчёт 2026.md</code>
+              </label>
+              <label class="field">
+                <span>Сессии: список слева и вкладки сверху</span>
+                <select id="fonts-sessions"></select>
+                <code id="fonts-sessions-sample" class="font-sample">Выбор шрифта в консоли</code>
+              </label>
+              <div class="hosts-actions"><button type="button" id="fonts-reset">По умолчанию</button></div>
+            </section>
+            <section class="settings-block">
+              <div class="settings-head"><h4>Уведомления</h4><span class="settings-scope">этот воркспейс</span></div>
+              <label class="settings-check"><input id="notifications-enabled" type="checkbox" /> Сообщать, когда сессия ждёт ответа, а окно не на виду</label>
+            </section>
+          </section>
+          <section id="settings-env" role="tabpanel" aria-labelledby="settings-tab-env" hidden>
+            <h3>Окружение</h3>
+            <section class="settings-block">
+              <div class="settings-head"><h4>Переменные</h4><span class="settings-scope">все проекты</span></div>
+              <p class="hint env-intro">Переменные всех процессов Cyborg: сессии, терминал, git, gh, glab, ssh. Команды вычисляются при выборе и при запуске, их значения не пишутся на диск.</p>
+              <div id="env-error" class="dialog-error" role="alert" hidden></div>
+              <div id="env-body"></div>
+              <div class="env-new">
+                <input id="env-new-name" type="text" spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="env-names" aria-expanded="false" placeholder="ИМЯ_ПЕРЕМЕННОЙ" aria-label="Имя переменной" />
+                <div id="env-names" class="env-suggest" role="listbox" aria-label="Унаследованные переменные" hidden></div>
+                <button type="button" id="env-add" title="Добавить переменную">Добавить</button>
+                <button type="button" id="env-unset-new" title="Снять унаследованную переменную">Снять</button>
+              </div>
+            </section>
+            <section class="settings-block">
+              <div class="settings-head"><h4 id="env-prelaunch-title">Команда перед запуском Claude</h4><span class="settings-scope">этот проект</span></div>
+              <p id="env-prelaunch-none" class="hint" hidden>Проект не выбран: команда задаётся каждому проекту отдельно.</p>
+              <div id="env-prelaunch" hidden>
+                <textarea id="env-prelaunch-command" rows="2" spellcheck="false" autocomplete="off" placeholder=". ~/.config/provider.env" aria-labelledby="env-prelaunch-title" aria-describedby="env-prelaunch-hint"></textarea>
+                <p id="env-prelaunch-hint" class="hint">Выполняется в каталоге сессии, её переменные сильнее заданных выше. Действует на локальные сессии проекта при запуске, продолжении и перезапуске; пусто - ничего не выполняется.</p>
+                <button type="button" id="env-prelaunch-direnv" class="env-small" title="Подставить команду, которая загружает .envrc каталога сессии">direnv</button>
+              </div>
+            </section>
+          </section>
+          <section id="settings-cyborg" role="tabpanel" aria-labelledby="settings-tab-cyborg" hidden>
+            <h3>Сессия Cyborg</h3>
+            <section class="settings-block">
+              <div class="settings-head"><h4>Управляющая сессия</h4><span class="settings-scope">этот воркспейс</span></div>
+              <p class="hint">Сессия Cyborg управляет вкладками всех проектов воркспейса: показывает, кто чем занят, открывает вкладки с заданием, пишет им и закрывает. Расходуется лимит твоей подписки.</p>
+              <p id="cyborg-page-state" role="status"></p>
+              <div id="cyborg-page-controls">
+                <label class="settings-check"><input id="cyborg-page-enabled" type="checkbox" /> Включена</label>
+                <label class="field">
+                  <span>Модель</span>
+                  <select id="cyborg-page-model"></select>
+                </label>
+                <div class="hosts-actions"><button type="button" id="cyborg-page-open">Открыть окно сессии</button></div>
+              </div>
+              <div id="cyborg-page-error" class="dialog-error" role="alert" hidden></div>
+            </section>
+          </section>
+          <section id="settings-telegram" role="tabpanel" aria-labelledby="settings-tab-telegram" hidden>
+            <h3>Telegram</h3>
+            <section class="settings-block">
+              <div class="settings-head"><h4>Бот</h4><span class="settings-scope">этот компьютер</span></div>
+              <p class="hint">
+                Свой бот пишет, когда сессия ждёт ответа, и передаёт ей текст из Telegram. Сообщения идут через серверы Telegram без
+                сквозного шифрования; секреты в ответах сессий Cyborg не ищет и не вырезает.
+              </p>
+              <p id="telegram-state" class="telegram-state" role="status"></p>
+              <div id="telegram-storage" class="dialog-error" hidden></div>
+              <div id="telegram-config" class="dialog-error" hidden></div>
+              <label class="field">
+                <span>Токен бота из BotFather</span>
+                <input id="telegram-token" type="password" autocomplete="off" spellcheck="false" />
+              </label>
+              <div id="telegram-error" class="dialog-error" role="alert" hidden></div>
+              <div class="hosts-actions">
+                <button type="button" id="telegram-clear" hidden>Удалить токен</button>
+                <span class="spacer"></span>
+                <button type="button" id="telegram-connect">Подключить</button>
+              </div>
+            </section>
+            <div id="telegram-bound" hidden>
+              <section class="settings-block">
+                <div class="settings-head"><h4>Включение</h4><span class="settings-scope">этот воркспейс</span></div>
+                <label class="settings-check"><input id="telegram-enabled" type="checkbox" /> Бот включён в этом воркспейсе</label>
+              </section>
+              <section class="settings-block">
+                <div class="settings-head"><h4>Привязка и сообщения</h4><span class="settings-scope">этот компьютер</span></div>
+                <div id="telegram-owner" class="hosts-actions" hidden>
+                  <span id="telegram-owner-name"></span>
+                  <span class="spacer"></span>
+                  <button type="button" id="telegram-unbind">Отвязать</button>
+                </div>
+                <div id="telegram-binding" hidden>
+                  <output id="telegram-code" class="telegram-code" aria-label="Код привязки"></output>
+                  <p id="telegram-code-hint" class="hint"></p>
+                  <div class="hosts-actions">
+                    <button type="button" id="telegram-open-bot">Открыть бота</button>
+                    <span class="spacer"></span>
+                    <button type="button" id="telegram-new-code">Новый код</button>
+                  </div>
+                </div>
+                <div class="telegram-settings">
+                  <label class="field">
+                    <span>Содержимое</span>
+                    <select id="telegram-content">
+                      <option value="tail">Причина и конец ответа</option>
+                      <option value="reason">Только причина</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Когда присылать</span>
+                    <select id="telegram-when">
+                      <option value="away">Когда меня нет за компьютером</option>
+                      <option value="always">Сразу</option>
+                    </select>
+                  </label>
+                </div>
+                <p id="telegram-idle" class="hint" hidden>Система не сообщает о простое: сообщения уходят сразу.</p>
+                <p id="telegram-dropped" class="hint"></p>
+              </section>
+              <section class="settings-block">
+                <div class="settings-head"><h4>Голосовые сообщения</h4><span class="settings-scope">этот компьютер</span></div>
+                <p class="hint">Речь распознаёт этот компьютер: звук из Telegram дальше него не уходит. Язык - русский, запись до 5 минут.</p>
+                <div class="hosts-actions">
+                  <span id="telegram-speech-state" role="status"></span>
+                  <span class="spacer"></span>
+                  <button type="button" id="telegram-speech"></button>
+                </div>
+              </section>
             </div>
           </section>
-          <p id="telegram-idle" class="hint" hidden>Система не сообщает о простое: сообщения уходят сразу.</p>
-          <p id="telegram-dropped" class="hint"></p>
-        </section>
-        <footer>
-          <span class="spacer"></span>
-          <button type="button" id="telegram-close">Закрыть</button>
-        </footer>
-      </form>
-    </dialog>
-
-    <dialog id="hosts-dialog" aria-labelledby="hosts-dialog-title">
-      <form method="dialog">
-        <h2 id="hosts-dialog-title">Хосты</h2>
-        <p class="hint">Удалённые сессии Claude Code на серверах проекта по SSH.</p>
-        <div class="hosts-tabs" role="tablist">
-          <button type="button" id="hosts-tab-disk" class="side-tab" role="tab" aria-controls="hosts-disk">Место</button>
-          <button type="button" id="hosts-tab-login" class="side-tab" role="tab" aria-controls="hosts-login">Вход Claude</button>
+          <section id="settings-hosts" role="tabpanel" aria-labelledby="settings-tab-hosts" hidden>
+            <h3>Хосты</h3>
+            <section id="hosts-login" class="settings-block">
+              <div class="settings-head"><h4>Вход Claude</h4><span class="settings-scope">этот компьютер</span></div>
+              <p class="hint">
+                Удалённые агенты входят в Claude этим токеном, и <code>claude auth login</code> на хосте не нужен. Токен выдаёт
+                <code>claude setup-token</code> на этой машине. Cyborg передаёт его агенту в окружении процесса при запуске и пробуждении
+                сессии; на диск хоста токен не пишется.
+              </p>
+              <p id="claude-token-status" class="hint"></p>
+              <label class="field">
+                <span>Новый токен</span>
+                <input id="claude-token-value" type="password" autocomplete="off" spellcheck="false" />
+              </label>
+              <div id="claude-token-error" class="dialog-error" role="alert" hidden></div>
+              <div class="hosts-actions">
+                <button type="button" id="claude-token-clear">Удалить токен</button>
+                <span class="spacer"></span>
+                <button type="button" id="claude-token-save">Сохранить</button>
+              </div>
+            </section>
+            <section id="hosts-disk" class="settings-block">
+              <div class="settings-head"><h4>Место на хостах</h4><span class="settings-scope">этот проект</span></div>
+              <p id="host-disk-none" class="hint" hidden>У выбранного проекта нет хостов: добавьте их в «Свойства проекта…».</p>
+              <div id="host-disk-content">
+                <p id="host-disk-warning" class="dialog-error" hidden></p>
+                <label class="field">
+                  <span>Хост</span>
+                  <select id="host-disk-host"></select>
+                </label>
+                <p id="host-disk-summary" class="hint"></p>
+                <div class="host-disk-list">
+                  <table id="host-disk-table">
+                    <thead>
+                      <tr><th></th><th>Сессия</th><th>Состояние</th><th>Ветка</th><th>Размер</th><th>Активность</th><th>Незапушенная работа</th></tr>
+                    </thead>
+                    <tbody></tbody>
+                  </table>
+                </div>
+                <p class="hint">Работающие сессии закрываются крестиком вкладки. Клоны с незапушенной работой удаляются только после второго подтверждения.</p>
+                <div id="host-disk-error" class="dialog-error" role="alert" hidden></div>
+                <div class="hosts-actions">
+                  <button type="button" id="host-disk-refresh">Обновить</button>
+                  <span class="spacer"></span>
+                  <button type="button" id="host-disk-purge">Удалить отмеченные</button>
+                </div>
+              </div>
+            </section>
+          </section>
         </div>
-        <section id="hosts-disk" role="tabpanel" aria-labelledby="hosts-tab-disk">
-          <p id="host-disk-none" class="hint" hidden>У выбранного проекта нет хостов: добавьте их в «Свойства проекта…».</p>
-          <div id="host-disk-content">
-            <p id="host-disk-warning" class="dialog-error" hidden></p>
-            <label class="field">
-              <span>Хост</span>
-              <select id="host-disk-host"></select>
-            </label>
-            <p id="host-disk-summary" class="hint"></p>
-            <div class="host-disk-list">
-              <table id="host-disk-table">
-                <thead>
-                  <tr><th></th><th>Сессия</th><th>Состояние</th><th>Ветка</th><th>Размер</th><th>Активность</th><th>Незапушенная работа</th></tr>
-                </thead>
-                <tbody></tbody>
-              </table>
-            </div>
-            <p class="hint">Работающие сессии закрываются крестиком вкладки. Клоны с незапушенной работой удаляются только после второго подтверждения.</p>
-            <div id="host-disk-error" class="dialog-error" role="alert" hidden></div>
-            <div class="hosts-actions">
-              <button type="button" id="host-disk-refresh">Обновить</button>
-              <span class="spacer"></span>
-              <button type="button" id="host-disk-purge">Удалить отмеченные</button>
-            </div>
-          </div>
-        </section>
-        <section id="hosts-login" role="tabpanel" aria-labelledby="hosts-tab-login" hidden>
-          <p class="hint">
-            Удалённые агенты входят в Claude этим токеном, и <code>claude auth login</code> на хосте не нужен. Токен выдаёт
-            <code>claude setup-token</code> на этой машине. Cyborg передаёт его агенту в окружении процесса при запуске и пробуждении
-            сессии; на диск хоста токен не пишется.
-          </p>
-          <p id="claude-token-status" class="hint"></p>
-          <label class="field">
-            <span>Новый токен</span>
-            <input id="claude-token-value" type="password" autocomplete="off" spellcheck="false" />
-          </label>
-          <div id="claude-token-error" class="dialog-error" role="alert" hidden></div>
-          <div class="hosts-actions">
-            <button type="button" id="claude-token-clear">Удалить токен</button>
-            <span class="spacer"></span>
-            <button type="button" id="claude-token-save">Сохранить</button>
-          </div>
-        </section>
-        <footer>
-          <span class="spacer"></span>
-          <button type="button" id="hosts-close">Закрыть</button>
-        </footer>
-      </form>
+      </div>
     </dialog>
 
     <dialog id="workspace-dialog" aria-labelledby="workspace-dialog-title">

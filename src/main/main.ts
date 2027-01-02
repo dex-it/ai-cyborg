@@ -43,7 +43,7 @@ import { SessionFavorites } from './session-favorites';
 import { suggestBranches } from './jira';
 import { JiraService } from './jira-service';
 import { gitBranch, gitBranches, gitFiles, gitHeadContent, gitOriginUrl, gitRemotes, gitRoot, gitStatus, gitSwitch } from './git';
-import { appMenuTemplate, DOCS_URL, NOTIFICATIONS_MENU_ID, PROJECT_NEW_MENU_ID, PROJECT_PROPERTIES_MENU_ID, SEARCH_MENU_IDS, EXTENSIONS_MENU_IDS, type WorkspaceMenu } from './menu';
+import { appMenuTemplate, DOCS_URL, PROJECT_NEW_MENU_ID, PROJECT_PROPERTIES_MENU_ID, SEARCH_MENU_IDS, EXTENSIONS_MENU_IDS, type WorkspaceMenu } from './menu';
 import { notificationKey, validateNotifyArgs } from './notify-args';
 import { MrsService } from './mrs-service';
 import { mrUrl, validateMrDetailsArgs, validateMrListArgs, validateSessionStart } from './mrs';
@@ -74,6 +74,7 @@ import { Speech } from './speech/speech';
 import { CYBORG_ID, checkSet, cyborgSettings } from './cyborg-session/launch';
 import { CyborgService } from './cyborg-session/service';
 import { cyborgTab } from '../shared/cyborg';
+import type { SettingsSection } from '../shared/settings';
 import { CyborgWindow, registerCyborgChannels } from './cyborg-session/window';
 import { WorkSource } from './cyborg-session/work-source';
 import { createTaskHandlers, TaskDetailsService } from './task-details';
@@ -575,9 +576,11 @@ const cyborg: CyborgService = new CyborgService({
 });
 cyborgProcess.onEvent = (_id, event) => cyborg.hook(event);
 registerCyborgChannels(ipcMain, cyborgWindow, cyborg);
-// Главному окну - только состояние и открытие: управление остаётся у окна сессии.
+// Главному окну - состояние, открытие, включение и модель: ввод, карточки и журнал остаются у окна сессии.
 ipcMain.handle('cyborg-tab:view', () => cyborgTab(cyborg.view()));
 ipcMain.on('cyborg-tab:open', () => cyborgWindow.open());
+ipcMain.handle('cyborg-tab:enable', (_event, on: unknown) => cyborg.setEnabled(on === true));
+ipcMain.handle('cyborg-tab:model', (_event, model: unknown) => cyborg.setModel(model));
 ipcMain.on('console:font', (_event, family: unknown) => cyborgWindow.setFont(family));
 let activeTab: number | null = null;
 ipcMain.on('session:active', (_event, id: unknown) => {
@@ -1116,11 +1119,9 @@ ipcMain.on('session:unnotify', (_event, id: unknown) => {
   shownNotifications.delete(id);
 });
 
-// Выключатель хранит интерфейс (FR-1015: главный процесс на диск настроек не пишет); меню только отражает его.
+// Выключатель хранит интерфейс (FR-1015: главный процесс на диск настроек не пишет).
 ipcMain.on('notifications:state', (_event, enabled: boolean) => {
   menuState.notifications = enabled === true;
-  const item = Menu.getApplicationMenu()?.getMenuItemById(NOTIFICATIONS_MENU_ID);
-  if (item) item.checked = enabled === true;
   if (enabled !== true) {
     for (const notification of shownNotifications.values()) notification.close();
     shownNotifications.clear();
@@ -1211,6 +1212,17 @@ async function showInSystemApp(file: string, missing = 'Действуют вс�
   if (error) await tell({ type: 'error', message: `Не удалось открыть ${file}`, detail: error });
 }
 
+// На macOS меню общее с окном «Сессия Cyborg»: настройки открываются в главном, его и поднимаем.
+function openSettings(section?: SettingsSection): void {
+  if (!win || win.isDestroyed()) return;
+  if (!win.isFocused()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+  win.webContents.send('menu:settings', section ?? null);
+}
+
 function rebuildMenu(): void {
   const workspace: WorkspaceMenu = {
     recent: readRecent(userData),
@@ -1225,26 +1237,14 @@ function rebuildMenu(): void {
     editProject: () => win?.webContents.send('menu:project', 'edit'),
     editButtons: () => win?.webContents.send('menu:buttons'),
     editClaudeMd: () => win?.webContents.send('menu:claude-md'),
-    hosts: () => win?.webContents.send('menu:hosts'),
-    telegram: () => win?.webContents.send('menu:telegram'),
-    fonts: () => win?.webContents.send('menu:fonts'),
-    cyborg: () => cyborgWindow.open(),
+    settings: openSettings,
     search: (mode) => win?.webContents.send('menu:search', mode),
     extensions: (tab) => win?.webContents.send('menu:extensions', tab),
-    env: () => win?.webContents.send('menu:env'),
     openUrl: (url) => void openUrl(url).catch(() => undefined),
   };
   Menu.setApplicationMenu(
     Menu.buildFromTemplate(
-      appMenuTemplate(
-        process.platform,
-        quitWithConfirm,
-        (enabled) => {
-          if (win && !win.isDestroyed()) win.webContents.send('notifications:toggle', enabled);
-        },
-        workspace,
-        menuState.notifications,
-      ),
+      appMenuTemplate(process.platform, quitWithConfirm, workspace),
     ),
   );
 }

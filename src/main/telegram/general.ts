@@ -8,7 +8,7 @@ const TYPING_MS = 4500;
 const CARD_MAX = 2500;
 const ABOUT_MAX = 3500;
 const FILE = 'Cyborg.md';
-const HIDDEN = 'Содержимое выключено в окне «Telegram»';
+const HIDDEN = 'Содержимое выключено в «Настройки → Telegram»';
 
 /** Кому уходит текст общей темы: сессия Cyborg. */
 export interface Dispatcher {

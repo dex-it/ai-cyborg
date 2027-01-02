@@ -12,7 +12,7 @@ import type { Topics } from './topics.ts';
 const ENDS: Record<AskEnd, string> = { terminal: 'Отвечено в Cyborg', keys: 'Решается в окне Cyborg', released: 'Ответь в окне Cyborg', gone: 'Сессия завершилась' };
 const LATE = 'Не принято: решено в Cyborg раньше';
 const UNCONFIRMED = 'Не подтверждено, проверь окно';
-const HIDDEN = 'Содержимое выключено в окне «Telegram»: реши в окне Cyborg';
+const HIDDEN = 'Содержимое выключено в «Настройки → Telegram»: реши в окне Cyborg';
 
 interface Open {
   ask: Ask;
